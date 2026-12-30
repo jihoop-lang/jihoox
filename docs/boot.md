@@ -5,12 +5,13 @@
 The default [build](../build.jhp) writes two files into `out/esp/EFI/BOOT`.
 The [hardware target](usb.md) uses `out/hardware/EFI/BOOT`.
 `BOOTX64.EFI` contains both the UEFI loader and the kernel. `JIHOOX.FS`
-supplies the guest compiler, its library and the files under [root](../root/).
+supplies the shell, editor, guest compiler, its library and the files
+under [root](../root/).
 It also carries the [kernel sources](../src/) and a copy of the EFI image
 for a byte-for-byte rebuild check inside Jihoox. Keep both files on the
 same FAT volume. The firmware loads the EFI image. Jihoox loads the
-guest compiler as a [JX64](jx.md) user program. The media builder checks
-its format before publishing the boot files.
+shell, editor and compiler as [JX64](jx.md) user programs. The media
+builder checks each format before publishing the boot files.
 
 The [staging step](../tools/stage.jhp) builds in a fresh directory.
 It copies the kernel source and host library there before compiling

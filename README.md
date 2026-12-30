@@ -10,11 +10,12 @@ byte matches the kernel you booted.
 
 ![Jihoox in QEMU running Jihoop expressions and inspecting a JX64 program](docs/boot.png)
 
-The firmware starts a single EFI application. After `ExitBootServices`,
-Jihoox manages the CPUs, page tables, console and RAM filesystem. It runs
-the Jihoop compiler and your programs in ring 3. User threads can run in
-parallel on up to eight logical CPUs. The kernel, its x86-64 assembly
-and the guest compiler all build with Jihoop.
+Jihoox uses a [modular monolithic kernel](docs/kernel.md). After
+`ExitBootServices`, its drivers, scheduler, memory manager and RAM filesystem
+share one address space. The shell, [editor](docs/editor.md), compiler and
+your programs run as separate ring 3 processes. User threads can run on up
+to eight logical CPUs. Jihoop builds the entire system, including its
+inline x86-64 assembly.
 
 ## Boot from the workspace
 
@@ -70,6 +71,8 @@ then leaves the console open. The build writes only to `out/`.
 ## Work at the prompt
 
 Use a directly attached USB HID boot keyboard on xHCI, PS/2 or COM1.
+Enter `:help ko` for help in Korean. **Ctrl+O** toggles two-set Korean input.
+
 At `jihoox>`, type `p` and press **Tab** to get `print`. Add `(42)` and
 press **Enter**. Then try these lines one at a time.
 
@@ -110,6 +113,7 @@ jihoop test --offline -O3 elf/image regions/holes input/scancodes
 jihoop test --offline -O3 workspace editor framebuffer acpi
 jihoop test --offline -O3 guest/compiler guest/smp
 jihoop test --offline -O0 guest/headless
+jihoop test --offline -O3 interactive/isolation interactive/shell
 jihoop test --offline -O3 interactive/jobs interactive/project interactive/disk interactive/usb interactive/usb_serial
 ```
 

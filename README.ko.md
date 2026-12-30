@@ -10,11 +10,12 @@ Jihoox는 Jihoop으로 만든 실험용 x86-64 운영체제입니다.
 
 ![QEMU에서 Jihoop 식을 실행하고 JX64 프로그램을 살펴보는 Jihoox 화면](docs/boot.png)
 
-펌웨어는 EFI 애플리케이션 하나를 실행합니다. `ExitBootServices` 이후에는
-Jihoox가 CPU, 페이지 테이블, 콘솔과 RAM 파일 시스템을 관리합니다.
-컴파일러와 사용자 프로그램은 링 3에서 실행합니다. 최대 8개의 논리 CPU에서
-사용자 스레드를 병렬로 실행할 수 있습니다. x86-64 인라인 어셈블리를 포함한
-커널과 게스트 컴파일러를 모두 Jihoop으로 빌드합니다.
+Jihoox는 [모듈형 모놀리식 커널](docs/ko/kernel.md)을 사용합니다.
+`ExitBootServices` 이후 드라이버, 스케줄러, 메모리 관리자와 RAM 파일
+시스템이 커널 주소 공간을 공유합니다. 셸, [편집기](docs/ko/editor.md),
+컴파일러와 사용자 프로그램은 각각 별도의 링 3 프로세스로 실행됩니다.
+최대 8개의 논리 CPU에서 사용자 스레드를 병렬로 실행할 수 있습니다.
+x86-64 인라인 어셈블리를 포함한 전체 시스템을 Jihoop으로 빌드합니다.
 
 ## 워크스페이스에서 부팅하기
 
@@ -70,6 +71,8 @@ jihoop build boot --offline -O3
 ## 프롬프트에서 작업하기
 
 xHCI에 직접 연결한 USB HID 부트 키보드, PS/2 또는 COM1을 사용할 수 있습니다.
+`:help ko`로 한글 도움말을 열고 **Ctrl+O**로 두벌식 입력을 켜거나 끌 수 있습니다.
+
 `jihoox>`에서 `p`를 입력하고 **Tab**을 누르면 `print`가 완성됩니다.
 이어서 `(42)`를 쓰고 **Enter**를 누르세요. 다음 코드도 한 줄씩 실행해 보세요.
 
@@ -111,6 +114,7 @@ jihoop test --offline -O3 elf/image regions/holes input/scancodes
 jihoop test --offline -O3 workspace editor framebuffer acpi
 jihoop test --offline -O3 guest/compiler guest/smp
 jihoop test --offline -O0 guest/headless
+jihoop test --offline -O3 interactive/isolation interactive/shell
 jihoop test --offline -O3 interactive/jobs interactive/project interactive/disk interactive/usb interactive/usb_serial
 ```
 

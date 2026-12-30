@@ -14,8 +14,8 @@
 [root](../../root/) 아래에 일반 파일을 넣고 `jihoop build`를 실행합니다.
 예를 들어 [root/examples/hello.jhp](../../root/examples/hello.jhp)는
 게스트의 `/examples/hello.jhp`가 됩니다. [패커](../../tools/pack.jhp)는
-`/bin/jihoop`에 `x86_64-jihoox`용 컴파일러를, `/lib`에 해당 컴파일러의
-라이브러리를 넣습니다. `/src`에는 [커널 소스](../../src/)를, `/boot`에는
+`/bin/jihoop`에 `x86_64-jihoox`용 컴파일러를, `/bin/shell`에 셸을,
+`/bin/edit`에 편집기를, `/lib`에 라이브러리를 넣습니다. `/src`에는 [커널 소스](../../src/)를, `/boot`에는
 부팅 정보를 넣습니다. 이 경로들은 패커가 예약해 둡니다. 파일은 경로의 바이트
 순서대로 담고 심볼릭 링크와 빈 디렉터리는 건너뜁니다. 파일의 수정 시각만
 바뀌면 아카이브 내용은 그대로입니다. 커널은 마운트할 때 `/tmp`를 준비하고

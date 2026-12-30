@@ -23,16 +23,32 @@ init이 그 파일을 원본과 비교합니다. 현재 실행 중인 커널은 
 
 ## 프롬프트에서 프로세스까지
 
-[작업 공간](../../src/kernel/workspace.jhp)은 소스와 입력 기록을 커널 소유
-페이지에 보관합니다. [세션 코드](../../src/kernel/session.jhp)는 `std.repl`로
-기존 선언과 새 코드를 합칩니다. 게스트의 `jihoop repl --check`가 0을 반환하면
-선언을 추가하고 3이면 `jihoop eval`로 식을 실행합니다. 오류가 있으면 기존
-세션이 남습니다. 컴파일러는 버퍼의 끝에서 EOF를 받습니다. 실행 파일을
-교체하면 표준 입력은 다시 [터미널](../../src/kernel/terminal.jhp)에 연결됩니다.
+Jihoox는 모듈형 모놀리식 커널을 사용합니다. 드라이버, 스케줄러, 메모리
+관리자와 RAM 파일 시스템이 커널 주소 공간을 공유합니다.
+[init](../../src/kernel/workspace.jhp)은 콘솔과 파일 서비스만 허용한
+`/bin/shell`을 링 3에서 실행합니다. [셸](../../src/client/prompt.jhp)은
+입력 중인 문장과 입력 기록, 저장한 선언을 관리합니다.
+[자동 완성](../../src/client/commands.jhp)은 컴파일러를 실행하지 않고
+가져온 모듈의 소스와 이름이 일치하는 파일 목록을 나눠 읽습니다.
 
-Tab을 누르면 [명령 처리기](../../src/kernel/commands.jhp)가 호스트 REPL과
-같은 `std.repl` 스캐너로 현재 초안과 저장한 선언, 직접 가져온 모듈을
-살펴봅니다. 이름을 완성할 때는 컴파일러를 실행하거나 저장한 선언을 바꾸지 않습니다.
+[전용 호출](../../src/kernel/shell_service.jhp)은 init이 시작한 셸이
+포그라운드에 있을 때만 사용할 수 있습니다. `:run /bin/shell`로 실행한
+복사본은 이 권한을 얻지 못합니다. 커널이 요청 내용을 복사한 뒤 셸은
+대기합니다. init은 명령을 처리하고 키보드 제어권을 셸에 돌려줍니다.
+
+[세션 코드](../../src/ui/session.jhp)는 `std.repl`로 기존 선언과 새 코드를
+합칩니다. 게스트의 `jihoop repl --check`가 0을 반환하면 선언을 추가하고
+3이면 `jihoop eval`로 식을 실행합니다. 오류가 있으면 기존 세션이 남습니다.
+컴파일러는 버퍼의 끝에서 EOF를 받습니다. 실행 파일을 교체하면 표준 입력은
+다시 [터미널](../../src/kernel/terminal.jhp)에 연결됩니다.
+
+[편집기](editor.md)는 `/bin/edit`라는 독립 프로세스입니다. 편집기가
+비정상 종료돼도 셸의 선언은 남습니다. 셸이 비정상 종료되면 init은
+`/bin/shell` 파일이 바뀌었어도 부팅 당시의 원본으로 새 세션을 시작합니다.
+RAM 파일과 백그라운드 작업은 유지됩니다. 셸이 시작 단계에서 두 번 연속
+종료되면 `recovery>`에서 `:jobs`, `:disk`, `:sync`, `:retry`, `:shutdown`을
+사용할 수 있습니다. QEMU에서 두 프로그램의 장애 복구를 확인하려면
+`jihoop test --offline -O3 interactive/isolation interactive/shell`을 실행하세요.
 
 ## EFI 진입부터 스케줄링까지
 

@@ -117,7 +117,9 @@ Each row times 2,048 cursor moves near the end of 65,508 bytes of Jihoop
 source. The timer includes viewport placement and checking whether the
 title needs a modified marker. It excludes compilation, setup, drawing
 and terminal I/O. To compare versions, copy the same benchmark file into
-`tools/` in both checkouts and use the same compiler. Compare median times
+`tools/` in both checkouts and use the same compiler. In versions before
+the editor moved to user space, change its import from `src/ui/editor.jhp`
+to `src/kernel/editor.jhp` in the benchmark. Compare median times
 over several runs after checking the checksums, `268347392` for left/right
 and `268294091` for up/down. The QEMU test `jihoop test --offline -O3
 interactive/editor` exercises the actual display and serial input paths.

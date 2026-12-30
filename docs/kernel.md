@@ -23,19 +23,33 @@ background rebuild at a time.
 
 ## From prompt to process
 
-The [workspace](../src/kernel/workspace.jhp) keeps source and input history
-in kernel-owned pages. [Session preparation](../src/kernel/session.jhp)
-uses `std.repl` to join declarations and the current input. The guest
-runs `jihoop repl --check` on that buffer. Exit 0 permits a commit, exit 3
-selects `jihoop eval` and a diagnostic leaves the session intact. The
-compiler reads to EOF from the buffer. After an exec, reads go back to
-the [terminal](../src/kernel/terminal.jhp). A running program cannot
-consume the stored declarations as keyboard input.
+Jihoox has a modular monolithic kernel. Drivers, the scheduler, memory
+management and the RAM filesystem share the kernel address space.
+[Init](../src/kernel/workspace.jhp) starts `/bin/shell` in ring 3 with
+only the console and files services. The [shell](../src/client/prompt.jhp)
+owns the draft, history and saved declarations. Its [completion code](../src/client/commands.jhp)
+reads imported source and pages through matching filenames without running
+the compiler.
 
-Tab completion reads the current draft, saved declarations and directly
-imported source through [the command handler](../src/kernel/commands.jhp).
-It uses the same `std.repl` scanner as the host REPL. Completing a name
-does not run the compiler or change the stored declarations.
+The [private channel](../src/kernel/shell_service.jhp) accepts submissions
+only from the foreground shell launched by init. Running another copy with
+`:run /bin/shell` gives it no access to this channel. The kernel copies each
+request before the shell sleeps. Init runs the command and gives the keyboard
+back when it finishes.
+
+[Session preparation](../src/ui/session.jhp) uses `std.repl` to combine
+declarations and the current input. The guest runs `jihoop repl --check`.
+Exit 0 permits a commit, exit 3 selects `jihoop eval` and a diagnostic
+leaves the session intact. The compiler reads to EOF from the buffer.
+After an exec, reads return to the [terminal](../src/kernel/terminal.jhp).
+
+The [editor](editor.md) runs separately as `/bin/edit`. If it faults,
+the shell keeps its declarations. If the shell faults, init starts a fresh
+session from the original boot image, even if the file has been replaced.
+RAM files and background jobs survive. Two consecutive startup failures
+lead to `recovery>`, where you can use `:jobs`, `:disk`, `:sync`, `:retry`
+or `:shutdown`. To exercise both fault paths in QEMU, run
+`jihoop test --offline -O3 interactive/isolation interactive/shell`.
 
 ## From EFI to the scheduler
 
