@@ -19,7 +19,8 @@ and the guest compiler all build with Jihoop.
 ## Boot from the workspace
 
 Use an x86-64 Linux host with adjacent `jihoop` and `jihoox` checkouts.
-Use the matching development compiler and library with JX64 support.
+Use the compiler and library from [Jihoop 0.29.0](https://github.com/jihoop-lang/jihoop/tree/v0.29.0)
+for JX64 support.
 The older [v0.28.0 source](https://github.com/jihoop-lang/jihoop/tree/v0.28.0)
 emits ELF for this target. From the workspace root, run
 

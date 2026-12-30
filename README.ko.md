@@ -19,7 +19,8 @@ Jihoox가 CPU, 페이지 테이블, 콘솔과 RAM 파일 시스템을 관리합�
 ## 워크스페이스에서 부팅하기
 
 x86-64 Linux 호스트에서 `jihoop`과 `jihoox` 저장소를 같은 디렉터리에
-둡니다. JX64를 지원하는 같은 개발 버전의 컴파일러와 라이브러리를 쓰세요.
+둡니다. JX64를 지원하는 [Jihoop 0.29.0](https://github.com/jihoop-lang/jihoop/tree/v0.29.0)의
+컴파일러와 라이브러리를 함께 쓰세요.
 기존 [v0.28.0 소스](https://github.com/jihoop-lang/jihoop/tree/v0.28.0)는
 Jihoox를 대상으로 빌드하면 ELF를 생성합니다. 워크스페이스 최상위에서 실행하세요.
 
