@@ -1,0 +1,141 @@
+// The studio target attaches one QEMU legacy virtio-blk device. It uses
+// little-endian port I/O, a split queue and 512-byte sectors. Init is the
+// sole owner, under the kernel lock. No process can issue raw requests.
+import "../arch/x86_64/cpu.jhp" as cpu
+import "../arch/x86_64/pci.jhp" as pci
+import "../arch/x86_64/mmio.jhp" as mmio
+import "../arch/x86_64/timer.jhp" as timer
+import "../memory/physical.jhp" as phys
+import "../fs/snapshot.jhp" as snap
+import std.bytes { copy_into }
+
+const PAGE = phys.PAGE_SIZE
+const CHUNK = 16 * PAGE
+const FLUSH = 1 << 9
+const READ_ONLY = 1 << 5
+const READ = 0
+const WRITE = 1
+const BARRIER = 4
+const IDENTIFY = 8
+
+struct Descriptor { address: i64, length: u32, flags: u16, next: u16 }
+
+pub struct Controller {
+    private port: i64
+    private dma: i64
+    private count: i64
+    private used: i64
+    private header: i64
+    private cycles: i64
+    private index: i64
+    private ready: bool
+}
+
+fn descriptor(addr: i64, bytes: i64, flags: i64, next: i64) -> Descriptor {
+    Descriptor { address: addr, length: bytes as u32, flags: flags as u16, next: next as u16 }
+}
+
+// All requests start at descriptor zero, so the cleared available ring
+// never needs its head entries rewritten. Publish the new 16-bit index
+// after the descriptors. Even on timeout the device can only finish into
+// pinned memory, never into a caller's stack or a subsequent allocation.
+fn request(c: *Controller, op: i64, sector: i64, bytes: i64) -> bool {
+    let base = c.dma
+    let desc = base as *Descriptor
+    let available = (base + c.count * 16) as *u8
+    let used = c.used as *u8
+    let header = c.header as *i64
+    let status = (c.header + 16) as *u8
+    header[0] = op
+    header[1] = sector
+    mmio.write(status, 255)
+    desc[0] = descriptor(header as i64, 16, 1, if bytes == 0 { 2 } else { 1 })
+    desc[1] = descriptor(c.header + PAGE, bytes, if op == WRITE { 1 } else { 3 }, 2)
+    desc[2] = descriptor(status as i64, 1, 2, 0)
+    let entry = used + 4 + 8 * (c.index & (c.count - 1))
+    c.index = (c.index + 1) & 0xffff
+    mmio.fence()
+    mmio.write(available, (c.index << 16) | 1) // NO_INTERRUPT
+    mmio.fence()
+    cpu.out16(c.port + 16, 0)
+    let start = timer.tsc()
+    for spin in 0..50000000 {
+        if (mmio.read(used) >> 16) == c.index {
+            mmio.fence()
+            let received = if op == WRITE { 1 } else { 1 + bytes }
+            if mmio.read(entry) == 0 && mmio.read(entry + 4) == received &&
+                (mmio.read(status) & 255) == 0 { return true }
+            break
+        }
+        if timer.tsc() - start >= c.cycles { break }
+        cpu.pause()
+    }
+    c.ready = false
+    false
+}
+
+fn transfer(context: *u8, write: bool, sector: i64, data: [var]u8) -> bool {
+    let c = context as *Controller
+    if !c.ready || sector < 0 || data.len % snap.SECTOR != 0 || data.len > snap.SIZE ||
+        sector > (snap.SIZE - data.len) / snap.SECTOR || (write && sector == 0) { return false }
+    let area = (c.header + PAGE) as *u8
+    if area == null { return false }
+    var start = 0
+    while start < data.len {
+        let size = if data.len - start < CHUNK { data.len - start } else { CHUNK }
+        let end = start + size
+        if start < 0 || end <= start || end > data.len || size <= 0 || size > CHUNK { return false }
+        let block = data[start..end]
+        let buffer = slice_from(area, size)
+        if write && !copy_into(buffer, block) { return false }
+        if !request(c, if write { WRITE } else { READ }, sector + start / snap.SECTOR, size) { return false }
+        if !write && !copy_into(block, buffer) { return false }
+        start = end
+    }
+    true
+}
+
+fn flush(context: *u8) -> bool {
+    let c = context as *Controller
+    c.ready && request(c, BARRIER, 0, 0)
+}
+
+pub fn init(c: *Controller, pages: *phys.Allocator, tick: i64, device: *snap.Device) -> bool {
+    if !timer.valid_tick(tick) || size_of(Descriptor) != 16 { return false }
+    let port = pci.work_port()
+    if port == 0 { return false }
+    cpu.out8(port + 18, 0)
+    if cpu.in8(port + 18) != 0 { return false }
+    cpu.out8(port + 18, 1) // ACKNOWLEDGE
+    cpu.out8(port + 18, 3) // DRIVER
+    let features = cpu.in32(port)
+    if (features & (READ_ONLY | FLUSH)) != FLUSH ||
+        cpu.in32(port + 20) != snap.SIZE / snap.SECTOR || cpu.in32(port + 24) != 0 { return false }
+    cpu.out32(port + 4, FLUSH)
+    cpu.out16(port + 14, 0)
+    let count = cpu.in16(port + 12)
+    if count < 4 || count > 1024 || (count & (count - 1)) != 0 || cpu.in32(port + 8) != 0 { return false }
+    // Legacy devices choose their queue length. The available ring
+    // follows the descriptors. The used ring starts at the next page.
+    let first = (18 * count + 6 + PAGE - 1) / PAGE
+    let second = (8 * count + 6 + PAGE - 1) / PAGE
+    c.dma = phys.alloc(pages, first + second + 1 + CHUNK / PAGE)
+    if c.dma == 0 { return false }
+    c.count = count
+    c.used = c.dma + first * PAGE
+    c.header = c.used + second * PAGE
+    c.port = port
+    c.cycles = tick * timer.HZ * 2
+    cpu.out32(port + 8, c.dma >> 12)
+    cpu.out8(port + 18, 7) // DRIVER_OK
+    if cpu.in8(port + 18) != 7 || !request(c, IDENTIFY, 0, 20) { return false }
+    let identity = (c.header + PAGE) as *u8
+    if identity == null { return false }
+    let id = slice_from(identity, 20)
+    if id.len <= snap.SERIAL.len || str(id[..snap.SERIAL.len]) != snap.SERIAL || id[snap.SERIAL.len] != 0 {
+        return false
+    }
+    c.ready = true
+    *device = snap.Device { context: c as *u8, transfer: transfer, flush: flush }
+    true
+}

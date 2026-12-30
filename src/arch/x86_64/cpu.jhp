@@ -71,3 +71,20 @@ pub fn start(top: i64, context: *u8, run: cfn(*u8) -> never) -> never {
     let invoke = switch as cfn(i64, *u8, cfn(*u8) -> never) -> never
     invoke(top, context, run)
 }
+
+pub fn in16(port: i64) -> i64 {
+    let value = asm { in rdx = port; inw ax, dx; out rax }
+    value & 0xffff
+}
+
+pub fn out16(port: i64, value: i64) {
+    asm { in rdx = port; in rax = value; outw dx, ax }
+}
+
+pub fn in32(port: i64) -> i64 {
+    asm { in rdx = port; inl eax, dx; out rax }
+}
+
+pub fn out32(port: i64, value: i64) {
+    asm { in rdx = port; in rax = value; outl dx, eax }
+}

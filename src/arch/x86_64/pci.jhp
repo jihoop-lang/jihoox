@@ -1,14 +1,15 @@
 // PCI configuration mechanism 1. Boot runs on one CPU with interrupts
 // masked, so the CF8 selector cannot change between the two port accesses.
 import "pci_config.jhp" as config
+import "cpu.jhp" { in16, out16, in32, out32 }
 
 fn select(bdf: i64, offset: i64) {
-    asm { in rdx = 0xcf8; in rax = config.address(bdf, offset); outl dx, eax }
+    out32(0xcf8, config.address(bdf, offset))
 }
 
 fn read(bdf: i64, offset: i64) -> i64 {
     select(bdf, offset)
-    asm { in rdx = 0xcfc; inl eax, dx; out rax }
+    in32(0xcfc)
 }
 
 pub fn next_xhci(start: i64) -> i64 { config.next_xhci(start, read) }
@@ -24,14 +25,24 @@ pub fn mmio(bdf: i64) -> i64 {
 // write-one-to-clear. Confirm that the controller accepted the request.
 fn command(bdf: i64, bit: i64) -> bool {
     if bdf < 0 || bdf > 0xffff || (read(bdf, 8) >> 8) != config.XHCI { return false }
+    set_bits(bdf, bit)
+}
+
+fn set_bits(bdf: i64, bit: i64) -> bool {
     select(bdf, 4)
-    let old = asm { in rdx = 0xcfc; inw ax, dx; out rax }
+    let old = in16(0xcfc)
     if old == 0xffff { return false }
-    if (old & bit) != 0 { return true }
-    asm { in rdx = 0xcfc; in rax = old | bit; outw dx, ax }
-    let updated = asm { in rdx = 0xcfc; inw ax, dx; out rax }
-    updated != 0xffff && (updated & bit) != 0
+    if (old & bit) == bit { return true }
+    out16(0xcfc, old | bit)
+    let updated = in16(0xcfc)
+    updated != 0xffff && (updated & bit) == bit
 }
 
 pub fn enable(bdf: i64) -> bool { command(bdf, 2) }
 pub fn bus_master(bdf: i64) -> bool { command(bdf, 4) }
+
+pub fn work_port() -> i64 {
+    let port = config.work_port(read)
+    if port == 0 || !set_bits(config.WORK_SLOT, 5) { return 0 }
+    port
+}

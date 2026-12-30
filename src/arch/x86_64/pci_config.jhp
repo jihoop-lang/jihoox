@@ -37,3 +37,15 @@ pub fn memory(low: i64, high: i64) -> i64 {
     if (low & 7) != 4 || high < 0 || high > 0xfffff { return 0 }
     (high << 32) | base
 }
+
+// The optional workspace device has a fixed slot on QEMU's root bus.
+// Only a transitional virtio block device with an assigned I/O BAR fits.
+pub const WORK_SLOT = 10 << 3
+
+pub fn work_port(comptime read: fn(i64, i64) -> i64) -> i64 {
+    if read(WORK_SLOT, 0) != 0x10011af4 || read(WORK_SLOT, 0x2c) != 0x00021af4 ||
+        (read(WORK_SLOT, 0x0c) & 0x7f0000) != 0 { return 0 }
+    let bar = read(WORK_SLOT, 0x10)
+    if (bar & 0x3f) != 1 || bar < 0x1000 || bar > 0xffc1 { return 0 }
+    bar & 0xffc0
+}

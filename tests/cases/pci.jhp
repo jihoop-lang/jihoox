@@ -46,3 +46,20 @@ pub fn test_bar() {
         expect_equal(pci.memory(low, 0), 0)
     }
 }
+
+// The separate disk can use only a mapped I/O range at the studio slot.
+// Reject the boot disk, modern-only devices and malformed BAR addresses.
+pub fn test_workspace() {
+    for id in [0x10011af4, 0x10421af4, 0xffffffff] {
+        for bar in [0x6001, 0x1, 0x6000, 0x6003, 0x16001] {
+            let port = pci.work_port(fn(bdf, offset) => {
+                if bdf != 10 << 3 { return 0xffffffff }
+                if offset == 0 { return id }
+                if offset == 0x10 { return bar }
+                if offset == 0x2c { return 0x00021af4 }
+                0
+            })
+            expect_equal(port, if id == 0x10011af4 && bar == 0x6001 { 0x6000 } else { 0 })
+        }
+    }
+}
