@@ -1,11 +1,17 @@
 // Native RAM filesystem workload. Run the same file at -O3 on each revision.
-// One warm-up and seven samples. Each sample visits 8192 generated modules.
+// Pass the same boot archive to both builds to measure a real project.
+// With no argument each sample visits 8192 generated modules.
 import std.arena { arena, alloc, alloc_slice, release }
+import std.bytes { copy_into }
+import std.file { read }
+import std.io { fatal }
 import std.slice { clone }
 import std.sort { insertion_sort }
 import std.testing { expect, expect_equal, fail }
 import std.time { monotonic_ns }
+import std.vec as vec
 import libjihoop.jihoox as jx
+import "../src/fs/archive.jhp" as archive
 import "../src/fs/ramfs.jhp" as fs
 
 const BYTES = 16 * 1024 * 1024
@@ -13,7 +19,15 @@ const MODULES = 8192
 
 fn access(page: *u8, addr: i64, size: i64, write: bool) -> bool {
     let offset = addr - page as i64
-    offset >= 0 && offset < 4096 && size >= 0 && size <= 4096 - offset
+    offset >= 0 && offset < archive.PATH_MAX && size >= 0 && size <= archive.PATH_MAX - offset
+}
+
+// Use a page of simulated guest memory for NUL-terminated path arguments.
+fn path_call(p: *fs.Process, page: [var]u8, nr: i64, name: str) {
+    if name.len < 0 || name.len >= page.len { fail("path exceeds input page") }
+    expect(copy_into(page, name))
+    page[name.len] = 0
+    expect_equal(fs.native(p, nr, -100, page.data as i64, 0, 0, 0), 0)
 }
 
 fn sample(n: i64, stride: i64) {
@@ -22,7 +36,7 @@ fn sample(n: i64, stride: i64) {
     defer release(mem)
     let image = clone(u8, mem, "JXFS\x01\0\0\0\0\0\0\0")
     let scratch = alloc(mem, BYTES)
-    let page = alloc(mem, 4096)
+    let page = alloc_slice(u8, mem, archive.PATH_MAX)
     let names = alloc_slice(str, mem, n)
     for i in 0..n { names[i] = format(mem, f"module{10000 + i}.jhp") }
     var p = zeroed(fs.Process)
@@ -31,6 +45,7 @@ fn sample(n: i64, stride: i64) {
     var lookups = zeroed([7]i64)
     var scans = zeroed([7]i64)
     var lists = zeroed([7]i64)
+    var removals = zeroed([7]i64)
     let passes = MODULES / n
     for trial in 0..8 {
         let slot = if trial == 0 { 0 } else { trial - 1 }
@@ -38,6 +53,7 @@ fn sample(n: i64, stride: i64) {
         lookups[slot] = 0
         scans[slot] = 0
         lists[slot] = 0
+        removals[slot] = 0
         for pass in 0..passes {
             let v = fs.mount(image.data, image.len, scratch, BYTES)
             expect(v != null)
@@ -51,15 +67,15 @@ fn sample(n: i64, stride: i64) {
             let looked = monotonic_ns()
             fs.init(&p, v, "")
             p.access = access
-            p.context = page
+            p.context = page.data
             page[0] = '/'
             page[1] = 0
-            let fd = fs.native(&p, jx.NR_OPENAT, -100, page as i64, 0, 0, 0)
+            let fd = fs.native(&p, jx.NR_OPENAT, -100, page.data as i64, 0, 0, 0)
             expect(fd >= 0)
             var count = 0
             let opened = monotonic_ns()
             while true {
-                let next = fs.native(&p, jx.NR_NEXT, fd, page as i64, 0, 0, 0)
+                let next = fs.native(&p, jx.NR_NEXT, fd, page.data as i64, 0, 0, 0)
                 if next == 0 { break }
                 expect_equal(next, 1)
                 count += 1
@@ -73,6 +89,10 @@ fn sample(n: i64, stride: i64) {
                 if i >= names.len { break }
                 expect_equal(entry.name, names[i])
             }
+            let removing = monotonic_ns()
+            for i in 0..n { path_call(&p, page, jx.NR_UNLINKAT, names[(i * 137) % n]) }
+            removals[slot] += monotonic_ns() - removing
+            expect_equal(fs.list(v, "/", rows[..]), 0)
             fs.finish(&p)
             saves[slot] += populated - start
             lookups[slot] += looked - populated
@@ -84,12 +104,67 @@ fn sample(n: i64, stride: i64) {
     insertion_sort(lookups[..])
     insertion_sort(scans[..])
     insertion_sort(lists[..])
+    insertion_sort(removals[..])
     println(n, if stride == 1 { "sorted" } else { "permuted" },
-        saves[3] / passes, lookups[3] / passes, scans[3] / passes, lists[3] / passes)
+        saves[3] / passes, lookups[3] / passes, scans[3] / passes, lists[3] / passes, removals[3] / passes)
 }
 
-fn main() {
-    println("files order save_all_ns lookup_all_ns next_all_ns list_128_ns")
+fn remember(paths: *vec.Vec(str), path: str, data: *u8, len: i64) -> bool {
+    vec.push(paths, path)
+    true
+}
+
+// Reuse the same bytes and heap. Read and collect the paths before timing.
+fn image_sample(path: *u8) {
+    let mem = arena()
+    defer release(mem)
+    let image = read(mem, path, archive.MAX_IMAGE)
+    if image == null { fatal("cannot read boot archive") }
+    let scratch = alloc(mem, BYTES)
+    if fs.mount(image.data, image.len, scratch, BYTES) == null { fatal("cannot mount boot archive") }
+    let paths = vec.new(str, mem)
+    expect(archive.unpack(vec.Vec(str), image.data, image.len, paths, remember))
+    let names = vec.view(paths)
+    let page = alloc_slice(u8, mem, archive.PATH_MAX)
+    var p = zeroed(fs.Process)
+    var accesses = zeroed([7]i64)
+    var mounts = zeroed([7]i64)
+    var lookups = zeroed([7]i64)
+    let passes = if names.len > 0 { 1 + MODULES / names.len } else { MODULES }
+    for trial in 0..8 {
+        let slot = if trial == 0 { 0 } else { trial - 1 }
+        accesses[slot] = 0
+        mounts[slot] = 0
+        lookups[slot] = 0
+        for pass in 0..passes {
+            let start = monotonic_ns()
+            let v = fs.mount(image.data, image.len, scratch, BYTES)
+            let mounted = monotonic_ns()
+            expect(v != null)
+            for name in names { expect(fs.regular(v, name)) }
+            lookups[slot] += monotonic_ns() - mounted
+            mounts[slot] += mounted - start
+
+            fs.init(&p, v, "")
+            p.access = access
+            p.context = page.data
+            let opened = monotonic_ns()
+            for name in names { path_call(&p, page, jx.NR_FACCESSAT, name) }
+            accesses[slot] += monotonic_ns() - opened
+            fs.finish(&p)
+        }
+    }
+    insertion_sort(mounts[..])
+    insertion_sort(lookups[..])
+    insertion_sort(accesses[..])
+    println("archive_bytes files mount_ns lookup_all_ns faccessat_all_ns")
+    println(image.len, names.len, mounts[3] / passes, lookups[3] / passes, accesses[3] / passes)
+}
+
+fn main(argc: i64, argv: **u8) {
+    if argc == 2 { image_sample(argv[1]); return }
+    if argc != 1 { fatal("expected an optional path to JIHOOX.FS") }
+    println("files order save_all_ns lookup_all_ns next_all_ns list_128_ns unlink_all_ns")
     for n in [16, 128, 1024, MODULES] {
         sample(n, 1)
         sample(n, 541)
