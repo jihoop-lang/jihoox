@@ -1,0 +1,129 @@
+// Results must outlive the input line and any changes by background jobs.
+// Only copy a single page. :more runs the query again on the current tree.
+import libjihoop.file { OS_DIRECTORY }
+import std.bytes { IntBuffer, format_int_text }
+import std.repl { printable }
+import "../fs/ramfs.jhp" as fs
+import "line.jhp" as line
+import "editor.jhp" as editor
+import "commands.jhp" as commands
+import "search.jhp" as search
+
+pub struct Hit {
+    path: line.Line
+    inode: i64
+    row: i64
+    column: i64
+    excerpt: line.Line
+    mark: i64
+    span: i64
+}
+
+pub struct Page {
+    folder: line.Line
+    rows: [16]Hit
+    count: i64
+    more: bool
+    listing: bool
+    offset: i64
+    private grep: bool
+    private query: search.Query
+}
+
+struct Scan {
+    disk: *fs.Volume
+    page: *Page
+    skip: i64
+    path: line.Line
+}
+
+pub fn begin(page: *Page, name: str, arg: str) -> bool {
+    page.count = 0
+    page.more = false
+    page.offset = 0
+    page.folder = zeroed(line.Line)
+    page.listing = name == ":ls"
+    page.grep = name == ":grep"
+    var dir: str = "/"
+    if page.listing {
+        if arg.len > 0 { dir = arg }
+    } else {
+        let pair = commands.pair(arg)
+        let text = if pair.source == "" { arg } else { pair.dest }
+        if pair.source != "" { dir = pair.source }
+        if !search.compile(&page.query, text) { return false }
+    }
+    line.insert(&page.folder, dir)
+}
+
+fn add(s: *Scan, row: i64, text: str, mark: i64) -> bool {
+    if s.skip > 0 { s.skip -= 1; return true }
+    let p = s.page
+    let index = p.count
+    if index < 0 || index >= p.rows.len { p.more = true; return false }
+    let hit = &p.rows[index]
+    *hit = zeroed(Hit)
+    hit.path = s.path
+    hit.inode = fs.item(s.disk, line.text(&s.path)).inode
+    hit.row = row
+    p.count += 1
+    if row == 0 { return true }
+    hit.column = mark + 1
+    let start = if mark > 24 { mark - 24 } else { 0 }
+    let end = if text.len > start + 72 { start + 72 } else { text.len }
+    if start < 0 || end < start || end > text.len { return false }
+    let snippet = text[start..end]
+    if start > 0 { line.insert(&hit.excerpt, "..."); }
+    hit.mark = line.text(&hit.excerpt).len + mark - start
+    let span = search.pattern(&p.query).len
+    hit.span = if span > end - mark { end - mark } else { span }
+    line.insert(&hit.excerpt, snippet);
+    if end < text.len { line.insert(&hit.excerpt, "..."); }
+    true
+}
+
+fn collect(s: *Scan, relative: str, mode: i64, data: []u8) -> bool {
+    if (mode & OS_DIRECTORY) != 0 || !printable(relative) { return true }
+    let p = s.page
+    let folder = line.text(&p.folder)
+    var length = folder.len
+    while length > 0 && length <= folder.len && folder[length - 1] == '/' { length -= 1 }
+    if length < 0 || length > folder.len || length + relative.len > line.WIDTH { return true }
+    s.path = zeroed(line.Line)
+    if !line.insert(&s.path, folder[..length]) || !line.insert(&s.path, relative) { return true }
+    if !p.grep {
+        if search.find(&p.query, relative, 0) < 0 { return true }
+        return add(s, 0, "", 0)
+    }
+    // Keep the locations directly usable in the editor. One hit per line.
+    if !editor.editable(str(data)) { return true }
+    var start = 0
+    var row = 1
+    while start >= 0 && start < data.len {
+        var end = start
+        while end >= 0 && end < data.len && data[end] != 10 { end += 1 }
+        if end < start || end > data.len { return false }
+        let text = str(data[start..end])
+        let at = search.find(&p.query, text, 0)
+        if at >= 0 && !add(s, row, text, at) { return false }
+        start = end + 1
+        row += 1
+    }
+    true
+}
+
+pub fn scan(disk: *fs.Volume, page: *Page) -> bool {
+    page.count = 0
+    page.more = false
+    var s = Scan { disk, page, skip: page.offset, path: zeroed(line.Line) }
+    fs.visit(Scan, disk, line.text(&page.folder), &s, collect) || page.more
+}
+
+pub fn select(page: *Page, number: str) -> *Hit {
+    if page.listing { return null }
+    for i in 0..page.rows.len {
+        var buf = zeroed(IntBuffer)
+        if i < page.count && number == format_int_text(&buf, i + 1) { return &page.rows[i] }
+    }
+    null
+}

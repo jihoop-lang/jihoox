@@ -277,10 +277,9 @@ fn editor_tab(k: *Kernel, w: *Workspace, p: *Panel) {
     p.next = 0
 }
 
-fn edit_file(k: *Kernel, w: *Workspace, name: str) {
+fn edit_file(k: *Kernel, w: *Workspace, file: edit_target.Target) {
     let log = &k.log
     let b = &w.buffer
-    let file = edit_target.resolve(k.disk, name)
     let path = file.path
     if !file.exists && !fs.creatable(k.disk, path) {
         problem(log, "Cannot create a file here. Use :ls to check the directory.\n")

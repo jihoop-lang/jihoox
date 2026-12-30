@@ -27,7 +27,8 @@ pub fn confirm(text: str) -> bool {
 pub fn file_arg(name: str) -> bool {
     name == ":edit" || name == ":run" || name == ":load" || name == ":save" ||
         name == ":ls" || name == ":cat" || name == ":inspect" || name == ":stat" ||
-        name == ":mkdir" || name == ":rm" || name == ":cp" || name == ":mv"
+        name == ":mkdir" || name == ":rm" || name == ":cp" || name == ":mv" ||
+        name == ":grep" || name == ":find" || name == ":open"
 }
 
 // A spaced arrow separates two paths. Keep ordinary spaces and arrows
@@ -70,8 +71,8 @@ fn starts(text: str, prefix: str) -> bool {
 }
 
 fn command_names(m: *Matches, input: str) {
-    let names = [":begin", ":bg", ":cancel", ":cat", ":clear", ":cp", ":disk", ":edit", ":end", ":fg", ":files",
-        ":hello", ":help", ":inspect", ":jobs", ":kernel", ":kill", ":load", ":log", ":ls", ":mkdir", ":mv", ":output",
+    let names = [":begin", ":bg", ":cancel", ":cat", ":clear", ":cp", ":disk", ":edit", ":end", ":fg", ":files", ":find", ":grep",
+        ":hello", ":help", ":inspect", ":jobs", ":kernel", ":kill", ":load", ":log", ":ls", ":mkdir", ":more", ":mv", ":open", ":output",
         ":reset", ":rm", ":run", ":save", ":show", ":shutdown", ":stat", ":sync", ":system", ":type", ":undo", ":version", ":wait"]
     for name in names {
         let i = m.count
@@ -114,6 +115,11 @@ fn candidates(disk: *fs.Volume, m: *Matches, text: str) -> str {
         let names = pair(left(input[cmd.name.len..]))
         if names.source != "" { return paths(disk, m, names.dest, false, true) }
     }
+    if cmd.name == ":open" { return "" }
+    if cmd.name == ":find" || cmd.name == ":grep" {
+        if pair(arg).source != "" { return "" }
+        return paths(disk, m, arg, false, true)
+    }
     paths(disk, m, arg, false, cmd.name == ":ls" || cmd.name == ":mkdir")
 }
 
@@ -123,17 +129,24 @@ fn paths(disk: *fs.Volume, m: *Matches, arg: str, quoted: bool, directory: bool)
     for i, ch in arg {
         if ch == '/' { path = arg[..i + 1]; base = arg[i + 1..] }
     }
-    let n = fs.list(disk, path, m.items[..])
-    if n < 0 || n > m.items.len { return "" }
-    for i in 0..n {
-        let entry = m.items[i]
-        if directory && !entry.directory { continue }
-        if !repl.printable(entry.name) || (quoted && !bindings.path_text(entry.name)) { continue }
-        let at = m.count
-        if at >= 0 && at < m.items.len && starts(entry.name, base) {
+    // Filter by prefix in the directory index, then filter for the
+    // command. Even a sole directory after hundreds of files can match.
+    var entries = zeroed([32]fs.Entry)
+    var offset = 0
+    while true {
+        let total = fs.list_prefix(disk, path, base, offset, entries[..])
+        if total <= offset { break }
+        for entry in entries {
+            if offset == total { break }
+            offset += 1
+            if directory && !entry.directory { continue }
+            if !repl.printable(entry.name) || (quoted && !bindings.path_text(entry.name)) { continue }
+            let at = m.count
+            if at < 0 || at >= m.items.len { m.truncated = true; return base }
             m.items[at] = entry
             m.count += 1
         }
+        if offset >= total { break }
     }
     base
 }
@@ -141,7 +154,7 @@ fn paths(disk: *fs.Volume, m: *Matches, arg: str, quoted: bool, directory: bool)
 // Insert the longest common prefix. If nothing can be added, leave the
 // candidates for the caller to display without committing a history entry.
 fn extend(l: *line.Line, m: *Matches, prefix: str) {
-    if m.count <= 0 { return }
+    if m.count <= 0 || m.truncated { return }
     let code = left(line.text(l))
     var suffix = m.items[0].name
     for i in 1..m.count {

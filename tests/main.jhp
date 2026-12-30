@@ -17,6 +17,7 @@ pub import "cases/terminal.jhp" as terminal
 pub import "cases/workspace.jhp" as workspace
 pub import "cases/editor.jhp" as editor
 pub import "cases/search.jhp" as search
+pub import "cases/browse.jhp" as browse
 pub import "cases/hid.jhp" as hid
 pub import "cases/xhci.jhp" as xhci
 pub import "cases/media.jhp" as media

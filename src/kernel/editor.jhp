@@ -54,9 +54,14 @@ pub fn open(b: *Buffer, data: str, exists: bool) -> bool {
 
 pub fn plain(b: *Buffer) -> bool { b.plain }
 
-pub fn load(b: *Buffer, data: str, exists: bool, plain: bool) -> bool {
-    if data.len > b.data.len { return false }
+pub fn editable(data: str) -> bool {
+    if data.len > CAPACITY { return false }
     for ch in data { if ch != 10 && ch != 9 && (ch < 32 || ch > 126) { return false } }
+    true
+}
+
+pub fn load(b: *Buffer, data: str, exists: bool, plain: bool) -> bool {
+    if !editable(data) { return false }
     if !copy_into(b.data[..], data) { return false }
     b.size = data.len
     b.cursor = 0

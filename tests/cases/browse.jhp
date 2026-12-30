@@ -1,0 +1,94 @@
+import std.arena { alloc, alloc_one }
+import std.build { Context }
+import std.slice { clone }
+import std.testing { expect, expect_equal }
+import "../../src/fs/ramfs.jhp" as fs
+import "../../src/kernel/commands.jhp" as commands
+import "../../src/kernel/browse.jhp" as browse
+import "../../src/kernel/session.jhp" as session
+import "../../src/kernel/line.jhp" as line
+
+fn fixture(ctx: *Context) -> *fs.Volume {
+    let image = clone(u8, ctx.mem, "JXFS\x01\0\0\0\0\0\0\0")
+    let disk = fs.mount(image.data, image.len, alloc(ctx.mem, 262144), 262144)
+    expect(disk != null)
+    expect_equal(fs.make_dir(disk, "two words"), 0)
+    disk
+}
+
+// Search only editable files, once per matching line, including the last
+// line without an LF. Keep byte columns and the clipped match position.
+pub fn test_lines(ctx: *Context) {
+    let disk = fixture(ctx)
+    let page = alloc_one(browse.Page, ctx.mem)
+    expect(fs.save(disk, "two words/a b", "nil\n\tx x\n012345678901234567890123456789x", false))
+    expect(fs.save(disk, "two words/binary", "x\0x", false))
+    expect(fs.save(disk, "other", "x", false))
+    expect(!browse.begin(page, ":grep", ""))
+    expect(browse.begin(page, ":grep", "/two words/ -> x"))
+    expect(browse.scan(disk, page))
+    expect_equal(page.count, 2)
+    let first = browse.select(page, "1")
+    expect(first != null)
+    expect_equal(line.text(&first.path), "/two words/a b")
+    expect_equal(first.row, 2)
+    expect_equal(first.column, 2)
+    expect_equal(first.mark, 1)
+    let last = browse.select(page, "2")
+    expect(last != null)
+    expect_equal(last.row, 3)
+    expect_equal(last.column, 31)
+    expect_equal(last.mark, 27)
+    expect_equal(line.text(&last.excerpt), "...678901234567890123456789x")
+    expect(browse.select(page, "0") == null && browse.select(page, "3") == null)
+    expect(browse.begin(page, ":find", "binary"))
+    expect(browse.scan(disk, page))
+    expect_equal(page.count, 1)
+    expect_equal(line.text(&page.rows[0].path), "/two words/binary")
+    expect(browse.begin(page, ":ls", "/"))
+    expect(browse.select(page, "1") == null)
+}
+
+// The next search page is rebuilt from live files. A result keeps its own
+// path and original inode even if another process replaces the file.
+pub fn test_pages(ctx: *Context) {
+    let disk = fixture(ctx)
+    let page = alloc_one(browse.Page, ctx.mem)
+    for i in 0..19 {
+        expect(fs.save(disk, format(ctx.mem, f"two words/n{118 - i}"), "abc", false))
+    }
+    expect(browse.begin(page, ":find", "two words -> n"))
+    expect(browse.scan(disk, page) && page.more)
+    expect_equal(page.count, 16)
+    let first = &page.rows[0]
+    expect_equal(line.text(&first.path), "two words/n100")
+    expect(fs.save(disk, "two words/n100", "replacement", true))
+    expect(first.inode != fs.item(disk, line.text(&first.path)).inode)
+    page.offset = 16
+    expect(browse.scan(disk, page) && !page.more)
+    expect_equal(page.count, 3)
+    expect_equal(line.text(&page.rows[2].path), "two words/n118")
+    expect(browse.begin(page, ":grep", "missing -> abc"))
+    expect(!browse.scan(disk, page))
+    expect_equal(page.count, 0)
+}
+
+// Complete a rare prefix and a late directory in a large directory.
+// Do not insert a shared prefix based on just the first 128 matches.
+pub fn test_prefix(ctx: *Context) {
+    let disk = fixture(ctx)
+    for i in 0..200 { expect(fs.save(disk, format(ctx.mem, f"two words/x{1000 + i}"), "", false)) }
+    expect_equal(fs.make_dir(disk, "two words/xyz"), 0)
+    let state = alloc_one(session.Session, ctx.mem)
+    var matches = zeroed(commands.Matches)
+    for step in [[":ls two words/x", ":ls two words/xyz/"], [":cat two words/x1199", ":cat two words/x1199"],
+            [":edit two words/x119", ":edit two words/x119"], [":cat two words/x", ":cat two words/x"]] {
+        var l = zeroed(line.Line)
+        expect(line.insert(&l, step[0]))
+        commands.complete(disk, state, &l, &matches)
+        expect_equal(line.text(&l), step[1])
+        if step[0] == ":edit two words/x119" { expect_equal(matches.count, 10) }
+    }
+    expect(matches.truncated)
+    expect_equal(matches.count, 128)
+}

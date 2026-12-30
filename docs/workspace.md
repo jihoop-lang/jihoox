@@ -1,6 +1,6 @@
 # Work in Jihoox
 
-[한국어](ko/workspace.md) · [Build](../README.md) · [USB](usb.md) · [Kernel](kernel.md) · [Files](files.md)
+[한국어](ko/workspace.md) · [Build](../README.md) · [USB](usb.md) · [Kernel](kernel.md) · [Files](files.md) · [Editor](editor.md) · [Framebuffer](framebuffer.md)
 
 The `jihoox>` prompt accepts Jihoop source. Type each line and press
 Enter. A colon starts a workspace command.
@@ -103,6 +103,22 @@ In [studio mode](studio.md), use `:sync` to keep `/work` across boots.
 Other files and declarations live only in RAM.
 To start every boot with your program, put it at `root/main.jhp` in the
 host checkout and [rebuild the volume](../README.md#boot-from-the-workspace).
+
+## Search across files
+
+Enter `:find greet.jhp` to find a file by part of its path. Use
+`:grep /examples -> match read_line_into` to search for a literal in
+one directory tree. Each result gives the path, line and byte column of
+the first match on that line. Enter `:open 1` to jump to the first
+result in the [editor](editor.md). Press **Ctrl+F** there to find and
+replace text or **Ctrl+G** to jump to another line.
+
+Both searches are case-sensitive. Omit the directory and arrow to search
+from the root. The prompt can open paths of up to 512 bytes. Searches
+skip longer paths and unprintable names. `:grep` searches the editor's
+text format, up to 64 KiB per file. `:more` repeats the search on the
+current tree, skipping the previous pages. Each page has its own numbers.
+Run the search again if a program moves or replaces a file.
 
 ## Organize project files
 
@@ -216,11 +232,13 @@ each has switched tasks.
 | `:begin`, `:end`, `:cancel` | Start, submit or discard a group of lines. |
 | `:save path` | Write retained declarations to a new RAM file. An existing file is left intact. |
 | `:load path` | Check and add declarations from a file. Use `:run` for programs with `main`. |
-| `:ls [directory]`, `:cat path` | List up to 128 entries or read a text file up to 64 KiB. Paths start at the guest root. Spaces inside a name need no quotes. |
+| `:ls [directory]`, `:cat path` | List 128 entries at a time or read a text file up to 64 KiB. Paths start at the guest root. Spaces inside a name need no quotes. |
 | `:mkdir path`, `:stat path` | Create one directory or show type, size, inode and mode. |
 | `:cp old -> new`, `:mv old -> new` | Copy a file or move a file or directory to an unused name. |
 | `:rm path` | Ask before removing a file or an empty directory. |
-| `:edit path.jhp` | Open or create a source file. |
+| `:find name`, `:grep text` | Search paths or file contents. Use `directory -> query` to narrow the scope. |
+| `:open N`, `:more` | Edit a numbered result or continue a search or directory listing. |
+| `:edit path` | Open or create a file. Append `:line:column` to jump to a location in an existing file. |
 | `:inspect path` | Show an executable's format and requested services. |
 | `:run [path]` | Launch a source file or executable. The default is `/examples/greet.jhp`. |
 | `:clear`, `:log`, `:system` | Clear the display, replay boot output, or inspect keyboard, memory and ACPI status. |

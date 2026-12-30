@@ -6,6 +6,7 @@ struct Workspace {
     input: line.Line
     matches: commands.Matches
     buffer: editor.Buffer
+    results: browse.Page
     devices: str
     overview: bool
 }
@@ -14,6 +15,8 @@ fn note(log: *Log, text: str) { styled(log, text, fb.MUTED) }
 fn problem(log: *Log, text: str) { styled(log, text, fb.ERROR) }
 
 fn help(log: *Log) {
+    fb.suspend(&log.console);
+    defer fb.resume(&log.console)
     styled(log, "Jihoop in Jihoox / JX64\n", fb.RUN)
     write(log, "  kernel.inspect(\"/hello\")        Inspect a program\n")
     write(log, "  kernel.services()               See available services\n")
@@ -38,6 +41,8 @@ fn help(log: *Log) {
     write(log, "  :show   :undo  :reset     Manage declarations\n\n")
     styled(log, "Files in RAM\n", fb.RUN)
     write(log, "  :ls [dir]  :cat file      Browse the RAM disk\n")
+    write(log, "  :find name  :grep text    Search files, e.g. :grep /src -> fn boot\n")
+    write(log, "  :open N     :more         Edit a result or show the next page\n")
     write(log, "  :mkdir dir  :stat path    Create a directory or inspect a name\n")
     write(log, "  :cp old -> new            Copy a file to a new name\n")
     write(log, "  :mv old -> new            Move a file or directory\n")
@@ -202,6 +207,7 @@ fn command(k: *Kernel, w: *Workspace, cmd: commands.Command) {
     if commands.file_arg(name) { file_command(k, w, name, cmd.arg); return }
     if cmd.arg.len > 0 { problem(log, "Unexpected argument. Try :help.\n"); return }
     if name == ":help" { help(log) }
+    else if name == ":more" { next_results(k, w) }
     else if name == ":begin" { session.begin(s) }
     else if name == ":show" {
         let code = session.saved(s)

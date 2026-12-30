@@ -1,12 +1,22 @@
-fn directory(k: *Kernel, w: *Workspace, path: str) {
+fn directory(k: *Kernel, w: *Workspace) {
     let log = &k.log
     let entries = w.matches.items[..]
-    let n = fs.list(k.disk, path, entries)
+    let page = &w.results
+    let offset = page.offset
+    page.more = false
+    let n = fs.list_prefix(k.disk, line.text(&page.folder), "", offset, entries)
     if n < 0 { problem(log, "Directory not found.\n"); return }
-    if n == 0 { note(log, "Empty directory.\n") }
-    for i in 0..n {
-        if i >= entries.len { note(log, "More entries omitted.\n"); break }
+    if n <= offset { note(log, if offset == 0 { "Empty directory.\n" } else { "No more entries.\n" }); return }
+    fb.suspend(&log.console);
+    defer fb.resume(&log.console)
+    for i in 0..n - offset {
+        if i >= entries.len {
+            page.more = true
+            note(log, "Use :more for the next page.\n")
+            break
+        }
         let entry = entries[i]
+        if !repl.printable(entry.name) { note(log, "[unprintable name]\n"); continue }
         if entry.directory { styled(log, entry.name, fb.RUN); styled(log, "/\n", fb.RUN) }
         else { write(log, entry.name); write(log, "\n") }
     }
@@ -15,7 +25,12 @@ fn directory(k: *Kernel, w: *Workspace, path: str) {
 fn file_command(k: *Kernel, w: *Workspace, name: str, path: str) {
     let log = &k.log
     let s = &w.state
-    if name == ":ls" { directory(k, w, if path == "" { "/" } else { path }); return }
+    if name == ":ls" || name == ":find" || name == ":grep" {
+        if !browse.begin(&w.results, name, path) { problem(log, "Try :find greet or :grep /src -> fn boot\n"); return }
+        if w.results.listing { directory(k, w) } else { show_results(k, w) }
+        return
+    }
+    if name == ":open" { open_result(k, w, path); return }
     if name == ":run" { run_file(k, if path == "" { "/examples/greet.jhp" } else { path }); return }
     if path == "" { problem(log, "Enter a file name after the command.\n"); return }
     if name == ":stat" { show_item(k, path); return }
@@ -31,7 +46,7 @@ fn file_command(k: *Kernel, w: *Workspace, name: str, path: str) {
         file_result(log, status, if name == ":mv" { "Moved.\n" } else { "Copied.\n" })
         return
     }
-    if name == ":edit" { edit_file(k, w, path); return }
+    if name == ":edit" { edit_file(k, w, edit_target.resolve(k.disk, path)); return }
     if name == ":save" {
         let code = session.saved(s)
         if code.len == 0 { note(log, "No declarations to save.\n") }
@@ -101,4 +116,69 @@ fn remove_item(k: *Kernel, path: str) {
         return
     }
     file_result(log, fs.discard(k.disk, path, info.inode), "Removed.\n")
+}
+
+fn show_results(k: *Kernel, w: *Workspace) {
+    let page = &w.results
+    let log = &k.log
+    if !browse.scan(k.disk, page) { problem(log, "Cannot search this directory.\n"); return }
+    if page.count == 0 { note(log, "No matches.\n"); return }
+    fb.suspend(&log.console);
+    defer fb.resume(&log.console)
+    for i in 0..page.count {
+        if i >= page.rows.len { break }
+        let hit = &page.rows[i]
+        number(log, i + 1)
+        write(log, "  ")
+        styled(log, line.text(&hit.path), fb.RUN)
+        if hit.row != 0 {
+            write(log, ":")
+            number(log, hit.row)
+            write(log, ":")
+            number(log, hit.column)
+            write(log, "  ")
+            let text = line.text(&hit.excerpt)
+            let first = hit.mark
+            let end = first + hit.span
+            if first >= 0 && end >= first && end <= text.len {
+                write(log, text[..first])
+                styled(log, text[first..end], fb.MATCH)
+                write(log, text[end..])
+            }
+        }
+        write(log, "\n")
+    }
+    note(log, "Use :open N to edit a match.")
+    if page.more { note(log, " Use :more for the next page.") }
+    write(log, "\n")
+}
+
+fn next_results(k: *Kernel, w: *Workspace) {
+    let page = &w.results
+    if !page.more { note(&k.log, "No more results.\n"); return }
+    if page.listing {
+        page.offset += w.matches.items.len
+        directory(k, w)
+    } else {
+        page.offset += page.count
+        show_results(k, w)
+    }
+}
+
+fn open_result(k: *Kernel, w: *Workspace, arg: str) {
+    let hit = browse.select(&w.results, arg)
+    if hit == null { problem(&k.log, "Choose a result from :find or :grep.\n"); return }
+    let path = line.text(&hit.path)
+    if fs.item(k.disk, path).inode != hit.inode {
+        problem(&k.log, "File changed. Repeat the search.\n")
+        return
+    }
+    var position = zeroed(line.Line)
+    if hit.row > 0 {
+        var buf = zeroed(IntBuffer)
+        line.insert(&position, format_int_text(&buf, hit.row));
+        line.insert(&position, ":");
+        line.insert(&position, format_int_text(&buf, hit.column));
+    }
+    edit_file(k, w, edit_target.Target { path, location: line.text(&position), exists: true })
 }

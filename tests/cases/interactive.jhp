@@ -248,7 +248,14 @@ fn project(ctx: *Context, vm: *Session) -> bool {
 fn files(ctx: *Context, vm: *Session) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
     if !serial(ctx, vm, [
+            [":find greet.jhp\r", "1  /examples/greet.jhp"],
             [":mkdir my project\r", "Directory created."],
+            [":cp /examples/greet.jhp -> my project/demo.jhp\r", "Copied."],
+            [":grep my project -> println\r", "my project/demo.jhp:10:13"],
+            [":open 1\r", "Ctrl+S save"], ["// \x13", "Saved in RAM."], ["\x1b", "jihoox> "],
+            [":open 1\r", "File changed. Repeat the search."],
+            [":grep my project -> // println\r", "my project/demo.jhp:10:13"],
+            [":rm my project/demo.jhp\r", "[y/N] "], ["y\r", "Removed."],
             [":cp /hello -> my pr\tanswer\r", "Copied."],
             [":stat my project/answer\r", "mode 7"],
             [":mv my project -> demo\r", "Moved."],
