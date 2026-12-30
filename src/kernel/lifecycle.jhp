@@ -50,6 +50,19 @@ fn stop_process(p: *user.Process, status: i64, signal: i64) {
     p.stopping = true
 }
 
+fn screen_serial(context: *u8, bytes: str) { serial.write(bytes) }
+
+fn display(k: *Kernel) -> screen.Display {
+    screen.Display {
+        console: &k.log.console, foreground: k.foreground, status: k.screen_status,
+        serial: keys.serial_active(&k.input), context: null, write: screen_serial
+    }
+}
+
+fn release_screen(k: *Kernel, pid: i64) {
+    if k.screen.owner == pid { screen.release(&k.screen, display(k), pid) }
+}
+
 // Descendants cannot outlive the job that owns their console. Stop any
 // left behind by an exiting parent, then reclaim from the leaves upward.
 // An active thread is only retired by its own CPU, after leaving its CR3.
@@ -59,6 +72,7 @@ fn collect(k: *Kernel) {
         for slot in 0..k.processes.len {
             let p = &k.processes[slot]
             if p.pid == 0 || !p.stopping || p.exited { continue }
+            release_screen(k, p.pid)
             var busy = false
             for i in sched.FIRST..COUNT {
                 let t = &k.queue.tasks[i]

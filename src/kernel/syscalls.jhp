@@ -197,6 +197,12 @@ fn service(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, core: i
     if nr == jx.NR_EXIT_GROUP { stop_process(p, f.rdi & 255, 0); return 0 }
     if nr == jx.NR_EXIT { exit_thread(k, p, t, f.rdi); return 0 }
     if nr == jx.NR_GETTID { return t.tid }
+    if !p.legacy && nr == NR_SCREEN {
+        if !user.attached(p) { return -13 }
+        return screen.call(&k.screen, display(k), p.pid, user.memory(p), f.rdi, f.rsi, f.rdx)
+    }
+    // Do not hand the keyboard to another job under an active panel.
+    if nr == jx.NR_JOB_FOREGROUND && k.screen.owner == p.pid { return -16 }
     if nr >= jx.NR_JOBS && nr <= jx.NR_JOB_TEST { return workspace_call(k, p, t, f, retry) }
     if nr == jx.NR_INSPECT {
         if !paging.access(&p.space, f.rsi, size_of(jx.ImageInfo), true) { return -14 }
@@ -216,6 +222,7 @@ fn service(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, core: i
         quiesce(k, t.process, core)
     }
     let result = user.service(p, f, nr, k.ticks, k.unix_start)
+    if nr == jx.NR_REPLACE && result == 0 { release_screen(k, p.pid) }
     if nr == jx.NR_READ && result == -11 {
         sched.block(t, sched.Reading, 0, 0)
         if k.waiting != 0 && k.foreground == 0 { k.queue.tasks[sched.INIT].state = sched.Ready }

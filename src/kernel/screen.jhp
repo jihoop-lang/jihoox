@@ -1,0 +1,110 @@
+// One owner per physical console. No address from the calling process
+// survives the syscall, so cleanup also works after switching page tables.
+import std.bytes { copy_into }
+import "../api/screen.jhp" as api
+import "../drivers/framebuffer.jhp" as fb
+import "../fs/bounds.jhp" { bounded_end }
+import "../process/request.jhp" { Memory }
+import "../text.jhp" as cells
+
+pub struct Session {
+    owner: i64
+    private alternate: bool
+    private packet: api.Packet
+}
+
+pub struct Display {
+    console: *fb.Console
+    foreground: i64
+    status: str
+    serial: bool
+    context: *u8
+    write: fn(*u8, str)
+}
+
+pub fn release(s: *Session, d: Display, pid: i64) {
+    if pid < 2 || s.owner != pid { return }
+    if s.alternate { d.write(d.context, "\x1b[?1049l") }
+    fb.resume(d.console)
+    fb.title(d.console, "Workspace", d.status)
+    *s = zeroed(Session)
+}
+
+fn mapped(m: Memory, address: i64, n: i64, alignment: i64, writing: bool) -> bool {
+    address > 0 && (address & (alignment - 1)) == 0 &&
+        bounded_end(address, n, 0x7fffffffffffffff) >= 0 &&
+        m.access != null && m.access(m.context, address, n, writing)
+}
+
+fn draw(p: *api.Packet, c: *fb.Console, m: Memory, op: i64, address: i64, size: i64) -> i64 {
+    if p == null || size < size_of(api.Header) || size > size_of(api.Packet) { return -22 }
+    if address == 0 || !mapped(m, address, size, 8, false) { return -14 }
+    // Another thread can still write to these pages. Interpret only the
+    // kernel copy, even for the header and the per-column palette bytes.
+    if !copy_into(slice_from(p as *u8, size), slice_from(address as *u8, size)) { return -22 }
+    let h = p.header
+    let n = size - size_of(api.Header)
+    if n < 0 || n > p.data.len || h.length < 0 || h.length > n { return -22 }
+    let text = str(p.data[..h.length])
+    let extra = p.data[h.length..n]
+    if !cells.printable(text) { return -22 }
+    if op == api.TITLE {
+        if h.row != 0 || h.col != 0 || h.width != 0 || h.style != 0 || !cells.printable(str(extra)) { return -22 }
+        fb.title(c, text, str(extra))
+    } else {
+        if h.row < 0 || h.row >= fb.height(c) || h.col < 0 || h.col >= fb.width(c) ||
+            h.width <= 0 || h.width > fb.width(c) - h.col || extra.len > h.width ||
+            h.style < 0 || h.style > fb.MATCH as i64 { return -22 }
+        for style in extra { if style > fb.MATCH { return -22 } }
+        fb.colored_field(c, h.row, h.col, h.width, text, h.style as u8, extra)
+    }
+    0
+}
+
+fn serial(s: *Session, d: Display, m: Memory, address: i64, size: i64) -> i64 {
+    if size < 0 || size > s.packet.data.len { return -22 }
+    if size == 0 { return 0 }
+    if address == 0 || !mapped(m, address, size, 1, false) { return -14 }
+    if !copy_into(s.packet.data[..], slice_from(address as *u8, size)) { return -22 }
+    // Keep a child's output on screen until the app actually draws again.
+    if !s.alternate {
+        d.write(d.context, "\x1b[?1049h\x1b[2J")
+        s.alternate = true
+    }
+    d.write(d.context, str(s.packet.data[..size]))
+    0
+}
+
+// The native syscall dispatcher checks the CONSOLE grant and attachment.
+// A shared transcript or an inherited file descriptor is not ownership.
+pub fn call(s: *Session, d: Display, pid: i64, m: Memory, op: i64, a: i64, b: i64) -> i64 {
+    if pid < 2 || pid != d.foreground { return -13 }
+    if s.owner != 0 && s.owner != pid { return -16 }
+    let c = d.console
+    let rows = fb.height(c)
+    let com1 = d.serial || rows == 0
+    if op == api.OPEN {
+        if a == 0 || !mapped(m, a, size_of(api.Info), 8, true) { return -14 }
+        if s.owner == 0 && rows > 0 && !fb.suspend(c) { return -16 }
+        s.owner = pid
+        *(a as *api.Info) = api.Info { width: fb.width(c), height: rows, serial: if com1 { 1 } else { 0 } }
+        return 0
+    }
+    if op == api.CLOSE { release(s, d, pid); return 0 }
+    if op == api.LINES { return fb.lines(c) }
+    if s.owner != pid { return -13 }
+    if op == api.SERIAL {
+        if !com1 { return -19 }
+        return serial(s, d, m, a, b)
+    }
+    if op == api.FIELD || op == api.TITLE { return draw(&s.packet, c, m, op, a, b) }
+    if op == api.CARET {
+        if a < 0 || a >= fb.width(c) || b < 0 || b >= rows { return -22 }
+        fb.caret(c, a, b)
+    } else if op == api.HIDE { fb.hide(c) }
+    else if op == api.TAIL {
+        if a < 0 || a > rows { return -22 }
+        fb.tail(c, a)
+    } else { return -22 }
+    0
+}

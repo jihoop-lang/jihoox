@@ -8,6 +8,8 @@ import "../process/inspect.jhp" { describe }
 import "../process/compat.jhp" as compat
 import "../process/services.jhp" as services
 import "../process/request.jhp" as request
+import "../api/screen.jhp" { NR_SCREEN }
+import "screen.jhp" as screen
 import "bindings.jhp" as bindings
 import "../boot/clock.jhp" as wallclock
 import "../arch/x86_64/smp.jhp" as smp
@@ -99,6 +101,8 @@ struct Kernel {
     next_pid: i64
     waiting: i64
     foreground: i64
+    screen: screen.Session
+    screen_status: str
     last: Report
     jobs: [JOB_SLOTS]Job
     pending: JobRequest

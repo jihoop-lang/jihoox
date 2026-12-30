@@ -177,6 +177,7 @@ fn dispatch(f: *trap.Frame, context: *u8) -> *trap.Frame {
             if f.vector == trap.SYSCALL {
                 syscall_entry(k, p, t, f, core)
             } else if f.vector != 14 || !paging.user_fault(&p.space, cpu.fault_address(), f.error) {
+                release_screen(k, p.pid)
                 if user.attached(p) { exception(k, f) }
                 else { user.emit(p, "User exception\n") }
                 stop_process(p, 128 + f.vector, if f.vector == 6 { 4 } else { 11 })
