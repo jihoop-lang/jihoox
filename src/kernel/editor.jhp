@@ -17,12 +17,16 @@ pub struct Buffer {
     private cursor: i64
     private goal: i64
     private scroll: Scroll
+    private index: Index
+    private revision: i64
+    private modified: bool
     private history: History
     private exists: bool
     private plain: bool
 }
 
 include "editor/history.jhp"
+include "editor/index.jhp"
 include "editor/replace.jhp"
 
 pub fn text(b: *Buffer) -> str {
@@ -36,7 +40,8 @@ fn matches(b: *Buffer, data: str) -> bool {
     n >= 0 && n <= b.original.len && n == data.len && str(b.original[..n]) == data
 }
 
-pub fn dirty(b: *Buffer) -> bool { !matches(b, text(b)) }
+pub fn dirty(b: *Buffer) -> bool { b.modified }
+pub fn revision(b: *Buffer) -> i64 { b.revision }
 
 pub fn current(b: *Buffer, data: str, exists: bool) -> bool {
     b.exists == exists && matches(b, data)
@@ -46,6 +51,7 @@ pub fn saved(b: *Buffer) {
     copy_into(b.original[..], text(b));
     b.saved = b.size
     b.exists = true
+    b.modified = false
 }
 
 pub fn open(b: *Buffer, data: str, exists: bool) -> bool {
@@ -67,6 +73,11 @@ pub fn load(b: *Buffer, data: str, exists: bool, plain: bool) -> bool {
     b.cursor = 0
     b.goal = -1
     b.scroll = zeroed(Scroll)
+    b.index.count = 0
+    b.index.current = zeroed(Prefix)
+    b.index.visible = zeroed(Prefix)
+    b.index.alternate = zeroed(Prefix)
+    b.revision += 1
     reset_history(&b.history)
     saved(b)
     b.exists = exists
@@ -217,25 +228,12 @@ pub fn complete(b: *Buffer, add: str, skip: i64) -> bool {
     change(b, pos, 0, add, pos + add.len + skip)
 }
 
-// Hidden lines still affect the interpretation of a visible raw string
-// or block comment. Use the same scanner as the prompt.
-pub fn before(s: str, first: i64) -> repl.Lines {
-    var lines = zeroed(repl.Lines)
-    var i = 0
-    while i >= 0 && i < first {
-        let last = end(s, i)
-        if last < i || last > s.len { break }
-        repl.scan(&lines, s[i..last])
-        i = last + 1
-    }
-    lines
-}
-
-fn indentation(s: str, pos: i64) -> i64 {
+fn indentation(b: *Buffer, pos: i64) -> i64 {
+    let s = text(b)
     let first = home(s, pos)
     if first < 0 || first > pos || pos > s.len { return 0 }
     let prefix = s[first..pos]
-    var lines = before(s, first)
+    var lines = prefix_state(b, first)
     var spaces = 0
     for ch in prefix {
         if ch != ' ' && ch != 9 { break }
@@ -255,12 +253,13 @@ fn indentation(s: str, pos: i64) -> i64 {
     if spaces > 256 { 256 } else { spaces }
 }
 
-fn outdent(s: str, pos: i64, ch: u8) -> bool {
+fn outdent(b: *Buffer, pos: i64, ch: u8) -> bool {
     if ch != '}' && ch != ')' && ch != ']' { return false }
+    let s = text(b)
     let first = home(s, pos)
     if first < 0 || first > pos || pos > s.len || pos - first < 4 { return false }
     for c in s[first..pos] { if c != ' ' { return false } }
-    var lines = before(s, first)
+    var lines = prefix_state(b, first)
     repl.commands(&lines)
 }
 
@@ -288,7 +287,7 @@ pub fn edit(b: *Buffer, ch: u8, rows: i64) -> bool {
     } else if ch == 10 {
         var data = zeroed([257]u8)
         data[0] = 10
-        let n = 1 + indentation(text(b), pos)
+        let n = 1 + indentation(b, pos)
         if n < 1 || n > data.len { return false }
         for i in 1..n { data[i] = ' ' }
         return change(b, pos, 0, str(data[..n]), pos + n)
@@ -296,7 +295,7 @@ pub fn edit(b: *Buffer, ch: u8, rows: i64) -> bool {
         let spaces: str = "    "
         let one = [ch]
         let data = if ch == 9 { spaces[..4 - (column(text(b), pos) & 3)] } else { str(one[..]) }
-        let dedent = outdent(text(b), pos, ch)
+        let dedent = outdent(b, pos, ch)
         let at = if dedent { pos - 4 } else { pos }
         return change(b, at, pos - at, data, at + data.len)
     }
@@ -308,6 +307,8 @@ pub struct Scroll { private top: i64, private left: i64 }
 pub struct View {
     first: i64, top: i64, left: i64
     x: i64, y: i64
+    column: i64
+    state: repl.Lines
 }
 
 // Coordinates in the view exclude the line number gutter.
@@ -327,8 +328,9 @@ pub fn focus(b: *Buffer, display: *Scroll, width: i64, height: i64, span: i64) -
     if width < 1 || height < 1 { return zeroed(View) }
     let scroll = if display == null { &b.scroll } else { display }
     let s = text(b)
-    var row = 0
-    for i in 0..b.cursor { if i < s.len && s[i] == 10 { row += 1 } }
+    let start = home(s, b.cursor)
+    b.index.current = prefix(b, start)
+    let row = b.index.current.row
     let col = column(s, b.cursor)
     if row < scroll.top { scroll.top = row }
     else if row - scroll.top >= height { scroll.top = row - height + 1 }
@@ -336,9 +338,18 @@ pub fn focus(b: *Buffer, display: *Scroll, width: i64, height: i64, span: i64) -
     if col < scroll.left { scroll.left = col }
     else if col + cells - scroll.left > width { scroll.left = col + cells - width }
     if col + cells <= width { scroll.left = 0 }
-    var first = 0
-    for i in 0..scroll.top { first = end(s, first) + 1 }
-    View { first, top: scroll.top, left: scroll.left, x: col - scroll.left, y: row - scroll.top }
+    if b.index.visible.row != scroll.top {
+        let old = b.index.visible
+        if b.index.alternate.row == scroll.top { b.index.visible = b.index.alternate }
+        else {
+            var first = start
+            for i in scroll.top..row { first = home(s, first - 1) }
+            b.index.visible = prefix(b, first)
+        }
+        b.index.alternate = old
+    }
+    View { first: b.index.visible.offset, top: scroll.top, left: scroll.left, x: col - scroll.left, y: row - scroll.top,
+        column: b.cursor - start + 1, state: b.index.visible.state }
 }
 
 // A tab in an existing file still occupies its original byte on disk.

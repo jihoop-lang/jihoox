@@ -1,6 +1,8 @@
 import std.arena { alloc, alloc_one, alloc_slice }
 import std.build { Context }
 import std.slice { clone }
+import std.bytes { copy_into }
+import std.repl as repl
 import "../../src/fs/ramfs.jhp" as fs
 import "../../src/kernel/editor/target.jhp" as target
 import "../../src/kernel/editor/prompt.jhp" as prompt
@@ -14,9 +16,12 @@ import "../../src/drivers/framebuffer.jhp" as fb
 const OVERSIZED = ed.CAPACITY + 1
 
 // Color a horizontally clipped line in the context of a hidden block comment.
-pub fn test_color() {
+pub fn test_color(ctx: *Context) {
     let source: str = "/*\n*/\tlet x = 6"
-    var state = ed.before(source, 3)
+    let b = alloc_one(ed.Buffer, ctx.mem)
+    expect(ed.open(b, source, true))
+    expect(ed.go_to(b, "2"))
+    var state = ed.view(b, 4, 1).state
     var colors = zeroed([16]u8)
     syntax.styles(&state, source[3..], 1, colors[..])
     expect_equal(colors[0], fb.MUTED)
@@ -475,4 +480,87 @@ pub fn test_prompt(ctx: *Context) {
     type_keys(&p, b, "\x1b")
     expect_equal(ed.cursor(b), 6)
     expect(!ed.dirty(b))
+}
+
+// Compare a cached view with a line-by-line scan from the beginning.
+fn check_view(b: *ed.Buffer, v: ed.View, width: i64, height: i64) {
+    let text = ed.text(b)
+    let cursor = ed.cursor(b)
+    var row = 0
+    var start = 0
+    var first = 0
+    var col = 0
+    var state = zeroed(repl.Lines)
+    for i in 0..cursor {
+        if i >= text.len { expect(false); return }
+        let ch = text[i]
+        if ch == 10 {
+            if row < v.top && start >= 0 && start <= i {
+                repl.scan(&state, text[start..i])
+                first = i + 1
+            }
+            row += 1
+            start = i + 1
+            col = 0
+        } else { col = ed.advance(col, ch) }
+    }
+    expect_equal(v.first, first)
+    expect_equal(v.top + v.y, row)
+    expect_equal(v.left + v.x, col)
+    expect_equal(v.column, cursor - start + 1)
+    expect(v.x >= 0 && v.y >= 0 && v.x < width && v.y < height)
+    var actual = v.state
+    for suffix in ["", "*/", "*/", "}", "; 0"] {
+        repl.scan(&actual, suffix)
+        repl.scan(&state, suffix)
+        expect(repl.commands(&actual) == repl.commands(&state))
+        expect(repl.more(&actual) == repl.more(&state))
+        expect(repl.has_code(&actual) == repl.has_code(&state))
+        expect(repl.compound(&actual) == repl.compound(&state))
+    }
+}
+
+// Jump over many checkpoints in two viewports. Inserting a comment
+// opener or deleting LF above both changes all subsequent line states.
+pub fn test_index(ctx: *Context) {
+    let b = alloc_one(ed.Buffer, ctx.mem)
+    let data = alloc_slice(u8, ctx.mem, ed.CAPACITY)
+    let part: str = "/*\n * nested /* comment */\n */\n\tfn main() {\n\tprintln(42)\n}\n"
+    var n = 0
+    while n >= 0 && n <= data.len - part.len {
+        expect(copy_into(data[n..], part))
+        n += part.len
+    }
+    if n <= 0 || n > data.len { expect(false); return }
+    expect(ed.open(b, str(data[..n]), true))
+    let initial = ed.revision(b)
+    var serial = zeroed(ed.Scroll)
+    for location in ["6104:3", "5610", "2020", "49", "5040", "6501"] {
+        expect(ed.go_to(b, location))
+        check_view(b, ed.view(b, 80, 24), 80, 24)
+        check_view(b, ed.view_at(b, &serial, 7, 5), 7, 5)
+        check_view(b, ed.view(b, 80, 24), 80, 24)
+    }
+    expect_equal(ed.revision(b), initial)
+    expect(ed.seek(b, 0))
+    expect(ed.complete(b, "/*", 0))
+    expect(ed.seek(b, 4))
+    expect(ed.edit(b, keys.DELETE, 7))
+    expect(ed.revision(b) > initial)
+    let moves = [keys.PAGE_UP, keys.PAGE_DOWN, keys.PAGE_UP]
+    for i in 0..5 {
+        if i == 1 || i == 2 { expect(ed.undo(b)) }
+        if i == 3 || i == 4 { expect(ed.redo(b)) }
+        expect(ed.go_to(b, "6501"))
+        for key in moves {
+            expect(ed.edit(b, key, 20))
+            check_view(b, ed.view(b, 70, 23), 70, 23)
+            check_view(b, ed.view_at(b, &serial, 6, 4), 6, 4)
+        }
+        expect(ed.dirty(b) == (i != 2))
+    }
+    expect(ed.open(b, "small\n\tline", true))
+    expect(ed.go_to(b, "2:4"))
+    check_view(b, ed.view_at(b, &serial, 4, 2), 4, 2)
+    check_view(b, ed.view(b, 8, 2), 8, 2)
 }

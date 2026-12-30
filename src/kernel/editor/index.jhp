@@ -1,0 +1,70 @@
+// A prefix describes the complete lines strictly before offset. Keep
+// the caret line and both displays' first visible lines. A sparse
+// checkpoint about every 512 bytes limits rescanning on backward jumps.
+struct Prefix { offset: i64, row: i64, state: repl.Lines }
+struct Index {
+    current: Prefix
+    visible: Prefix
+    alternate: Prefix
+    points: [128]Prefix
+    count: i64
+}
+
+// Insertions, deletions and both directions of history replay all
+// invalidate from the first changed byte. A checkpoint exactly there
+// remains valid because it depends only on the preceding bytes.
+fn invalidate(index: *Index, at: i64) {
+    if index.current.offset > at { index.current = zeroed(Prefix) }
+    if index.visible.offset > at { index.visible = zeroed(Prefix) }
+    if index.alternate.offset > at { index.alternate = zeroed(Prefix) }
+    var n = index.count
+    while n > 0 && n <= index.points.len && index.points[n - 1].offset > at { n -= 1 }
+    index.count = n
+}
+
+fn nearest(index: *Index, at: i64) -> Prefix {
+    var p = zeroed(Prefix)
+    var n = index.count
+    while n > 0 && n <= index.points.len {
+        let prior = &index.points[n - 1]
+        if prior.offset <= at { p = *prior; break }
+        n -= 1
+    }
+    if index.visible.offset <= at && index.visible.offset > p.offset { p = index.visible }
+    if index.alternate.offset <= at && index.alternate.offset > p.offset { p = index.alternate }
+    if index.current.offset <= at && index.current.offset > p.offset { p = index.current }
+    p
+}
+
+fn prefix(b: *Buffer, at: i64) -> Prefix {
+    let index = &b.index
+    if index.current.offset == at { return index.current }
+    if index.visible.offset == at { return index.visible }
+    if index.alternate.offset == at { return index.alternate }
+    let s = text(b)
+    if at < 0 || at > s.len { return zeroed(Prefix) }
+    var p = nearest(index, at)
+    let n = index.count
+    let last = if n > 0 && n <= index.points.len { index.points[n - 1].offset } else { 0 }
+    var next = last + 512
+    while p.offset < at {
+        let start = p.offset
+        let stop = end(s, start)
+        if start < 0 || stop < start || stop >= at || stop > s.len { break }
+        if !b.plain { repl.scan(&p.state, s[start..stop]) }
+        p.offset = stop + 1
+        p.row += 1
+        let count = index.count
+        if p.offset >= next && count >= 0 && count < index.points.len {
+            index.points[count] = p
+            index.count += 1
+            next = p.offset + 512
+        }
+    }
+    p
+}
+
+fn prefix_state(b: *Buffer, first: i64) -> repl.Lines {
+    b.index.current = prefix(b, first)
+    b.index.current.state
+}

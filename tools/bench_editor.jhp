@@ -1,0 +1,47 @@
+// Measure the work to move the cursor, place the viewport and decide
+// whether the title needs a modified marker. No rendering or serial I/O
+// runs inside the timer. Keep this runnable against the original editor.
+import std.arena { arena, alloc_one, alloc_slice, release }
+import std.bytes { copy_into }
+import std.time { monotonic_ns }
+import "../src/kernel/editor.jhp" as ed
+import "../src/drivers/keys.jhp" as keys
+
+const MOVES = 2048
+const ROWS = 24
+
+fn measure(b: *ed.Buffer, text: str, name: str, first: u8, second: u8) -> bool {
+    if !ed.open(b, text, true) || !ed.edit(b, keys.PAGE_DOWN, ed.CAPACITY + 2) ||
+        !ed.edit(b, keys.UP, ROWS) || !ed.edit(b, keys.END, ROWS) { return false }
+    var checksum = 0
+    let start = monotonic_ns()
+    for i in 0..MOVES {
+        if !ed.edit(b, if i % 2 == 0 { first } else { second }, ROWS) { return false }
+        let v = ed.view(b, 80, ROWS)
+        if ed.dirty(b) { return false }
+        checksum += ed.cursor(b) + v.first + v.top + v.left + v.x + v.y
+    }
+    let stop = monotonic_ns()
+    if start < 0 || stop <= start { return false }
+    println(name, text.len, MOVES, checksum, stop - start)
+    true
+}
+
+fn main() -> i64 {
+    let mem = arena()
+    defer release(mem)
+    let b = alloc_one(ed.Buffer, mem)
+    let bytes = alloc_slice(u8, mem, ed.CAPACITY)
+    let row: str = "    let count = counter.total + n // number of items\n"
+    var n = 0
+    while n >= 0 && n <= bytes.len - row.len {
+        if !copy_into(bytes[n..], row) { return 1 }
+        n += row.len
+    }
+    if n <= 0 || n > bytes.len { return 1 }
+    let text = str(bytes[..n])
+    println("movement bytes keys checksum nanoseconds")
+    if !measure(b, text, "left/right", keys.LEFT, keys.RIGHT) { return 1 }
+    if !measure(b, text, "up/down", keys.UP, keys.DOWN) { return 1 }
+    0
+}

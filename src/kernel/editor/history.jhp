@@ -32,6 +32,7 @@ fn replay(b: *Buffer, c: *Change, forward: bool) {
     let n = if forward { c.inserted } else { c.removed }
     let start = c.offset + if forward { c.removed } else { 0 }
     let to = c.at + n
+    invalidate(&b.index, c.at)
     move_within(b.data[..], to, from, b.size - from);
     for i in 0..n {
         let at = c.at + i
@@ -40,6 +41,8 @@ fn replay(b: *Buffer, c: *Change, forward: bool) {
     b.size += to - from
     b.cursor = if forward { c.after } else { c.before }
     b.goal = -1
+    b.revision += 1
+    b.modified = !matches(b, text(b))
     if forward {
         h.next = (h.next + 1) & (DEPTH - 1)
         h.offset = (c.offset + c.removed + c.inserted) & (BYTES - 1)

@@ -160,7 +160,7 @@ fn draw_code(c: *fb.Console, b: *editor.Buffer, p: *Panel, com1: bool) {
     var first = v.first
     let s = editor.text(b)
     let color = !com1 && !editor.plain(b)
-    var state = editor.before(s, if color { first } else { 0 })
+    var state = v.state
     for row in 0..rows {
         var n = zeroed(IntBuffer)
         var label: str = ""
