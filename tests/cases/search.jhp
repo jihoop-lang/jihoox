@@ -1,0 +1,47 @@
+import std.testing { expect, expect_equal }
+import std.option { value_or }
+import std.text { index_of }
+import "../../src/kernel/search.jhp" as search
+import "../../src/kernel/line.jhp" { WIDTH }
+
+const TOO_LONG = WIDTH + 1
+
+// A query owns its bytes, including at the exact input limit. Rejected
+// queries invalidate earlier matches instead of reusing a stale pattern.
+pub fn test_bounds() {
+    var q = zeroed(search.Query)
+    var text = zeroed([TOO_LONG]u8)
+    for i in 0..text.len { text[i] = 'a' }
+    expect_equal(search.find(&q, "a", 0), -1)
+    text[WIDTH] = 'b'
+    expect(search.compile(&q, str(text[1..])))
+    text[0] = 'x'
+    text[1] = 'z'
+    expect_equal(search.find(&q, str(text[..]), 0), -1)
+    text[1] = 'a'
+    expect_equal(search.find(&q, str(text[..]), 1), 1)
+    expect_equal(search.find(&q, str(text[..]), 2), -1)
+    expect_equal(search.find(&q, str(text[..]), -1), -1)
+    expect(!search.compile(&q, str(text[..])))
+    expect_equal(search.find(&q, str(text[..]), 1), -1)
+    expect(search.compile(&q, "b"))
+    expect_equal(search.find(&q, str(text[..]), WIDTH), WIDTH)
+    expect(!search.compile(&q, ""))
+    expect_equal(search.pattern(&q), "")
+    expect_equal(search.find(&q, "b", 0), -1)
+}
+
+// Check every starting position against the hosted text library, including
+// overlapping matches, a near miss with a long prefix and embedded NULs.
+pub fn test_offsets() {
+    var q = zeroed(search.Query)
+    let text: str = "abababababababaaaba\0abc\nabcaaaaaaaaaaaaaaaaab"
+    for key in ["a", "b", "aba", "abababaa", "abababababa", "abababaabab", "aaaaaaaaaaaaab", "b\0", "ab\n"] {
+        let needle = str(key)
+        expect(search.compile(&q, needle))
+        for i in 0..text.len + 1 {
+            let found = value_or(index_of(text[i..], needle), -1)
+            expect_equal(search.find(&q, text, i), if found < 0 { -1 } else { i + found })
+        }
+    }
+}

@@ -1,0 +1,59 @@
+// Prepare a literal once and search arbitrary borrowed text without an
+// arena. std.text currently imports hosted I/O, unavailable on UEFI.
+import std.bytes { copy_into }
+import "line.jhp" { WIDTH }
+
+pub struct Query {
+    private bytes: [WIDTH]u8
+    private prefix: [WIDTH]u16
+    private size: i64
+}
+
+// After a mismatch the longest shorter matching prefix is already known.
+// During preparation only prefix lengths strictly below the new index
+// can be consulted. Repeated bytes do not require rescanning the source.
+fn extend(q: *Query, length: i64, ch: u8) -> i64 {
+    var n = length
+    while n > 0 && n < q.bytes.len && ch != q.bytes[n] {
+        n = q.prefix[n - 1] as i64
+    }
+    if n >= 0 && n < q.bytes.len && ch == q.bytes[n] { return n + 1 }
+    0
+}
+
+// Copy the query as its source may be edited or reused on the next key.
+pub fn compile(q: *Query, text: str) -> bool {
+    q.size = 0
+    if text.len == 0 || text.len > q.bytes.len || !copy_into(q.bytes[..], text) { return false }
+    q.prefix[0] = 0
+    var matched = 0
+    for i in 1..text.len {
+        matched = extend(q, matched, text[i])
+        q.prefix[i] = matched as u16
+    }
+    q.size = text.len
+    true
+}
+
+pub fn pattern(q: *Query) -> str {
+    let n = q.size
+    if n < 0 || n > q.bytes.len { return "" }
+    str(q.bytes[..n])
+}
+
+// Return the first byte offset at or after start, or -1. The caller
+// chooses the starting offset for overlapping or disjoint matches.
+pub fn find(q: *Query, text: str, start: i64) -> i64 {
+    let n = q.size
+    if n <= 0 || start < 0 || start > text.len - n { return -1 }
+    if n == 1 {
+        for i in start..text.len { if text[i] == q.bytes[0] { return i } }
+        return -1
+    }
+    var matched = 0
+    for i in start..text.len {
+        matched = extend(q, matched, text[i])
+        if matched == n { return i + 1 - n }
+    }
+    -1
+}
