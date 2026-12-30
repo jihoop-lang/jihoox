@@ -588,3 +588,101 @@ pub fn test_rows(ctx: *Context) {
         check_view(b, ed.view(b, 5, 3), 5, 3)
     }
 }
+
+// Keep UTF-8 offsets for compiler diagnostics while moving by whole
+// Hangul characters. Unsupported or incomplete text cannot alter a file.
+pub fn test_hangul(ctx: *Context) {
+    let b = alloc_one(ed.Buffer, ctx.mem)
+    let original: str = "A한글\n\tㄱㅣ힣"
+    expect(ed.open(b, original, true))
+    for invalid in ["가\x80", "\xe1\x85", "\xed\x95", "힤", "ᄀ", "a\r\n", "中", "🇰🇷"] {
+        expect(!ed.open(b, invalid, true))
+        expect(!ed.insert_text(b, 0, invalid))
+    }
+    expect_equal(ed.text(b), original)
+    expect(ed.edit(b, keys.RIGHT, 5))
+    expect_equal(ed.cursor(b), 1)
+    expect(!ed.go_to(b, "1:3") && !ed.seek(b, 3))
+    expect_equal(ed.cursor(b), 1)
+    expect(ed.edit(b, keys.RIGHT, 5))
+    expect_equal(ed.cursor(b), 4)
+    let view = ed.view(b, 8, 3)
+    expect_equal(view.x, 3)
+    expect_equal(view.column, 5)
+    expect(ed.edit(b, keys.LEFT, 5))
+    expect_equal(ed.cursor(b), 1)
+    expect(ed.edit(b, keys.DELETE, 5))
+    expect_equal(ed.text(b), "A글\n\tㄱㅣ힣")
+    expect(ed.undo(b))
+    expect(ed.go_to(b, "1:5"))
+    expect(ed.edit(b, 8, 5))
+    expect_equal(ed.cursor(b), 1)
+    expect(ed.undo(b))
+    expect_equal(ed.cursor(b), 4)
+    expect(ed.go_to(b, "2:5"))
+    let second = ed.view(b, 9, 3)
+    expect_equal(second.column, 5)
+    expect_equal(second.x, 6)
+    expect(!ed.dirty(b))
+}
+
+// Recompose one syllable per undo step. Reject split completion skips,
+// partial UTF-8 and edits that would overrun the remaining byte capacity.
+pub fn test_compose(ctx: *Context) {
+    let b = alloc_one(ed.Buffer, ctx.mem)
+    expect(ed.open(b, "글", true))
+    expect(ed.insert_text(b, 0, "ㅎ"))
+    expect(!ed.insert_text(b, -1, "하"))
+    expect(!ed.insert_text(b, 4, "하"))
+    expect(!ed.insert_text(b, 1, "하"))
+    expect(!ed.insert_text(b, 2, "하"))
+    expect(!ed.insert_text(b, 3, "하\n"))
+    expect(ed.insert_text(b, 3, "하"))
+    expect(ed.insert_text(b, 3, "한"))
+    expect_equal(ed.text(b), "한글")
+    expect(ed.undo(b))
+    expect_equal(ed.text(b), "하글")
+    expect(ed.undo(b))
+    expect_equal(ed.text(b), "ㅎ글")
+    expect(ed.redo(b) && ed.redo(b))
+    expect(!ed.complete(b, "국", 2))
+    expect(!ed.complete(b, "\xea\xb5", 0))
+    expect(ed.complete(b, "국", 3))
+    expect_equal(ed.text(b), "한국글")
+    expect_equal(ed.cursor(b), 9)
+    expect(ed.undo(b))
+    expect_equal(ed.cursor(b), 3)
+    expect(ed.insert_text(b, 3, ""))
+    expect(!ed.dirty(b))
+    let file = alloc_slice(u8, ctx.mem, ed.CAPACITY)
+    for i in 0..file.len { file[i] = 'x' }
+    expect(ed.open(b, str(file[..ed.CAPACITY - 2]), true))
+    expect(!ed.insert_text(b, 0, "한"))
+    expect(!ed.dirty(b) && !ed.undo(b))
+    expect(ed.seek(b, 1))
+    expect(ed.insert_text(b, 1, "한"))
+    expect_equal(ed.text(b).len, ed.CAPACITY)
+    expect(ed.insert_text(b, 3, "글"))
+    expect_equal(ed.cursor(b), 3)
+}
+
+// When a vertical move would land in the second half of a glyph, stop
+// before it and retain the original goal for the next row.
+pub fn test_wide_column(ctx: *Context) {
+    let b = alloc_one(ed.Buffer, ctx.mem)
+    expect(ed.open(b, "0123456\n한글a\tZ\n1234567", true))
+    expect(ed.go_to(b, "1:4"))
+    expect(ed.edit(b, keys.DOWN, 3))
+    let wide = ed.view(b, 3, 3)
+    expect_equal(wide.column, 4)
+    expect_equal(wide.left, 1)
+    expect_equal(wide.x, 1)
+    expect(ed.edit(b, keys.DOWN, 3))
+    expect_equal(ed.view(b, 10, 3).x, 3)
+    expect(ed.go_to(b, "2:9"))
+    expect_equal(ed.view(b, 10, 3).x, 8)
+    expect(ed.go_to(b, "2:1"))
+    expect(ed.edit(b, keys.RIGHT, 3))
+    expect(ed.edit(b, 9, 3))
+    expect_equal(ed.text(b), "0123456\n한  글a\tZ\n1234567")
+}
