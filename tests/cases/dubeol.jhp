@@ -1,0 +1,155 @@
+import std.bytes { copy_into }
+import std.testing { expect, expect_equal, fail }
+import std.utf8 { decode_slice }
+import "../../src/kernel/dubeol.jhp" as dubeol
+
+fn step(input: *dubeol.Input, key: u8, handled: bool, remove: i64, text: str) {
+    let change = dubeol.press(input, key)
+    expect_equal(change.handled, handled)
+    expect_equal(change.remove, remove)
+    expect_equal(change.text, text)
+}
+
+// Apply edits as a text field would, keeping the committed prefix.
+fn word(keys: str, expected: str) {
+    var input = zeroed(dubeol.Input)
+    step(&input, 15, true, 0, "")
+    var text = zeroed([96]u8)
+    var len = 0
+    for key in keys {
+        let edit = dubeol.press(&input, key)
+        expect(edit.handled && (edit.remove == 0 || edit.remove == 3))
+        len -= edit.remove
+        if len < 0 || len > text.len || !copy_into(text[len..], edit.text) { fail("invalid edit") }
+        len += edit.text.len
+    }
+    if len < 0 || len > text.len { fail("invalid length") }
+    expect_equal(str(text[..len]), expected)
+}
+
+// Only seven keys change with Shift. Test both cases of the entire layout.
+pub fn test_layout() {
+    var input = zeroed(dubeol.Input)
+    input.enabled = true
+    for row in [
+        ["qwertyuiop", "ㅂㅈㄷㄱㅅㅛㅕㅑㅐㅔ"], ["QWERTYUIOP", "ㅃㅉㄸㄲㅆㅛㅕㅑㅒㅖ"],
+        ["asdfghjkl", "ㅁㄴㅇㄹㅎㅗㅓㅏㅣ"], ["ASDFGHJKL", "ㅁㄴㅇㄹㅎㅗㅓㅏㅣ"],
+        ["zxcvbnm", "ㅋㅌㅊㅍㅠㅜㅡ"], ["ZXCVBNM", "ㅋㅌㅊㅍㅠㅜㅡ"]
+    ] {
+        let letters = str(row[1])
+        for i, key in row[0] {
+            let at = i * 3
+            let end = at + 3
+            if at < 0 || at > end || end > letters.len { fail("missing jamo") }
+            step(&input, key, true, 0, str(letters[at..end]))
+            dubeol.finish(&input)
+        }
+    }
+}
+
+// Compose real words, repeated consonants and shifted keys on a US keyboard.
+pub fn test_words() {
+    word("dkssudgktpdy", "안녕하세요")
+    word("gksrmf", "한글")
+    word("gkrry", "학교")
+    word("tkfkdgo", "사랑해")
+    word("rksk", "가나")
+    word("RkRk", "까까")
+    word("rkEk", "가따")
+    word("rkQk", "가빠")
+    word("rkWk", "가짜")
+    word("rkRk", "가까")
+    word("rkTk", "가싸")
+    word("rr", "ㄱㄱ")
+    word("dOdP", "얘예")
+}
+
+// Standalone jamo include clusters. A vowel carries just the last consonant.
+pub fn test_clusters() {
+    for pair in [
+        ["hk", "ㅘ"], ["ho", "ㅙ"], ["hl", "ㅚ"], ["nj", "ㅝ"],
+        ["np", "ㅞ"], ["nl", "ㅟ"], ["ml", "ㅢ"],
+        ["rt", "ㄳ"], ["sw", "ㄵ"], ["sg", "ㄶ"], ["fr", "ㄺ"],
+        ["fa", "ㄻ"], ["fq", "ㄼ"], ["ft", "ㄽ"], ["fx", "ㄾ"],
+        ["fv", "ㄿ"], ["fg", "ㅀ"], ["qt", "ㅄ"]
+    ] { word(pair[0], pair[1]) }
+    word("frk", "ㄹ가")
+    word("dlfrj", "일거")
+    word("rkqtj", "갑서")
+    word("rkqtdl", "값이")
+    word("rhkfrk", "괄가")
+    word("hkrk", "ㅘ가")
+}
+
+// Backspace removes one key at a time. Restore a copied state after a rejected split.
+pub fn test_undo() {
+    var input = zeroed(dubeol.Input)
+    input.enabled = true
+    step(&input, 'd', true, 0, "ㅇ")
+    step(&input, 'l', true, 3, "이")
+    step(&input, 'f', true, 3, "일")
+    step(&input, 'r', true, 3, "읽")
+    let saved = input
+    step(&input, 'j', true, 3, "일거")
+    step(&input, 8, true, 3, "ㄱ")
+    step(&input, 127, true, 3, "")
+    step(&input, 8, false, 0, "")
+    input = saved
+    step(&input, 127, true, 3, "일")
+    step(&input, 8, true, 3, "이")
+    step(&input, 127, true, 3, "ㅇ")
+    step(&input, 8, true, 3, "")
+    step(&input, 127, false, 0, "")
+    word("ghks\x08", "화")
+    word("ghks\x08\x7f", "호")
+    word("ghks\x08\x7f\x08", "ㅎ")
+    word("fr\x08", "ㄹ")
+    word("ml\x7f", "ㅡ")
+}
+
+// Toggle on Ctrl+O. A separator, navigation event or explicit finish commits pending text.
+pub fn test_mode() {
+    var input = zeroed(dubeol.Input)
+    step(&input, 'r', false, 0, "")
+    step(&input, 15, true, 0, "")
+    expect(input.enabled)
+    for key in [32u8, 9, 10, 27, 128, 134, 255, '1', '!'] {
+        step(&input, 'r', true, 0, "ㄱ")
+        step(&input, key, false, 0, "")
+        expect(input.enabled)
+        step(&input, 'k', true, 0, "ㅏ")
+        dubeol.finish(&input)
+        step(&input, 8, false, 0, "")
+    }
+    step(&input, 'r', true, 0, "ㄱ")
+    step(&input, 15, true, 0, "")
+    expect(!input.enabled)
+    step(&input, 'k', false, 0, "")
+    step(&input, 15, true, 0, "")
+    step(&input, 'k', true, 0, "ㅏ")
+}
+
+// All 11,172 modern syllables occupy one scalar in Unicode order.
+pub fn test_syllables() {
+    var code = 0xac00
+    for first in "rRseEfaqQtTdwWczxvg" {
+        for middle in ["k", "o", "i", "O", "j", "p", "u", "P", "h", "hk", "ho",
+            "hl", "y", "n", "nj", "np", "nl", "b", "m", "ml", "l"] {
+            var base = zeroed(dubeol.Input)
+            base.enabled = true
+            var open = dubeol.press(&base, first)
+            for key in middle { open = dubeol.press(&base, key) }
+            for last in ["", "r", "R", "rt", "s", "sw", "sg", "e", "f", "fr",
+                "fa", "fq", "ft", "fx", "fv", "fg", "a", "q", "qt", "t", "T",
+                "d", "w", "c", "z", "x", "v", "g"] {
+                var input = base
+                var edit = open
+                for key in last { edit = dubeol.press(&input, key) }
+                expect(edit.handled && edit.remove == 3 && edit.text.len == 3)
+                expect_equal(decode_slice(edit.text).code, code)
+                code += 1
+            }
+        }
+    }
+    expect_equal(code, 0xd7a4)
+}

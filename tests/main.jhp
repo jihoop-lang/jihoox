@@ -12,6 +12,7 @@ pub import "cases/jx.jhp" as jx
 pub import "cases/request.jhp" as request
 pub import "cases/elf.jhp" as elf
 pub import "cases/input.jhp" as input
+pub import "cases/dubeol.jhp" as dubeol
 pub import "cases/scheduler.jhp" as scheduler
 pub import "cases/terminal.jhp" as terminal
 pub import "cases/workspace.jhp" as workspace
