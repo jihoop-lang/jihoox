@@ -1,6 +1,8 @@
 import std.testing { expect, expect_equal, expect_command, exact, includes }
-import std.arena { alloc }
-import std.build { Context, read }
+import std.arena { alloc, alloc_slice }
+import std.build { Context, cd, mkdir, read, write }
+import std.bytes { copy_into, IntBuffer, format_int_text }
+import "../../src/api/catalog.jhp" as catalog
 import std.slice { clone }
 import "../../src/fs/ramfs.jhp" as fs
 import "../../tools/media.jhp" { toolchain_lib }
@@ -606,4 +608,81 @@ pub fn test_composition() {
     expect_equal(line.text(&l), "test 한글")
     expect(line.compose(&l, 15) && !line.composing(&l))
     expect(!line.compose(&l, 'k'))
+}
+
+// Reuse the same wire storage for every page, as the real guest does.
+// Return an error on the second page when testing interrupted lookups.
+fn refill(rows: [var]catalog.Row, offset: i64, entries: [var]catalog.Entry, fail: bool) -> i64 {
+    if fail && offset > 0 { return -5 }
+    if entries.len > rows.len { return -22 }
+    for i in 0..entries.len {
+        let value = offset + i
+        if value >= 99 { break }
+        var label = zeroed(IntBuffer)
+        let name = format_int_text(&label, 100 + value)
+        let row = &rows[i]
+        if !copy_into(row.name[..], name) { return -5 }
+        row.length = name.len as u8
+        row.directory = if value == 0 { 1u8 } else { 0u8 }
+        entries[i] = catalog.entry(row)
+    }
+    99
+}
+
+// All displayed names must remain live after four refills. One directory
+// in an incomplete listing is insufficient evidence for an insertion.
+pub fn test_catalog(ctx: *Context) {
+    let rows = alloc_slice(catalog.Row, ctx.mem, catalog.LIMIT)
+    var s = zeroed(session.Session)
+    var l = zeroed(line.Line)
+    var m = zeroed(cmd.Matches)
+    expect(line.insert(&l, ":edit 1"))
+    cmd.complete_with(ctx.mem, "/lib/", &s, &l, &m,
+        fn(path, prefix, offset, entries) => refill(rows, offset, entries, false))
+    expect(!m.truncated)
+    expect_equal(m.count, 99)
+    for i in 0..rows.len { rows[i] = zeroed(catalog.Row) }
+    for i in 0..99 {
+        var label = zeroed(IntBuffer)
+        expect_equal(m.items[i].name, format_int_text(&label, 100 + i))
+    }
+    l = zeroed(line.Line)
+    expect(line.insert(&l, ":ls 1"))
+    cmd.complete_with(ctx.mem, "/lib/", &s, &l, &m,
+        fn(path, prefix, offset, entries) => refill(rows, offset, entries, true))
+    expect(m.truncated && m.count == 1)
+    expect_equal(m.items[0].name, "100")
+    expect_equal(line.text(&l), ":ls 1")
+}
+
+// Prompt imports resolve from the shell working directory. Job conflict
+// checks, call hints and completion must see the same target-specific file.
+pub fn test_job_imports(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "내 프로젝트")
+    write(ctx, "내 프로젝트/도구.jhp", "pub fn generic() = 0\n")
+    write(ctx, "내 프로젝트/도구.jihoox.jhp", "pub fn build() = 1\npub fn inspect_task(n: i64) = n\n")
+    var s = zeroed(session.Session)
+    let source: str = "import \"내 프로젝트/도구.jhp\" *"
+    expect_equal(submit(ctx, &s, source, ["build"]).source, "")
+    expect_equal(submit(ctx, &s, "import \"내 프로젝트/도구.jhp\" { inspect_task as build }", ["build"]).source, "")
+    expect_equal(session.saved(&s), "")
+    expect_equal(submit(ctx, &s, source, ["generic"]).error, "")
+    expect(session.commit(&s))
+    expect_equal(submit(ctx, &s, "let build = kernel.rebuild()", [""]).source, "")
+    session.cancel(&s)
+    var l = zeroed(line.Line)
+    var m = zeroed(cmd.Matches)
+    m.live[0] = "build"
+    expect(line.insert(&l, "inspect_t"))
+    cmd.complete(ctx.mem, &s, &l, &m)
+    expect_equal(line.text(&l), "inspect_task")
+    line.edit(&l, '(')
+    cmd.complete(ctx.mem, &s, &l, &m)
+    expect_equal(m.hint, "inspect_task(n: i64)")
+    l = zeroed(line.Line)
+    expect(line.insert(&l, "build("))
+    cmd.complete(ctx.mem, &s, &l, &m)
+    expect_equal(m.hint, "build()")
+    expect_equal(session.saved(&s), "import \"내 프로젝트/도구.jhp\" *\n")
 }
