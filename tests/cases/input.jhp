@@ -169,3 +169,29 @@ pub fn test_round_robin() {
         }
     }
 }
+
+// A complete Hangul scalar is one event even across ticks. Partial, invalid
+// and unsupported input cannot become commands or leave a partial character.
+pub fn test_hangul() {
+    var queue = zeroed(keys.Keys)
+    for byte in "한ㄱ글\x80\xed\x95x\xed\xa0\x80\x1b[D€힣" {
+        keys.serial(&queue, byte)
+        keys.serial_tick(&queue)
+    }
+    for value in ["한", "ㄱ", "글"] {
+        expect_equal(keys.pop(&queue), keys.TEXT)
+        expect_equal(keys.text(&queue), value)
+    }
+    expect_equal(keys.pop(&queue), 'x')
+    expect_equal(keys.text(&queue), "")
+    expect_equal(keys.pop(&queue), keys.LEFT)
+    expect_equal(keys.pop(&queue), keys.TEXT)
+    expect_equal(keys.text(&queue), "힣")
+    expect_equal(keys.pop(&queue), 0u8)
+    for i in 0..keys.CAPACITY + 1 {
+        for byte in "안" { keys.serial(&queue, byte) }
+    }
+    keys.push(&queue, 3)
+    expect(keys.interrupted(&queue))
+    expect_equal(keys.pop(&queue), 0u8)
+}

@@ -1,9 +1,12 @@
 // The kernel lock protects this shared input queue. PS/2 and USB
 // keyboards share the US layout and Caps Lock but track their own held keys.
+import std.utf8 as utf8
+import "../text.jhp" as cells
+
 pub const CAPACITY = 256
 
-// These tokens are internal to the line editor. Only ASCII from a serial
-// terminal may enter the queue directly.
+// These are private key codes. A multibyte character takes one queue
+// slot, and can never be mistaken for a navigation code or interrupt.
 pub const LEFT: u8 = 128
 pub const RIGHT: u8 = 129
 pub const UP: u8 = 130
@@ -13,9 +16,10 @@ pub const END: u8 = 133
 pub const DELETE: u8 = 134
 pub const PAGE_UP: u8 = 135
 pub const PAGE_DOWN: u8 = 136
+pub const TEXT: u8 = 137
 
 pub struct Keys {
-    private data: [CAPACITY]u8
+    private data: [CAPACITY]u16
     private first: i64
     private count: i64
     private shifts: u8
@@ -27,6 +31,10 @@ pub struct Keys {
     private parameter: u8
     private idle: u8
     private serial_active: bool
+    private sequence: [3]u8
+    private used: i64
+    private encoded: [4]u8
+    private size: i64
 }
 
 fn navigation(final: u8, parameter: u8) -> u8 {
@@ -57,6 +65,7 @@ pub fn serial(keys: *Keys, byte: u8) {
     keys.cr = byte == 13
     let prefix = keys.escape
     keys.idle = 0
+    if byte < 128 { keys.used = 0 }
     if prefix == 27 && (byte == '[' || byte == 'O') {
         keys.escape = byte
         keys.parameter = 0
@@ -75,7 +84,26 @@ pub fn serial(keys: *Keys, byte: u8) {
     }
     if prefix == 27 { push(keys, 27) }
     if byte == 27 { keys.escape = 27; return }
-    if byte >= 128 || (byte == 10 && cr) { return }
+    if byte >= 128 {
+        // All supported non-ASCII characters are three bytes. A new lead
+        // or ASCII byte resynchronizes after a truncated or invalid prefix.
+        if (byte & 0xc0) != 0x80 {
+            keys.sequence[0] = byte
+            keys.used = if byte == 0xe3 || (byte >= 0xea && byte <= 0xed) { 1 } else { 0 }
+            return
+        }
+        let i = keys.used
+        if i < 1 || i >= keys.sequence.len { return }
+        keys.sequence[i] = byte
+        keys.used += 1
+        if keys.used == keys.sequence.len {
+            keys.used = 0
+            let s = utf8.decode_slice(keys.sequence[..])
+            if s.valid && cells.hangul(s.code) { enqueue(keys, s.code as u16) }
+        }
+        return
+    }
+    if byte == 10 && cr { return }
     push(keys, if byte == 13 { 10u8 } else { byte })
 }
 
@@ -92,7 +120,11 @@ pub fn serial_tick(keys: *Keys) {
 }
 
 pub fn push(keys: *Keys, byte: u8) {
-    if byte == 0 { return }
+    if byte == 0 || byte == TEXT { return }
+    enqueue(keys, byte as u16)
+}
+
+fn enqueue(keys: *Keys, byte: u16) {
     if keys.count == keys.data.len {
         if byte != 27 && byte != 3 { return }
         keys.count -= 1
@@ -102,11 +134,21 @@ pub fn push(keys: *Keys, byte: u8) {
 }
 
 pub fn pop(keys: *Keys) -> u8 {
+    keys.size = 0
     if keys.count == 0 { return 0 }
     let value = keys.data[keys.first & (CAPACITY - 1)]
     keys.first = (keys.first + 1) & (CAPACITY - 1)
     keys.count -= 1
-    value
+    if value <= 255 { return value as u8 }
+    keys.size = utf8.encode(value as i64, &keys.encoded)
+    TEXT
+}
+
+// Borrow the UTF-8 bytes of a TEXT event until the next pop.
+pub fn text(keys: *Keys) -> str {
+    let n = keys.size
+    if n <= 0 || n > keys.encoded.len { return "" }
+    str(keys.encoded[..n])
 }
 
 // A task that never reads stdin must still be interruptible after other
