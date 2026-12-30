@@ -2,6 +2,7 @@
 // so Home, Delete and Ctrl+U have the same behavior here and at jihoox>.
 import std.bytes { copy_into, IntBuffer, format_int_text }
 import "../../drivers/keys.jhp" as keys
+import "../../text.jhp" as cells
 import "../line.jhp" as line
 import "../search.jhp" as search
 import "../editor.jhp" as ed
@@ -56,7 +57,7 @@ fn locate(p: *Prompt, b: *ed.Buffer, how: Direction) {
         p.index = if how == Previous { p.count } else { 1 }
     }
     ed.seek(b, chosen);
-    p.highlight = needle.len
+    p.highlight = cells.width(needle)
 }
 
 fn close(p: *Prompt, b: *ed.Buffer, all: bool) {

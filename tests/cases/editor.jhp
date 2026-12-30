@@ -111,10 +111,10 @@ pub fn test_view(ctx: *Context) {
     expect_equal(tab.x + tab.left, 8)
     var pos = tab.first
     var storage = zeroed([8]u8)
-    expect_equal(ed.row(ed.text(b), &pos, 0, storage[..]), "x")
-    expect_equal(ed.row(ed.text(b), &pos, 0, storage[..]), "    abcd")
-    expect_equal(ed.row(ed.text(b), &pos, 0, storage[..]), "")
-    expect_equal(ed.row(ed.text(b), &pos, 1, storage[..]), "nd")
+    expect_equal(ed.row(ed.text(b), &pos, 0, 8, storage[..]), "x")
+    expect_equal(ed.row(ed.text(b), &pos, 0, 8, storage[..]), "    abcd")
+    expect_equal(ed.row(ed.text(b), &pos, 0, 8, storage[..]), "")
+    expect_equal(ed.row(ed.text(b), &pos, 1, 8, storage[..]), "nd")
     expect(ed.edit(b, keys.PAGE_DOWN, 3))
     expect_equal(ed.view(b, 6, 3).top, 2)
     expect(ed.edit(b, keys.PAGE_UP, 9))
@@ -685,4 +685,39 @@ pub fn test_wide_column(ctx: *Context) {
     expect(ed.edit(b, keys.RIGHT, 3))
     expect(ed.edit(b, 9, 3))
     expect_equal(ed.text(b), "0123456\n한  글a\tZ\n1234567")
+}
+
+// Clipping never emits half a UTF-8 character or shifts the text that
+// follows it, even when a tab and a wide character share one viewport.
+pub fn test_wide_row(ctx: *Context) {
+    let text: str = "a한글b\t가\n끝"
+    var dst = zeroed([32]u8)
+    var first = 0
+    expect_equal(ed.row(text, &first, 0, 10, dst[..]), "a한글b  가")
+    expect_equal(first, 13)
+    expect_equal(ed.row(text, &first, 0, 1, dst[..]), " ")
+    expect_equal(first, text.len + 1)
+    first = 0
+    expect_equal(ed.row(text, &first, 0, 6, dst[..]), "a한글b")
+    first = 0
+    expect_equal(ed.row(text, &first, 2, 4, dst[..]), " 글b")
+    first = 0
+    expect_equal(ed.row(text, &first, 1, 3, dst[..]), "한 ")
+    first = 0
+    expect_equal(ed.row(text, &first, 2, 2, dst[..]), "  ")
+    first = 0
+    expect_equal(ed.row(text, &first, 0, 10, dst[..6]), "a한")
+    expect_equal(first, 13)
+    first = 0
+    expect_equal(ed.row(text, &first, 7, 3, dst[..]), " 가")
+    var state = zeroed(repl.Lines)
+    var colors = zeroed([16]u8)
+    syntax.styles(&state, "\"한글\"\t42 // 글", 2, colors[..])
+    for i in 0..4 { expect_equal(colors[i], fb.OKAY) }
+    expect_equal(colors[4], fb.PLAIN)
+    expect_equal(colors[5], fb.PLAIN)
+    expect_equal(colors[6], fb.VALUE)
+    expect_equal(colors[7], fb.VALUE)
+    expect_equal(colors[8], fb.PLAIN)
+    for i in 9..14 { expect_equal(colors[i], fb.MUTED) }
 }

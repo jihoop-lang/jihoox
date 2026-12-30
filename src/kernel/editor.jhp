@@ -385,24 +385,33 @@ pub fn focus(b: *Buffer, display: *Scroll, width: i64, height: i64, span: i64) -
         column: b.cursor - start + 1, state: b.index.visible.state }
 }
 
-// A tab in an existing file still occupies its original byte on disk.
-pub fn row(s: str, first: *i64, left: i64, dst: [var]u8) -> str {
+// left and width are display columns. Keep complete UTF-8 in dst, pad a
+// clipped half of a wide character and expand tabs without changing disk.
+pub fn row(s: str, first: *i64, left: i64, width: i64, dst: [var]u8) -> str {
     var at = *first
     var n = 0
     var col = 0
-    while at >= 0 && at < s.len && s[at] != 10 {
+    while at >= 0 && at < s.len && s[at] != 10 && col - left < width && n < dst.len {
         let ch = s[at]
         let last = advance(col, ch)
-        while col < last {
-            if col >= left && n < dst.len {
-                dst[n] = if ch == 9 { 32u8 } else { ch }
-                n += 1
+        let next = if ch < 128 { at + 1 } else { cells.next(s, at) }
+        if ch >= 128 && col >= left && last - left <= width {
+            if next <= at || next > s.len || n < 0 || n > dst.len ||
+                !copy_into(dst[n..], s[at..next]) { break }
+            n += next - at
+        } else {
+            while col < last {
+                if col >= left && col - left < width && n >= 0 && n < dst.len {
+                    dst[n] = if ch == 9 || ch >= 128 { 32u8 } else { ch }
+                    n += 1
+                }
+                col += 1
             }
-            col += 1
         }
-        at += 1
+        col = last
+        at = next
     }
-    *first = at + 1
+    *first = end(s, at) + 1
     if n < 0 || n > dst.len { return "" }
     str(dst[..n])
 }

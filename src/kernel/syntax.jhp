@@ -12,7 +12,8 @@ fn word(token: str) -> u8 {
 }
 
 // Visit even the clipped part of a line so the next line inherits its
-// true lexical context. Color positions follow expanded tabs.
+// true lexical context. Color positions follow expanded tabs and both
+// display columns charged to the first byte of each Hangul character.
 pub fn styles(state: *repl.Lines, text: str, left: i64, dst: [var]u8) {
     var i = 0
     var col = 0

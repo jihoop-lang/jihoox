@@ -8,7 +8,7 @@ const TEXT_KEYS: str = "Ctrl+S save  Tab insert tab  ^F find  ^G line  ^Z/Y undo
 
 struct SerialRow {
     number: i64
-    bytes: [SERIAL_WIDTH]u8
+    bytes: [108]u8 // 72 columns of Hangul at three bytes per two columns.
     size: i64
     mark: i64, span: i64
 }
@@ -77,7 +77,7 @@ fn draw_panel(k: *Kernel, w: *Workspace, p: *Panel) {
     let hint = edit_prompt.status(&p.prompt, status[..])
     let message = if p.message.len > 0 { p.message } else if hint.len > 0 { hint }
         else if editor.plain(b) { TEXT_KEYS } else { EDIT_KEYS }
-    p.coordinates = fb.width(c) >= message.len + 16
+    p.coordinates = fb.width(c) >= cells.width(message) + 16
     let width = fb.width(c) - if p.coordinates { 14 } else { 0 }
     fb.field(c, 0, 0, width, message, if p.message.len + hint.len > 0 { fb.VALUE } else { fb.MUTED })
     if fb.height(c) > 0 { draw_code(c, b, p, false) }
@@ -101,9 +101,7 @@ fn serial_title(p: *Panel, name: str, message: str) {
         serial.write("\x1b[H\x1b[K")
         serial.write(name)
         serial.write("   ")
-        let path = p.path
-        if path.len > 42 { serial.write(path[path.len - 42..]) }
-        else { serial.write(path) }
+        serial.write(cells.suffix(p.path, 42))
         p.shown = name
     }
     let n = p.last_size
@@ -125,11 +123,12 @@ fn serial_row(p: *Panel, row: i64, n: i64, label: str, text: str, mark: i64, spa
     for i in 0..GUTTER - 2 - label.len { serial.put(' ') }
     serial.write(label)
     serial.write("  ")
-    let end = if mark + span > text.len { text.len } else { mark + span }
-    if mark >= 0 && end > mark && end <= text.len {
-        serial.write(text[..mark])
+    let start = if span > 0 { cells.prefix(text, mark).len } else { 0 }
+    let end = if span > 0 { cells.prefix(text, mark + span).len } else { 0 }
+    if start >= 0 && end > start && end <= text.len {
+        serial.write(text[..start])
         serial.write("\x1b[7m")
-        serial.write(text[mark..end])
+        serial.write(text[start..end])
         serial.write("\x1b[27m")
         serial.write(text[end..])
     } else { serial.write(text) }
@@ -182,9 +181,9 @@ fn gutter(c: *fb.Console, y: i64, label: str, active: bool) {
 
 fn draw_rows(c: *fb.Console, b: *editor.Buffer, p: *Panel, com1: bool, v: editor.View,
     width: i64, rows: i64, inset: i64) {
-    var storage = zeroed([1024]u8)
+    var storage = zeroed([1536]u8) // Maximum UTF-8 bytes for 1024 columns.
     var colors = zeroed([1024]u8)
-    if width <= 0 || width > storage.len { return }
+    if width <= 0 || width > colors.len { return }
     var first = v.first
     let s = editor.text(b)
     let color = !com1 && !editor.plain(b)
@@ -196,7 +195,7 @@ fn draw_rows(c: *fb.Console, b: *editor.Buffer, p: *Panel, com1: bool, v: editor
         if first <= s.len {
             label = format_int_text(&n, v.top + row + 1)
             let old = first
-            text = editor.row(s, &first, v.left, storage[..width])
+            text = editor.row(s, &first, v.left, width, storage[..])
             let last = first - 1
             if color && old >= 0 && old <= last && last <= s.len {
                 syntax.styles(&state, s[old..last], v.left, colors[..])
