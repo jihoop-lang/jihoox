@@ -142,6 +142,13 @@ pub fn test_stride() {
         }
     }
     expect(pixels[0] != pixels[1])
+    // A one-column emergency display has room for a replacement only.
+    fb.init(&c, &info)
+    fb.write(&c, "한")
+    let narrow = pixels
+    fb.init(&c, &info)
+    fb.write(&c, "?")
+    expect(pixels == narrow)
 }
 
 // Wrap at the cell boundary, scroll the two-line screen and honor line editing.
@@ -732,7 +739,7 @@ fn exercise_wide(mode: i64) {
     fb.write(&c, "가")
     compare_text(actual, "A가")
     fb.clear(&c)
-    fb.write(&c, "12345한B")
+    fb.write(&c, "123456\r12345한B")
     compare_text(actual, "12345\n한B")
     expect_equal(fb.lines(&c), 1)
     fb.clear(&c)
@@ -742,6 +749,13 @@ fn exercise_wide(mode: i64) {
     fb.clear(&c)
     fb.write(&c, "B")
     compare_text(actual, "B")
+    fb.clear(&c)
+    fb.styled(&c, han[..1], fb.MATCH)
+    fb.write(&c, han[1..])
+    let split = actual
+    fb.clear(&c)
+    fb.styled(&c, han, fb.MATCH)
+    expect(actual == split)
     expect_equal(pages.available, remaining)
 }
 

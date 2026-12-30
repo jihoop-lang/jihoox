@@ -333,8 +333,16 @@ fn emit(c: *Console, byte: u8) {
     c.col += 1
 }
 
+fn replacement(c: *Console, style: u8) {
+    let saved = c.style
+    c.style = style
+    emit(c, '?')
+    c.style = saved
+}
+
 fn emit_wide(c: *Console, code: i64, left: u8, right: u8) {
-    if c.cols < 2 { emit(c, '?'); return }
+    if c.cols < 2 { replacement(c, left); return }
+    if c.col + 1 == c.cols { record(c, c.col, zeroed(Cell)) }
     room_for(c, 2)
     wide(c, c.col, c.row, code, left, right, true)
     if c.col >= 0 && c.col < c.prefix.len { c.prefix[c.col] = 0 }
@@ -368,11 +376,11 @@ fn multibyte(c: *Console, byte: u8) {
                 emit_wide(c, scalar.code, c.lead_style, c.lead_style)
                 return
             }
-            emit(c, '?')
+            replacement(c, c.lead_style)
             return
         }
         c.used = 0
-        emit(c, '?')
+        replacement(c, c.lead_style)
     }
     if byte < 128 { ascii(c, byte); return }
     if byte < 192 { return }
@@ -564,26 +572,37 @@ pub fn colored_field(c: *Console, row: i64, col: i64, width: i64, text: str, sty
     let end = first + n
     if n <= 0 || first < 0 || end < first || end > c.cells.len { return }
     let cells = c.cells[first..end]
-    // Most editor rows stay put as the caret moves. Inspect the row
-    // directly, including its blank tail, before invoking the painter.
-    for i, cell in cells {
+    var next = ascii_prefix(c, row, col, cells, text, style, colors)
+    if next < n && next < text.len {
+        var area = Field { row, col, left: 0, room: n, live: false }
+        next = fragment(c, &area, text, colors, style, 0, next)
+    }
+    if next < 0 || next >= cells.len { return }
+    for i in next..cells.len {
+        if cells[i].byte != 0 || cells[i].style != 0 { paint(c, col + i, row, zeroed(Cell)) }
+    }
+}
+
+// Most editor rows stay put as the caret moves. Inspect the row
+// directly, including its blank tail, before invoking the painter.
+fn ascii_prefix(c: *Console, row: i64, col: i64, cells: []Cell, text: str, style: u8, colors: []u8) -> i64 {
+    var i = 0
+    while i >= 0 && i < text.len && i < cells.len {
+        let ch = text[i]
+        if ch >= 128 { break }
         var byte = 0u8
         var color = PLAIN
-        if i < text.len && text[i] >= 32 {
-            if text[i] >= 128 {
-                var area = Field { row, col, left: 0, room: n, live: false }
-                let next = fragment(c, &area, text, colors, style, 0, i)
-                for j in next..n { paint(c, col + j, row, zeroed(Cell)) }
-                return
-            }
+        if ch >= 32 && ch <= 126 {
             color = if i < colors.len { colors[i] } else { style }
-            if text[i] == 127 || (text[i] == ' ' && color != MATCH) { color = PLAIN }
-            else { byte = text[i] }
+            if ch == ' ' && color != MATCH { color = PLAIN }
+            else { byte = ch }
         }
-        if cell.byte != byte || cell.style != color {
+        if cells[i].byte != byte || cells[i].style != color {
             paint(c, col + i, row, Cell { byte, style: palette(color) })
         }
+        i += 1
     }
+    i
 }
 
 // Show the last complete lines of a program below the editor. The line

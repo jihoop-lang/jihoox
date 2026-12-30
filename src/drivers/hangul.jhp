@@ -216,5 +216,13 @@ pub fn bitmap(code: i64, large: bool) -> [16]u32 {
     var p = zeroed(Mask)
     if code >= 0xac00 && code <= 0xd7a3 { syllable(&p, code - 0xac00, large) }
     else if code >= 0x3131 && code <= 0x3163 { jamo(&p, code - 0x3131, large) }
+    // Match the weight of the surrounding ASCII stems where space
+    // permits. Keep narrow gaps open between neighboring strokes.
+    if large {
+        for i in 0..p.rows.len {
+            let bits = p.rows[i]
+            p.rows[i] = bits | ((bits << 1) & ~(bits >> 1) & ~(bits >> 2))
+        }
+    }
     p.rows
 }
