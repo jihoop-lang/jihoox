@@ -37,6 +37,7 @@ Jihoox에서 수정한 내용은 재부팅할 때 사라집니다.
 | 부팅 기록 | 확인한 내용 |
 | --- | --- |
 | `[ok] Boot services terminated` | Jihoox가 자체 스택에서 실행 중입니다. |
+| `[ok] Online CPUs` | 부팅 CPU를 포함해 스케줄러에 참여한 논리 CPU 수입니다. |
 | `[ok] Identical kernel image` | 게스트 컴파일러가 다시 만든 EFI 파일이 원본과 바이트 단위로 일치합니다. |
 | `[ok] Hardware boot complete` | 시작 프로그램 실행과 자동 커널 재빌드에 성공했습니다. |
 | `[ok] USB keyboard online` | 부트 키보드 인터페이스를 설정했습니다. 제조사와 제품 ID, PCI 주소와 컨트롤러 포트가 함께 표시됩니다. |
@@ -46,6 +47,11 @@ Enter를 누른 뒤 `x * 7`을 입력하고 다시 Enter를 누르면 `42`가 �
 `:kernel`로 커널을 다시 빌드해 비교할 수 있습니다. 마우스나 수신기도 키보드
 인터페이스를 제공할 수 있습니다. 키보드를 인식했다고 나오는데 입력이 안 되면
 장치 ID를 확인하세요.
+
+**병렬 실행도 확인하세요.** `:run /examples/parallel.jhp`를 실행한 뒤
+`:system`을 입력하세요. `count 512`와 각 CPU의 작업 전환 횟수를 확인합니다.
+[CPU 마스크](smp.md)에는 작업 스레드가 실행 중에 확인한 CPU가 표시됩니다.
+CPU가 하나면 같은 예제로 타이머 선점을 확인할 수 있습니다.
 
 `No local keyboard detected`가 나오면 허브나 도크를 빼고 다른 컨트롤러의 포트에
 직접 연결해 다시 부팅하세요. COM1 콘솔이 있으면 115200 8N1로 입력할 수

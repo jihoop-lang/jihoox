@@ -3,7 +3,7 @@ import std.testing { expect_image, fail }
 import std.text { contains }
 import "../../tools/media.jhp" as media
 
-fn boot(ctx: *Context, memory: str, extra: []str, graphics: bool) {
+fn boot(ctx: *Context, memory: str, extra: []str, graphics: bool, cpus: i64) {
     let esp = format(ctx.mem, f"{ctx.tmp}/Jihoox ESP")
     media.prepare(ctx, esp, media.Verify)
     let file = format(ctx.mem, f"{esp}/EFI/BOOT/BOOTX64.EFI")
@@ -19,9 +19,14 @@ fn boot(ctx: *Context, memory: str, extra: []str, graphics: bool) {
     }
     for line in ["Jihoox entered after ExitBootServices", "Kernel page tables active",
         "GDT, IDT and interrupt return", "Timer and input thread", "Mounted Jihoox RAM disk",
+        format(ctx.mem, f"Online CPUs   {cpus}\n"),
         "jihoop --version\njihoop ", "Compiled inside Jihoox", "Hello from Jihoox\n6 * 6 + 6 = 42\n",
         "Process exited with 42", "Jihoox read back 12 bytes", "All process pages reclaimed",
         "Fresh page cleared, neighbors preserved across a timer tick",
+        "Clock advanced", format(ctx.mem, f"Parallel OK on {cpus} CPU"), "count 512",
+        "Shared pages remapped across 16 generations",
+        "Guest target x86_64-jihoox", "Name> Welcome to Jihoox, Jihoop user",
+        "Captured exit 42", "Child timeout recovered",
         "Exception 6 RIP ", "\n83\n[ok] Recovered from user exception",
         format(ctx.mem, f"Identical kernel image   {size} bytes")] {
         if !contains(text, line) { fail(format(ctx.mem, f"Missing '{line}' in guest output\n{text}")) }
@@ -30,10 +35,17 @@ fn boot(ctx: *Context, memory: str, extra: []str, graphics: bool) {
 
 // Boot the graphics kernel and reproduce the host kernel image from guest source.
 pub fn test_compiler(ctx: *Context) {
-    boot(ctx, "512M", ["-display", "none", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"], true)
+    boot(ctx, "512M", ["-display", "none", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"], true, 2)
 }
 
-// Complete the same user workloads over COM1 without a graphics adapter.
+// One CPU must preempt the workers even without a graphics adapter.
 pub fn test_headless(ctx: *Context) {
-    boot(ctx, "256M", ["-display", "none", "-vga", "none", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"], false)
+    boot(ctx, "256M", ["-display", "none", "-vga", "none", "-smp", "1",
+            "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"], false, 1)
+}
+
+// Start four local APIC timers without a PIT, share pages, join and rebuild.
+pub fn test_smp(ctx: *Context) {
+    boot(ctx, "512M", ["-display", "none", "-vga", "none", "-smp", "4", "-machine", "pit=off",
+            "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"], false, 4)
 }

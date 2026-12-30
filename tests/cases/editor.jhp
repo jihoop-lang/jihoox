@@ -61,6 +61,26 @@ pub fn test_indent() {
     expect_equal(ed.text(&b), raw)
 }
 
+// A narrow serial terminal can scroll while the framebuffer still shows the whole file.
+pub fn test_displays() {
+    var b = zeroed(ed.Buffer)
+    var serial = zeroed(ed.Scroll)
+    expect(ed.open(&b, "one\ntwo\nthree\n123456789", true))
+    expect(ed.edit(&b, keys.PAGE_DOWN, 10))
+    expect(ed.edit(&b, keys.END, 2))
+    let small = ed.view_at(&b, &serial, 5, 2)
+    expect_equal(small.top, 2)
+    expect_equal(small.left, 5)
+    expect_equal(small.first, 8)
+    let large = ed.view(&b, 12, 6)
+    expect_equal(large.top, 0)
+    expect_equal(large.left, 0)
+    expect_equal(large.y, 3)
+    expect_equal(large.x, 9)
+    expect_equal(ed.view_at(&b, &serial, 5, 2).y, 1)
+    expect_equal(ed.view(&b, 12, 6).first, 0)
+}
+
 // Move across short lines, scroll in both directions and keep original tabs.
 pub fn test_view() {
     var b = zeroed(ed.Buffer)
@@ -124,4 +144,30 @@ pub fn test_conflict() {
     expect(ed.edit(&b, '2', 1))
     expect(ed.current(&b, "1", true))
     expect_equal(ed.text(&b), "12")
+}
+
+// A completion borrowed from below the caret survives a move and undoes as one edit.
+pub fn test_complete() {
+    var b = zeroed(ed.Buffer)
+    expect(ed.open(&b, "twi(21)\nfn twice(n) = n+n", true))
+    for i in 0..3 { expect(ed.edit(&b, keys.RIGHT, 4)) }
+    let source = ed.text(&b)
+    if source.len < 16 { expect(false); return }
+    expect(ed.complete(&b, source[14..16], 0))
+    expect_equal(ed.text(&b), "twice(21)\nfn twice(n) = n+n")
+    expect_equal(ed.cursor(&b), 5)
+    expect(ed.edit(&b, 26, 4))
+    expect(!ed.dirty(&b))
+    expect_equal(ed.cursor(&b), 3)
+    expect(!ed.complete(&b, "ce", 100))
+    expect(!ed.complete(&b, "\x1b", 0))
+    expect(!ed.dirty(&b))
+    expect(ed.open(&b, "prln(42)", true))
+    for i in 0..2 { expect(ed.edit(&b, keys.RIGHT, 4)) }
+    expect(ed.complete(&b, "int", 2))
+    expect_equal(ed.text(&b), "println(42)")
+    expect_equal(ed.cursor(&b), 7)
+    expect(ed.edit(&b, 26, 4))
+    expect(!ed.dirty(&b))
+    expect_equal(ed.cursor(&b), 2)
 }

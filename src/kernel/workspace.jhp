@@ -1,5 +1,5 @@
-// Init owns the session for this boot. It runs one foreground task at a
-// time, so a command never races a writer to the RAM volume.
+// Init owns the session for this boot. Foreground commands and background
+// tasks share the RAM volume.
 struct Workspace {
     state: session.Session
     history: line.History
@@ -25,11 +25,17 @@ fn help(log: *Log) {
     write(log, "  :save file  :load file    Keep or load declarations\n")
     write(log, "  :edit file.jhp            Open a source file\n")
     write(log, "  :run [file]               Run a program or try the demo\n\n")
+    styled(log, "Jobs\n", fb.RUN)
+    write(log, "  :bg file.jhp  :bg :kernel   Start a background job\n")
+    write(log, "  :jobs   :output PID         List jobs or read their output\n")
+    write(log, "  :wait PID  :fg PID  :kill PID   Wait, bring forward or stop\n\n")
     styled(log, "Workspace\n", fb.RUN)
     write(log, "  :clear  :log  :system     Screen and startup details\n")
     write(log, "  :version  :hello  :files  :kernel    Compiler checks\n")
     write(log, "  :shutdown                 Power off after confirmation\n\n")
-    note(log, "  Up/Down history   Tab complete   Esc cancel\n")
+    note(log, "  Tab complete code, paths and PIDs or show a call signature\n")
+    note(log, "  Ctrl+R search history\n")
+    note(log, "  Up/Down history   Right accept suggestion   Esc cancel\n")
     note(log, "  PgUp/PgDn scroll  Ctrl+L clear   Ctrl+U erase to start\n")
 }
 
@@ -94,12 +100,9 @@ fn directory(k: *Kernel, w: *Workspace, path: str) {
 }
 
 fn run_file(k: *Kernel, path: str) {
-    if !fs.regular(k.disk, path) { problem(&k.log, "File not found.\n"); return }
-    // Even a name starting in '-' must reach the compiler as a path.
     var full = zeroed(line.Line)
-    if path.len > 0 && path[0] != '/' { line.insert(&full, "/"); }
-    if !line.insert(&full, path) { problem(&k.log, "Path is too long.\n"); return }
-    let status = run(k, ["/bin/jihoop", "run", "--offline", line.text(&full)])
+    if !program_path(k, &full, path) { return }
+    let status = run(k, program_args(line.text(&full)))
     if status != 0 {
         if k.log.partial { write(&k.log, "\n") }
         note(&k.log, "Exit status ")
@@ -150,6 +153,7 @@ fn system_info(k: *Kernel, w: *Workspace) {
     write(log, " MiB free of ")
     number(log, k.pages.total >> 8)
     write(log, " MiB managed\n")
+    job_info(k)
     if acpi.available(&k.power) { write(log, "ACPI power off available\n") }
     else { note(log, "ACPI power off unavailable\n") }
     note(log, "Use :log for boot details.\n")
@@ -164,6 +168,7 @@ fn command(k: *Kernel, w: *Workspace, cmd: commands.Command) {
     let log = &k.log
     let s = &w.state
     let name = cmd.name
+    if job_command(k, name, cmd.arg) { return }
     if commands.file_arg(name) { file_command(k, w, name, cmd.arg); return }
     if cmd.arg.len > 0 { problem(log, "Unexpected argument. Try :help.\n"); return }
     if name == ":help" { help(log) }
@@ -225,6 +230,7 @@ fn read_input(k: *Kernel, w: *Workspace) -> bool {
     let log = &k.log
     let input = &w.input
     *input = zeroed(line.Line)
+    w.history.lines = session.scanner(&w.state)
     prompt(log, w)
     while true {
         let ch = terminal.edit(log, &k.input, input, &w.history)
@@ -232,10 +238,15 @@ fn read_input(k: *Kernel, w: *Workspace) -> bool {
         if ch != 9 && ch != 12 { return false }
         var before = *input
         if ch == 9 {
-            commands.complete(k.disk, input, &w.matches)
-            if w.matches.count == 0 { terminal.changed(log, &before, input); continue }
-            fb.finish(&log.console, line.text(input))
+            for i in 0..k.jobs.len { w.matches.jobs[i] = k.jobs[i].pid }
+            commands.complete(k.disk, &w.state, input, &w.matches)
+            if w.matches.count == 0 && w.matches.hint.len == 0 && !w.matches.truncated {
+                terminal.changed(log, &before, input)
+                continue
+            }
+            terminal.draw(log, input, &w.history, true)
             serial.put(10)
+            if w.matches.hint.len > 0 { styled(log, w.matches.hint, fb.VALUE) }
             for i in 0..w.matches.count {
                 if i >= w.matches.items.len { break }
                 let item = w.matches.items[i]
@@ -243,6 +254,7 @@ fn read_input(k: *Kernel, w: *Workspace) -> bool {
                 if item.directory { note(log, "/") }
                 note(log, "  ")
             }
+            if w.matches.truncated { note(log, "...") }
             write(log, "\n")
         } else {
             clear_screen(log)
@@ -277,6 +289,7 @@ fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
     styled(log, ":edit main.jhp", fb.RUN)
     write(log, "  or try the demo with  ")
     styled(log, ":run\n", fb.RUN)
+    note(log, "Tab completes Jihoop names. Ctrl+R searches your history.\n")
     note(log, "Files live in RAM until shutdown. ")
     if acpi.available(&k.power) {
         note(log, "Use ")

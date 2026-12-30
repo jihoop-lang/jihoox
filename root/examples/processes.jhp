@@ -1,0 +1,45 @@
+// Start programs with separate arguments and pass input through a
+// scratch file. The parent retains the REPL's terminal throughout.
+import std.arena { release }
+import std.task as task
+import std.process as process
+import std.string { view, to_c }
+import libjihoop.platform { HOST_TARGET }
+import libjihoop.target { target_info }
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let ctx = task.context(argc, argv)
+    defer release(ctx.mem)
+    println("Guest target", target_info(HOST_TARGET).name)
+
+    var greet = task.command(ctx, ["jihoop", "run", "--offline", "greet.jhp"])
+    greet.cwd = "/examples"
+    let name: str = "Jihoop user\n"
+    let hello = process.capture(ctx.mem, &greet, to_c(ctx.mem, name), name.len, 1024)
+    if !hello.started || hello.error != 0 || hello.code != 0 || hello.stdout == null ||
+        hello.stderr == null || hello.stderr.len != 0 { return 1 }
+    let greeting = str(view(hello.stdout))
+    if greeting != "Name> Welcome to Jihoox, Jihoop user\n" { return 2 }
+    print(greeting)
+
+    let result = task.output(ctx, ["jihoop", "run", "--offline", "/examples/hello.jhp", "--", "Jihoox"])
+    if result.code != 42 || result.stdout != "Hello from Jihoox\n6 * 6 + 6 = 42\n" ||
+        result.stderr != "" { return 3 }
+    println("Captured exit", result.code)
+
+    // An invalid executable must fail before publishing a PID.
+    var invalid = task.command(ctx, ["missing"])
+    invalid.program = "/does-not-exist"
+    var child = zeroed(process.Child)
+    if process.start(ctx.mem, &invalid, &child) != -2 || child.pid != 0 { return 4 }
+    invalid.program = "/examples/hello.jhp"
+    if process.start(ctx.mem, &invalid, &child) != -13 || child.pid != 0 { return 5 }
+
+    // A timeout terminates the whole child job and consumes its status.
+    var slow = task.command(ctx, ["jihoop", "run", "--offline", "/examples/counter.jhp"])
+    slow.timeout_ms = 150
+    let timed = process.capture(ctx.mem, &slow, "", 0, 1024)
+    if !timed.started || !timed.timed_out || timed.signal != 9 { return 6 }
+    println("Child timeout recovered")
+    0
+}

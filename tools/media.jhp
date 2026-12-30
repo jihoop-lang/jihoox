@@ -1,6 +1,6 @@
-// The build and the emulator test use the same firmware layout. The compiler
-// is an ordinary guest file. Only the kernel and boot adapter target UEFI.
-import std.build { Context, arguments, executable, getenv, mkdir, run }
+// The build and the emulator test use the same firmware layout. Only
+// the kernel and boot adapter target UEFI. Guest code targets Jihoox.
+import std.build { Context, arguments, executable, getenv, run, set_env }
 import std.path as path
 import std.string { from_c, to_c }
 import std.text { replace }
@@ -14,25 +14,44 @@ fn option(ctx: *Context, key: str, fallback: str) -> str {
     if value.len == 0 { fallback } else { value }
 }
 
-fn guest_lib(ctx: *Context) -> str {
+pub fn toolchain_lib(ctx: *Context) -> str {
     let bin = path.dir(ctx.mem, to_c(ctx.mem, ctx.compiler))
     let base = path.dir(ctx.mem, bin)
     option(ctx, "JIHOOP_LIB", str(from_c(path.join(ctx.mem, base, "lib"))))
 }
 
+// Keep the guest compiler next to the private staging directory so it
+// cannot accidentally become a third file on the boot volume. Installed
+// toolchains without source can supply a matching cross-build explicitly.
+fn compiler_image(ctx: *Context, esp: str) -> str {
+    let supplied = getenv(ctx, "JIHOOX_COMPILER")
+    if supplied != "" { return supplied }
+    let checkout = path.dir(ctx.mem, to_c(ctx.mem, toolchain_lib(ctx)))
+    let entry = str(from_c(path.join(ctx.mem, checkout, "compiler/main.jhp")))
+    let file = format(ctx.mem, f"{esp}.jihoop")
+    run(ctx, [ctx.compiler, "build", "--offline", "-O3", "--target", "jihoox", entry, "-o", file])
+    file
+}
+
 pub fn prepare(ctx: *Context, esp: str, mode: Mode) {
+    let compiler = compiler_image(ctx, esp)
+    expect_image(compiler, "x86_64-jihoox")
+    // Host edits during a build must not pair an EFI image with newer
+    // source. Both the firmware compiler and the packer read these copies.
+    let inputs = format(ctx.mem, f"{esp}.inputs")
+    let source = format(ctx.mem, f"{inputs}/src")
+    let lib = format(ctx.mem, f"{inputs}/lib")
+    pack.snapshot(ctx, "src", source)
+    pack.snapshot(ctx, toolchain_lib(ctx), lib)
     let dir = format(ctx.mem, f"{esp}/EFI/BOOT")
-    mkdir(ctx, dir)
     let file = format(ctx.mem, f"{dir}/BOOTX64.EFI")
-    let saved = ctx.target
-    ctx.target = "x86_64-uefi"
-    executable(ctx, config.project().entry, file)
-    ctx.target = saved
-    let compiler = option(ctx, "JIHOOX_COMPILER", ctx.compiler)
-    expect_image(compiler, "x86_64-linux")
+    let entry = config.project().entry
+    var host = *ctx
+    host.target = "x86_64-uefi"
+    set_env(&host, "JIHOOP_LIB", lib)
+    executable(&host, format(ctx.mem, f"{inputs}/{entry}"), file)
     pack.image(ctx, format(ctx.mem, f"{dir}/JIHOOX.FS"), pack.Inputs {
-            compiler, lib: option(ctx, "JIHOOX_LIB", guest_lib(ctx)), root: "root",
-            source: "src", efi: file, mode
+            compiler, lib: option(ctx, "JIHOOX_LIB", lib), root: "root", source, efi: file, mode
         })
 }
 
@@ -56,10 +75,12 @@ pub fn qemu(ctx: *Context, volume: str, memory: str, devices: Devices, extra: []
     let vars = drive(ctx, option(ctx, "OVMF_VARS", "/usr/share/OVMF/OVMF_VARS_4M.fd"))
     let name = drive(ctx, volume)
     let model = if devices == Ps2 { "q35,accel=tcg" } else { "q35,accel=tcg,i8042=off,pit=off" }
-    let common = [qemu, "-machine", model, "-cpu", "qemu64", "-m", memory,
-        "-smp", "1", "-nic", "none",
+    let initial = [qemu, "-machine", model, "-cpu", "qemu64", "-m", memory, "-nic", "none",
         "-drive", format(ctx.mem, f"if=pflash,format=raw,readonly=on,file={code}"),
         "-drive", format(ctx.mem, f"if=pflash,format=raw,snapshot=on,file={vars}")]
+    var override = false
+    for word in extra { if word == "-smp" { override = true } }
+    let common = if override { initial[..] } else { arguments(ctx, initial, ["-smp", "2"]) }
     if devices == Ps2 {
         let disk = format(ctx.mem, f"if=virtio,format=raw,readonly=on,file={name}")
         return arguments(ctx, common, arguments(ctx, ["-drive", disk], extra))

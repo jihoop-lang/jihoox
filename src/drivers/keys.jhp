@@ -1,4 +1,4 @@
-// A single CPU updates this queue with interrupts disabled. PS/2 and USB
+// The kernel lock protects this shared input queue. PS/2 and USB
 // keyboards share the US layout and Caps Lock but track their own held keys.
 pub const CAPACITY = 256
 
@@ -171,4 +171,14 @@ pub fn scan(keys: *Keys, code: u8) {
     if code == 58 { caps_lock(keys); return }
     let plain: str = "\0\x1b1234567890-=\x08\tqwertyuiop[]\n\0asdfghjkl;'\x60\0\\zxcvbnm,./\0*\0 "
     if index >= 0 && index < plain.len { press(keys, plain[index], keys.shifts != 0, keys.controls != 0) }
+}
+
+pub fn pending(keys: *Keys) -> bool { keys.count != 0 }
+
+pub fn line_ready(keys: *Keys) -> bool {
+    for i in 0..keys.count {
+        let ch = keys.data[(keys.first + i) & (CAPACITY - 1)]
+        if ch == 10 || ch == 4 || ch == 3 || ch == 27 { return true }
+    }
+    false
 }

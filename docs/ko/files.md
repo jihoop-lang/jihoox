@@ -14,11 +14,12 @@
 [root](../../root/) 아래에 일반 파일을 넣고 `jihoop build`를 실행합니다.
 예를 들어 [root/examples/hello.jhp](../../root/examples/hello.jhp)는
 게스트의 `/examples/hello.jhp`가 됩니다. [패커](../../tools/pack.jhp)는
-`/bin/jihoop`에 x86-64 Linux용 컴파일러를, `/lib`에 해당 컴파일러의
+`/bin/jihoop`에 `x86_64-jihoox`용 컴파일러를, `/lib`에 해당 컴파일러의
 라이브러리를 넣습니다. `/src`에는 [커널 소스](../../src/)를, `/boot`에는
 부팅 정보를 넣습니다. 이 경로들은 패커가 예약해 둡니다. 파일은 경로의 바이트
 순서대로 담고 심볼릭 링크와 빈 디렉터리는 건너뜁니다. 파일의 수정 시각만
-바뀌면 아카이브 내용은 그대로입니다.
+바뀌면 아카이브 내용은 그대로입니다. 커널은 마운트할 때 `/tmp`를 준비하고
+`TMPDIR=/tmp`를 설정합니다.
 
 `:run 경로`를 입력하면 게스트 파일 경로가 `jihoop run --offline`의 인수 하나로
 전달됩니다. 예를 들어 `/examples/memory.jhp`는 타이머 인터럽트 전후의
@@ -32,8 +33,9 @@
 저장에 실패하면 이전 파일이 그대로 남습니다.
 
 `:kernel`을 입력하면 `/boot/opt`에서 호스트의 최적화 수준을 읽고 커널을
-`/rebuilt.efi`로 빌드합니다. 이 파일을 부팅 이미지 사본인
-`/boot/original.efi`와 비교합니다. 테스트용 볼륨은 `/boot/mode`에
+`/rebuilt.efi`로 빌드합니다. `:bg :kernel`의 백그라운드 빌드는
+`/background.efi`를 사용합니다. 두 명령 모두 결과 파일을 부팅 이미지
+사본인 `/boot/original.efi`와 비교합니다. 테스트용 볼륨은 `/boot/mode`에
 `verify`를, 일반 볼륨은 `interactive`를 넣습니다. [USB 빌드](usb.md)는
 `hardware`를 넣어 부팅할 때 자동으로 비교하고 계속 입력을 받습니다. 세 모드 모두 같은
 커널을 실행합니다. 이 파일들도 일반 RAM 파일 시스템 규칙을 따르므로
@@ -64,7 +66,7 @@
 
 커널은 Linux x86-64 ABI의 일부를 지원합니다. 호출이 실패하면 음수 errno
 값을 반환합니다. 파일 처리기는 알 수 없는 호출에 `-ENOSYS`를 반환합니다.
-유효한 입출력 디스크립터에서 `ioctl`을 호출하면 `-ENOTTY`를 반환합니다.
+`ioctl`에 지원하지 않는 요청이나 일반 파일을 전달하면 `-ENOTTY`를 반환합니다.
 
 | 시스템 호출 | 동작 |
 | --- | --- |
@@ -74,8 +76,24 @@
 | `fstat`, `newfstatat`, `fchmod`, `faccessat` | 모드, 아이노드와 크기를 제공합니다. 시간 필드는 0이며 실행 가능 여부는 실행 비트로 확인합니다. |
 | `readlinkat` | 위에서 설명한 두 종류의 절대 경로만 처리합니다. |
 | `memfd_create` | 익명 파일을 만들고 필요하면 `MFD_CLOEXEC`를 지정합니다. 파일 봉인과 공유 파일 매핑은 지원하지 않습니다. |
+| `fcntl` | `F_DUPFD`와 `F_DUPFD_CLOEXEC`로 복제하고, 실행 파일을 교체할 때 닫을지 조회하거나 설정합니다. 상태 플래그도 읽을 수 있습니다. |
+| `ppoll` | 최대 64개 디스크립터의 입출력 준비 상태를 확인하거나 지정한 시간까지 쉽니다. 음수 디스크립터는 건너뜁니다. |
+| `ioctl` | 콘솔에서 `TCGETS`, `TCSETS`, `TIOCGWINSZ`를 지원합니다. 프레임버퍼가 없으면 80열 24행을 반환합니다. |
 
-프로세스는 콘솔 디스크립터 세 개로 시작합니다. 한 프로세스가 동시에 열 수
+init은 프로그램에 콘솔 디스크립터 3개를 전달합니다. `std.process`로 시작한
+자식은 요청한 표준 입력, 표준 출력과 표준 오류를 받습니다. 복제하거나
+상속한 디스크립터는 원본과 파일 위치를 공유합니다. 메모리 파일로 출력을
+받을 때도 마찬가지입니다. 같은 파일을 따로 열면 위치가 독립적입니다.
+[프로세스 예제](../../root/examples/processes.jhp)에서 자식에 입력을 전달하고
+두 출력 스트림을 읽습니다.
+
+[터미널](../../src/kernel/tty.jhp)은 설정을 프로세스마다 따로 보관합니다.
+`std.terminal.raw`로 한 바이트씩 읽거나 일반 줄 입력으로 편집하고 입력을
+화면에 표시할 수 있습니다. 백그라운드 작업은 `:fg`를 실행할 때까지 콘솔
+입력을 기다립니다. [키 예제](../../root/examples/keys.jhp)는 방향키의
+입력 바이트를 출력합니다.
+
+한 프로세스가 동시에 열 수
 있는 디스크립터는 총 64개입니다. 파일 시스템은 단일 사용자를 가정하며 다중
 사용자 권한 관리, 하드 링크와 일반 심볼릭 링크를 지원하지 않습니다.
 사용자 버퍼는 입출력 방향에 맞는 접근 권한으로 매핑되어 있어야 합니다.
@@ -108,6 +126,6 @@ Jihoop은 이 함수가 허용한 바이트 범위가 상한을 넘지 않고 �
 
 ```sh
 jihoop check --target uefi --lib --explain src/fs/bounds.jhp
-jihoop test fs/guest fs/compiler fs/exec
+jihoop test fs/guest fs/compiler fs/exec fs/inherit fs/duplicate fs/poll
 jihoop test --offline -O3 fs
 ```

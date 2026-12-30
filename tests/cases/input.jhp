@@ -138,24 +138,32 @@ pub fn test_controls() {
     expect_equal(keys.pop(&q), 0u8)
 }
 
-// Every nonempty runnable set gets one turn per ready task before repeating.
+// A timer-driven input worker never resets the turn of the next user task.
 pub fn test_round_robin() {
-    for current in 0..sched.COUNT {
-        for mask in 0..8 {
-            var q = zeroed(sched.Queue)
-            q.current = current
-            var count = 0
-            for i in 0..sched.COUNT {
-                q.ready[i] = (mask & (1 << i)) != 0
-                if q.ready[i] { count += 1 }
-            }
-            if count == 0 { expect_equal(sched.next(&q), -1); continue }
+    for mask in 0..8 {
+        var q = zeroed(sched.Queue)
+        var count = 0
+        for i in 0..3 {
+            if (mask & (1 << i)) == 0 { continue }
+            sched.start(&q.tasks[sched.FIRST + i], i, 10 + i)
+            count += 1
+        }
+        if count == 0 { expect_equal(sched.take(&q, true), sched.IDLE); continue }
+        for round in 0..4 {
             var seen = 0
             for step in 0..count {
-                let next = sched.next(&q)
-                expect(next >= 0 && next < sched.COUNT)
-                expect_equal(seen & (1 << next), 0)
-                seen = seen | (1 << next)
+                let input = &q.tasks[sched.INPUT]
+                input.state = sched.Ready
+                expect_equal(sched.take(&q, true), sched.INPUT)
+                input.active = false
+                input.state = sched.Sleeping
+                let next = sched.take(&q, true)
+                expect(next >= sched.FIRST && next < sched.FIRST + 3)
+                if next < sched.FIRST || next >= sched.COUNT { return }
+                q.tasks[next].active = false
+                let bit = 1 << (next - sched.FIRST)
+                expect_equal(seen & bit, 0)
+                seen = seen | bit
             }
             expect_equal(seen, mask)
         }

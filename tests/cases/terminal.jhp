@@ -1,0 +1,115 @@
+import std.testing { expect, expect_equal }
+import libjihoop.termios as term
+import "../../src/kernel/tty.jhp" as tty
+import "../../src/drivers/keys.jhp" as keys
+import "../../src/process/output.jhp" as capture
+
+// Report the framebuffer grid or the same 80 x 24 fallback as the COM1 editor.
+pub fn test_size() {
+    var m = zeroed(tty.Mode)
+    var size = zeroed(term.WinSize)
+    expect_equal(tty.control(&m, term.TIOCGWINSZ, &size as *u8, 0, 0), 0)
+    expect_equal(size.rows, 24u16)
+    expect_equal(size.cols, 80u16)
+    expect_equal(tty.control(&m, term.TIOCGWINSZ, &size as *u8, 45, 133), 0)
+    expect_equal(size.rows, 45u16)
+    expect_equal(size.cols, 133u16)
+    expect_equal(size.xpixel, 0u16)
+    expect_equal(size.ypixel, 0u16)
+    expect_equal(tty.control(&m, 0, &size as *u8, 0, 0), -25)
+}
+
+// A failed mode change leaves raw input active. Restoring the original
+// bytes brings signal handling back without touching any other reader.
+pub fn test_raw() {
+    var m = zeroed(tty.Mode)
+    var other = zeroed(tty.Mode)
+    var saved = zeroed(term.Termios)
+    expect_equal(tty.control(&m, term.TCGETS, &saved as *u8, 0, 0), 0)
+    expect_equal(saved.c_iflag, term.ICRNL)
+    expect_equal(saved.c_oflag, term.OPOST)
+    expect_equal(saved.c_cflag, term.CS8)
+    expect_equal(saved.c_lflag, term.ICANON | term.ECHO | term.ISIG)
+    expect_equal(saved.c_cc[term.VINTR], 3u8)
+    expect_equal(saved.c_cc[term.VERASE], 127u8)
+    expect_equal(saved.c_cc[term.VEOF], 4u8)
+    expect_equal(saved.c_cc[term.VMIN], 1u8)
+    expect_equal(saved.c_cc[term.VTIME], 0u8)
+    expect(!tty.raw(&m) && tty.signals(&m))
+    var request = saved
+    request.c_lflag = 0
+    // Even an unused control byte at the end survives a round trip.
+    request.c_cc[request.c_cc.len - 1] = 42
+    expect_equal(tty.control(&m, term.TCSETS, &request as *u8, 0, 0), 0)
+    expect(tty.raw(&m) && !tty.signals(&m))
+    expect(!tty.raw(&other) && tty.signals(&other))
+    request.c_cc[term.VMIN] = 2
+    expect_equal(tty.control(&m, term.TCSETS, &request as *u8, 0, 0), -22)
+    request.c_cc[term.VMIN] = 1
+    request.c_cc[term.VTIME] = 1
+    expect_equal(tty.control(&m, term.TCSETS, &request as *u8, 0, 0), -22)
+    request.c_cc[term.VTIME] = 0
+    request.c_lflag = term.ISIG
+    expect_equal(tty.control(&m, term.TCSETS, &request as *u8, 0, 0), -22)
+    expect(tty.raw(&m))
+    expect_equal(tty.control(&m, term.TCGETS, &request as *u8, 0, 0), 0)
+    expect_equal(request.c_lflag, 0u32)
+    expect_equal(request.c_cc[term.VMIN], 1u8)
+    expect_equal(request.c_cc[term.VTIME], 0u8)
+    expect_equal(request.c_cc[request.c_cc.len - 1], 42u8)
+    expect_equal(tty.control(&m, term.TCSETS, &saved as *u8, 0, 0), 0)
+    expect(!tty.raw(&m) && tty.signals(&m))
+}
+
+// Raw reads expose a canonical escape sequence for every recognized navigation key.
+pub fn test_navigation() {
+    var q = zeroed(keys.Keys)
+    var out = zeroed([4]u8)
+    for s in ["\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1b[H", "\x1b[F", "\x1b[3~", "\x1b[5~", "\x1b[6~"] {
+        let text = str(s)
+        for byte in text { keys.serial(&q, byte) }
+        let n = tty.encode(keys.pop(&q), out[..])
+        expect_equal(n, text.len)
+        if n > 0 && n <= out.len { expect_equal(str(out[..n]), text) }
+        expect(!keys.pending(&q))
+    }
+    expect_equal(tty.encode(keys.UP, out[..2]), 0)
+    expect_equal(tty.encode(10, out[..]), 1)
+    expect_equal(out[0], 13u8)
+    expect_equal(tty.encode(3, out[..]), 1)
+    expect_equal(out[0], 3u8)
+}
+
+// Canonical poll waits until a line or EOF. Raw mode can use the first key.
+pub fn test_readiness() {
+    var q = zeroed(keys.Keys)
+    for terminator in [4u8, 3, 27, 10] {
+        keys.push(&q, 'x')
+        expect(keys.pending(&q) && !keys.line_ready(&q))
+        keys.push(&q, terminator)
+        expect(keys.line_ready(&q))
+        expect_equal(keys.pop(&q), 'x')
+        expect_equal(keys.pop(&q), terminator)
+        expect(!keys.line_ready(&q))
+    }
+}
+
+// A full background transcript remains readable and cannot consume its neighbor.
+pub fn test_transcript() {
+    var a = zeroed(capture.Output)
+    var b = zeroed(capture.Output)
+    var block = zeroed([4096]u8)
+    for i in 0..block.len { block[i] = 'x' }
+    capture.append(&a, "start")
+    capture.append(&b, "other")
+    for i in 0..3 { capture.append(&a, block[..]) }
+    capture.append(&a, block[..4091])
+    expect_equal(capture.text(&a).len, 16384)
+    expect(!a.truncated)
+    capture.append(&a, "ignored")
+    expect(a.truncated)
+    let text = capture.text(&a)
+    expect(text.len == 16384 && text[..5] == "start" && text[16383] == 'x')
+    expect_equal(capture.text(&b), "other")
+    expect(!b.truncated)
+}

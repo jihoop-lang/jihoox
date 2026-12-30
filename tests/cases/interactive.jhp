@@ -3,7 +3,7 @@
 import libjihoop.platform { Pipe, os_pipe, os_write_pipe, os_close, os_millis, os_create_mode }
 import std.task { Context, command }
 import std.string { to_c, view }
-import std.text { contains, replace }
+import std.text { contains, replace, split, starts_with }
 import std.testing { expect, expect_equal, fail }
 import std.file as file
 import std.process as process
@@ -77,6 +77,12 @@ fn console(ctx: *Context, vm: *Session) -> bool {
             ["var t = 2\r", "Keep var in one block."],
             ["let x = 9\r", "duplicate declaration"], ["x\r", "\n6\njihoox> "],
             ["fn twice(n) = n+n\r", "Defined.\njihoox> "], ["twice(x)\r", "\n12\njihoox> "],
+            ["twi\t(21)\r", "twice(21)\n42\njihoox> "],
+            ["twice(\t", "twice(n)\njihoox> twice("], ["2)\r", "\n4\njihoox> "],
+            ["21\x12\r", "\n42\njihoox> "], ["tw\x1b[C\r", "\n42\njihoox> "],
+            ["import std.ti\t as clock\r", "Defined.\njihoox> "],
+            ["clock.\t", "monotonic_ns"], ["mil\t() >= 0\r", "\ntrue\njihoox> "],
+            [":undo\r", "Removed the last declaration."],
             [":type x\r", "\ni64\njihoox> "], [":save two words.jhp\r", "Saved in RAM."],
             [":save two words.jhp\r", "File exists."], [":undo\r", "Removed the last declaration."],
             [":show\r", "\nconst x = 6\njihoox> "], [":reset\r", "Session cleared."],
@@ -89,9 +95,13 @@ fn console(ctx: *Context, vm: *Session) -> bool {
             ["6*8\x1b[D\x1b[3~7\r", "\n42\njihoox> "],
             ["\x1b[A\r", "6*7\n42\njihoox> "],
             [":edit /missing/hi.jhp\r", "Cannot create a file here."],
-            [":edit hi.jhp\r", "Ctrl+S save"], ["fn main() {\rprintln(42)\r}\x12", "Running hi.jhp\n42\n"],
+            [":edit hi.jhp\r", "Ctrl+S save"], ["fn main() {\rprintl\t(42)\r}\x12", "Running hi.jhp\n42\n"],
             ["x", "Modified"], ["\x1b", "Discard unsaved changes?"], ["y", "Unsaved changes discarded."],
             [":cat hi.jhp\r", "fn main() {\n    println(42)\n}\njihoox> "],
+            [":edit hints.jhp\r", "Ctrl+S save"],
+            ["import std.input as lines\rfn main() {\rlines.read_line_i\t(\t",
+                "read_line_into(storage: [var]u8) -> Result(i64, InputError)"],
+            ["\x1b", "Discard unsaved changes?"], ["y", "Unsaved changes discarded."],
             ["x\r", "\n6\njihoox> "], [":shutdown\r", "[y/N] "], ["\r", "Shutdown cancelled."],
             [":shu\t\r", "Power off Jihoox?"]]) { return false }
     send(ctx, vm, "y\r")
@@ -120,21 +130,78 @@ fn exercise(ctx: *Context, vm: *Session, devices: media.Devices) -> bool {
             ["shift-j", "J"], ["i", "i"], ["h", "h"], ["o", "o"], ["o", "o"],
             ["ret", "Welcome to Jihoox, Jihoo\n"]]) { return false }
     if devices == media.UsbKeyboard && !wrap_rings(ctx, vm) { return false }
-    if !keys(ctx, vm, [["shift-semicolon", ":"], ["k", "k"], ["tab", "ernel"],
+    if !keys(ctx, vm, [["shift-semicolon", ":"], ["k", "k"], ["e", "e"], ["tab", "rnel"],
             ["ret", "[ok] Identical kernel image"], ["shift-semicolon", ":"], ["s", "s"],
             ["h", "h"], ["u", "u"], ["tab", "tdown"], ["ret", "[y/N] "], ["y", "y"]]) { return false }
     send(ctx, vm, "sendkey ret 20\n")
 }
 
-fn boot(ctx: *Context, devices: media.Devices) {
+// Read the assigned PID instead of assuming a fixed number of boot checks.
+fn start_job(ctx: *Context, vm: *Session, path: str) -> str {
+    let start = vm.log.len
+    if !serial(ctx, vm, [[format(ctx.mem, f":bg {path}\r"), "\njihoox> "]]) { return "" }
+    let log = vm.log
+    vm.waiting = "assigned background PID"
+    if start < 0 || start >= log.len { return "" }
+    for line in split(log[start..], "\n") {
+        let prefix: str = "Started PID "
+        if line.len <= prefix.len || !starts_with(line, prefix) { continue }
+        for field in split(line[prefix.len..], " ") { return field }
+    }
+    ""
+}
+
+fn jobs(ctx: *Context, vm: *Session) -> bool {
+    if !await_text(ctx, vm, "jihoox> ") { return false }
+    let build = start_job(ctx, vm, ":ker\t")
+    if build == "" { return false }
+    if !serial(ctx, vm, [
+            [":jobs\r", format(ctx.mem, f"{build}   Running")],
+            ["fn twice(n) = n+n\r", "Defined.\njihoox> "],
+            ["twi\t(21)\r", "twice(21)\n42\njihoox> "],
+            ["import std.thread as thread\r", "Defined.\njihoox> "],
+            ["thread.cpu_count()\r", "\n2\njihoox> "],
+            [":wa\t\t\r", format(ctx.mem, f"PID {build} exited with 0\njihoox> ")]]) {
+        return false
+    }
+    vm.waiting = "background kernel comparison"
+    if !contains(vm.log, "[ok] Identical kernel image") { return false }
+    let greet = start_job(ctx, vm, "/exa\tgr\t")
+    if greet == "" || !serial(ctx, vm, [
+            [format(ctx.mem, f":wait {greet}\r"), "Job needs input. Use :fg PID."],
+            [":jobs\r", format(ctx.mem, f"{greet}   Input")],
+            [format(ctx.mem, f":output {greet}\r"), "Name> \njihoox> "],
+            ["twice(9)\r", "\n18\njihoox> "],
+            [":fg \t\r", "Name> "], ["Jihoo\r", "Welcome to Jihoox, Jihoo"],
+            [format(ctx.mem, f":fg {greet}\r"), "Choose a PID from :jobs."]]) { return false }
+    let timer = start_job(ctx, vm, "/examples/counter.jhp")
+    if timer == "" || !serial(ctx, vm, [
+            [":run /examples/processes.jhp\r", "Child timeout recovered\njihoox> "],
+            [format(ctx.mem, f":output {timer}\r"), "Tick 1 on CPU "],
+            [":wait \t\r\x03", "Stopped waiting. The job is still running.\njihoox> "],
+            [":kill \t\r", format(ctx.mem, f"PID {timer} exited with 137")],
+            [":jobs\r", "No background jobs."],
+            [":run /examples/keys.jhp\r", "Press keys to see their bytes."],
+            ["\x1b[A", "Key 27\nKey 91\nKey 65\n"], ["\x03", "Key 3\n"], ["q", "Restored line input\njihoox> "],
+            [":edit busy loop.jhp\r", "Ctrl+S save"],
+            ["fn main() {\rprintln(314159)\rwhile true { asm { pause } }\r}\x12", "Running busy loop.jhp\n314159\n"],
+            ["\x03", "Exit status 130"], ["\x1b", "jihoox> "],
+            ["twice(4)\r", "\n8\njihoox> "],
+            [":system\r", "2 CPU(s) online"], [":shutdown\r", "[y/N] "]]) { return false }
+    send(ctx, vm, "y\r")
+}
+
+fn boot(ctx: *Context, devices: media.Devices, background: bool) {
     let esp = format(ctx.mem, f"{ctx.tmp}/Boot files")
     let disk = format(ctx.mem, f"{ctx.tmp}/Jihoox volume.img")
     let serial = format(ctx.mem, f"{ctx.tmp}/COM1.log")
     let log = replace(ctx.mem, serial, ",", ",,")
     media.prepare(ctx, esp, if devices == media.Ps2 { media.Interactive } else { media.Hardware })
-    media.disk(ctx, esp, disk)
-    let via_serial = devices == media.UsbSerial
-    var cmd = if via_serial {
+    if !background { media.disk(ctx, esp, disk) }
+    let via_serial = background || devices == media.UsbSerial
+    var cmd = if background {
+        command(ctx, media.machine(ctx, esp, "512M", ["-display", "none", "-vga", "none"]))
+    } else if via_serial {
         command(ctx, media.qemu(ctx, disk, "512M", devices, ["-display", "none", "-serial", "mon:stdio"]))
     } else {
         command(ctx, media.qemu(ctx, disk, "512M", devices,
@@ -154,7 +221,7 @@ fn boot(ctx: *Context, devices: media.Devices) {
     expect_equal(process.start(ctx.mem, &cmd, &vm.child), 0)
     os_close(input.read_fd)
     os_close(cmd.stdout)
-    let passed = exercise(ctx, &vm, devices)
+    let passed = if background { jobs(ctx, &vm) } else { exercise(ctx, &vm, devices) }
     var status = zeroed(process.Exit)
     // Never quit via the monitor on success. Leave reboots enabled so
     // that a reset cannot satisfy the expected exit on ACPI shutdown.
@@ -176,15 +243,20 @@ fn boot(ctx: *Context, devices: media.Devices) {
 
 // After a PS/2 edit and a compiler error the normal FAT boot can still rebuild itself.
 pub fn test_disk(ctx: *Context) {
-    boot(ctx, media.Ps2)
+    boot(ctx, media.Ps2, false)
 }
 
 // Boot without i8042 or PIT and keep editing through an xHCI ring wrap before :kernel.
 pub fn test_usb(ctx: *Context) {
-    boot(ctx, media.UsbKeyboard)
+    boot(ctx, media.UsbKeyboard, false)
 }
 
 // Run a continuous session on COM1, edit a file and confirm shutdown without a keyboard.
 pub fn test_usb_serial(ctx: *Context) {
-    boot(ctx, media.UsbSerial)
+    boot(ctx, media.UsbSerial, false)
+}
+
+// Complete source during a background rebuild, attach stdin, stop a sleeper and restore raw input.
+pub fn test_jobs(ctx: *Context) {
+    boot(ctx, media.Ps2, true)
 }

@@ -38,26 +38,57 @@ pub fn test_commands() {
     expect(cmd.confirm(" y ") && cmd.confirm("Y") && cmd.confirm("yes"))
     expect(!cmd.confirm("") && !cmd.confirm("y n") && !cmd.confirm("no"))
     var matches = zeroed(cmd.Matches)
+    var s = zeroed(session.Session)
     var l = zeroed(line.Line)
     expect(line.insert(&l, ":sh"))
-    cmd.complete(null, &l, &matches)
+    cmd.complete(null, &s, &l, &matches)
     expect_equal(matches.count, 2)
     expect_equal(line.text(&l), ":sh")
     line.edit(&l, 'u')
-    cmd.complete(null, &l, &matches)
+    cmd.complete(null, &s, &l, &matches)
     expect_equal(line.text(&l), ":shutdown")
     expect_equal(matches.count, 0)
     l = zeroed(line.Line)
     expect(line.insert(&l, ":r"))
-    cmd.complete(null, &l, &matches)
+    cmd.complete(null, &s, &l, &matches)
     expect_equal(matches.count, 2)
     line.edit(&l, 'u')
-    cmd.complete(null, &l, &matches)
+    cmd.complete(null, &s, &l, &matches)
     expect_equal(line.text(&l), ":run ")
     l = zeroed(line.Line)
     expect(line.insert(&l, "  "))
-    cmd.complete(null, &l, &matches)
+    cmd.complete(null, &s, &l, &matches)
     expect_equal(line.text(&l), "    ")
+}
+
+// Complete only job PIDs still available for collection, including a common prefix.
+pub fn test_pids() {
+    var matches = zeroed(cmd.Matches)
+    var s = zeroed(session.Session)
+    matches.jobs[0] = 132
+    matches.jobs[cmd.JOB_SLOTS - 1] = 137
+    var l = zeroed(line.Line)
+    expect(line.insert(&l, ":wait "))
+    cmd.complete(null, &s, &l, &matches)
+    expect_equal(line.text(&l), ":wait 13")
+    cmd.complete(null, &s, &l, &matches)
+    expect_equal(matches.count, 2)
+    expect_equal(matches.items[0].name, "132")
+    expect_equal(matches.items[1].name, "137")
+    matches.jobs[0] = 0
+    cmd.complete(null, &s, &l, &matches)
+    expect_equal(line.text(&l), ":wait 137")
+    for example in [[":fg ", ":fg 137"], [":output ", ":output 137"], [":kill ", ":kill 137"]] {
+        l = zeroed(line.Line)
+        expect(line.insert(&l, example[0]))
+        cmd.complete(null, &s, &l, &matches)
+        expect_equal(line.text(&l), example[1])
+    }
+    l = zeroed(line.Line)
+    expect(line.insert(&l, ":kill 9"))
+    cmd.complete(null, &s, &l, &matches)
+    expect_equal(line.text(&l), ":kill 9")
+    expect_equal(matches.count, 0)
 }
 
 // Refuse an oversized submission or exhausted history without partially committing it.
@@ -166,4 +197,109 @@ pub fn test_continuation() {
     expect(session.append(&s, "let x = 3"))
     expect(session.more(&s))
     expect_equal(session.prepare(&s, session.draft(&s), false), "let x = 3")
+}
+
+// Complete a checked name in expressions and :type without committing
+// the draft. A failed submission, undo or reset cannot add stale names.
+pub fn test_complete() {
+    var s = zeroed(session.Session)
+    var matches = zeroed(cmd.Matches)
+    expect(session.prepare(&s, "fn twice(n) = n + n", false).len > 0)
+    expect(session.commit(&s))
+    var l = zeroed(line.Line)
+    expect(line.insert(&l, "twi(21)"))
+    l.cursor = 3
+    cmd.complete(null, &s, &l, &matches)
+    expect_equal(line.text(&l), "twice(21)")
+    expect_equal(l.cursor, 5)
+    expect(!session.commit(&s))
+    l.cursor += 1
+    cmd.complete(null, &s, &l, &matches)
+    expect_equal(matches.hint, "twice(n)")
+    expect_equal(line.text(&l), "twice(21)")
+    l = zeroed(line.Line)
+    expect(line.insert(&l, ":type twi"))
+    cmd.complete(null, &s, &l, &matches)
+    expect_equal(line.text(&l), ":type twice")
+    expect(session.prepare(&s, "fn twirl(n) = missing", false).len > 0)
+    session.cancel(&s)
+    l = zeroed(line.Line)
+    expect(line.insert(&l, "twi"))
+    cmd.complete(null, &s, &l, &matches)
+    expect_equal(line.text(&l), "twice")
+    expect(session.undo(&s))
+    l = zeroed(line.Line)
+    expect(line.insert(&l, "twi"))
+    cmd.complete(null, &s, &l, &matches)
+    expect_equal(line.text(&l), "twi")
+    expect(session.prepare(&s, "const twin = 2\nconst twice = 4", true).len > 0)
+    expect(session.commit(&s))
+    cmd.complete(null, &s, &l, &matches)
+    expect_equal(matches.count, 2)
+    session.reset(&s)
+    cmd.complete(null, &s, &l, &matches)
+    expect_equal(matches.count, 0)
+}
+
+// Match pending function arguments and leave text inside comments alone.
+pub fn test_complete_block() {
+    var s = zeroed(session.Session)
+    var m = zeroed(cmd.Matches)
+    var l = zeroed(line.Line)
+    expect(session.append(&s, "fn f(chosen: i64) {"))
+    expect(line.insert(&l, "    cho"))
+    cmd.complete(null, &s, &l, &m)
+    expect_equal(line.text(&l), "    chosen")
+    expect(session.append(&s, "/*"))
+    l = zeroed(line.Line)
+    expect(line.insert(&l, ":shu"))
+    cmd.complete(null, &s, &l, &m)
+    expect_equal(line.text(&l), ":shu    ")
+    expect_equal(m.count, 0)
+    expect(session.append(&s, "*/"))
+    expect_equal(session.draft(&s), "fn f(chosen: i64) {\n/*\n*/")
+    expect(!session.commit(&s))
+}
+
+// Complete background commands without losing the space before their argument.
+pub fn test_job_commands() {
+    var s = zeroed(session.Session)
+    var m = zeroed(cmd.Matches)
+    var l = zeroed(line.Line)
+    for ch in [':', 'b', 'g', 9, ':', 'k', 9] {
+        if ch == 9 { cmd.complete(null, &s, &l, &m) } else { line.edit(&l, ch) }
+    }
+    expect_equal(line.text(&l), ":bg :kernel")
+    for name in [":wait", ":fg", ":output", ":kill"] {
+        l = zeroed(line.Line)
+        expect(line.insert(&l, name))
+        cmd.complete(null, &s, &l, &m)
+        let text = line.text(&l)
+        expect_equal(text.len, name.len + 1)
+        if text.len > 0 { expect_equal(text[text.len - 1], ' ') }
+    }
+}
+
+// A suggestion never edits the line. Repeated searches keep the draft.
+pub fn test_search() {
+    var h = zeroed(line.History)
+    var l = zeroed(line.Line)
+    expect(line.insert(&l, "twice(21)"))
+    line.remember(&h, &l)
+    l = zeroed(line.Line)
+    expect(line.insert(&l, "twice(6)"))
+    line.remember(&h, &l)
+    l = zeroed(line.Line)
+    expect(line.insert(&l, "twi"))
+    expect_equal(line.suggestion(&h, &l), "ce(6)")
+    expect_equal(line.text(&l), "twi")
+    line.edit(&l, keys.LEFT)
+    expect_equal(line.suggestion(&h, &l), "")
+    line.search(&h, &l)
+    expect_equal(line.text(&l), "twice(6)")
+    line.search(&h, &l)
+    expect_equal(line.text(&l), "twice(21)")
+    for i in 0..2 { line.browse(&h, &l, false) }
+    expect_equal(line.text(&l), "twi")
+    expect_equal(l.cursor, 2)
 }

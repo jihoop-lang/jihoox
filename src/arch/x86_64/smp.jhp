@@ -1,0 +1,172 @@
+// Start application processors one at a time. Until each has its own
+// kernel root, interrupt tables and a working timer it cannot run a task.
+import "cpu.jhp" as cpu
+import "pic.jhp" as pic
+import "trap.jhp" as trap
+import "timer.jhp" { valid_tick }
+import "trampoline.jhp" as trampoline
+import "../../boot/info.jhp" { BootInfo }
+import "../../drivers/acpi.jhp" as acpi
+import "../../memory/physical.jhp" as phys
+import "../../memory/paging.jhp" as paging
+pub import "../../memory/layout.jhp" { MAX_CPUS }
+
+pub struct Processor {
+    tables: trap.Tables
+    timer: pic.Timer
+    id: i64
+    top: i64
+    private machine: *Machine
+    private index: i64
+    private root: i64
+    private emergency: i64
+    private probe_ticks: i64
+    private ready: i64
+    private permit: i64
+}
+
+struct Mailbox { code: *u8, top: i64, cpu: *Processor, entry: cfn(*u8) -> never }
+
+pub struct Machine {
+    cpus: [MAX_CPUS]Processor
+    count: i64
+    private candidates: acpi.Processors
+    private startup: i64
+    private mailbox: Mailbox
+    private context: *u8
+    private dispatch: cfn(*trap.Frame, *u8) -> *trap.Frame
+    private idle: cfn(*u8) -> never
+    private cycles: i64
+}
+
+fn enter() -> *u8 {
+    // The real-mode trampoline has selected a 64-bit CS and placed the
+    // address of the mailbox in RCX. Supply the x64 callback's home area.
+    asm entry {
+        mov rsp, [rcx + 8]
+        sub rsp, 32
+        mov rax, [rcx + 24]
+        mov rcx, [rcx + 16]
+        call rax
+        ud2
+    }
+}
+
+// Called after constructing the kernel root but before activating it.
+// The firmware identity map still covers both ACPI and the low page.
+pub fn prepare(m: *Machine, kernel: *paging.Space, info: *BootInfo) {
+    m.count = 1
+    if info.startup == 0 || !valid_tick(info.tsc_per_tick) || size_of(Mailbox) != 32 ||
+        offset_of(Mailbox, top) != 8 || offset_of(Mailbox, cpu) != 16 || offset_of(Mailbox, entry) != 24 { return }
+    m.candidates = acpi.topology(info)
+    if m.candidates.count < 2 { return }
+    let root = paging.startup_root(kernel, info.startup)
+    if root == 0 { return }
+    let page = info.startup as *u8
+    if page == null || !trampoline.build(slice_from(page, phys.PAGE_SIZE), info.startup, root, &m.mailbox as i64) {
+        paging.release_startup(kernel, root)
+        return
+    }
+    m.startup = root
+}
+
+fn fail(p: *Processor) -> never {
+    cpu.store_release(&p.ready, -1)
+    cpu.stop()
+}
+
+fn probe(frame: *trap.Frame, context: *u8) -> *trap.Frame {
+    let p = context as *Processor
+    if frame.vector != 32 { fail(p) }
+    p.probe_ticks += 1
+    pic.acknowledge(&p.timer, frame.vector)
+    frame
+}
+
+fn application(context: *u8) -> never {
+    let p = context as *Processor
+    cpu.activate(p.root)
+    let m = p.machine
+    if !trap.install(&p.tables, p.top, p.emergency, context, c_callback(probe)) ||
+        !pic.application(&p.timer, &m.cpus[0].timer, p.id, &p.probe_ticks, m.cycles) { fail(p) }
+    trap.route(p.index, m.context, m.dispatch)
+    cpu.store_release(&p.ready, 1)
+    while cpu.load_acquire(&p.permit) == 0 { cpu.pause() }
+    if cpu.load_acquire(&p.permit) != 1 { cpu.stop() }
+    let idle = m.idle
+    idle(m.context)
+}
+
+fn responsive(p: *Processor, cycles: i64) -> bool {
+    let begin = cpu.tsc()
+    for i in 0..50000000 {
+        let state = cpu.load_acquire(&p.ready)
+        if state != 0 { return state == 1 }
+        if cpu.tsc() - begin > 100 * cycles { break }
+        cpu.pause()
+    }
+    false
+}
+
+type Launch = Started | Unavailable | InFlight
+
+fn launch(m: *Machine, kernel: *paging.Space, base: i64, id: i64) -> Launch {
+    let i = m.count
+    if i < 1 || i >= m.cpus.len { return Unavailable }
+    let p = &m.cpus[i]
+    // 256 KiB for syscall/interrupt entry, 64 KiB each for #DF and idle.
+    let pages = phys.alloc(kernel.pages, 96)
+    if pages == 0 { return Unavailable }
+    p.root = paging.processor_root(kernel)
+    if p.root == 0 { phys.free(kernel.pages, pages, 96); return Unavailable }
+    p.index = i
+    p.id = id
+    p.machine = m
+    p.top = pages + 64 * phys.PAGE_SIZE
+    p.emergency = pages + 80 * phys.PAGE_SIZE
+    m.mailbox = Mailbox {
+        code: enter(), top: pages + 96 * phys.PAGE_SIZE, cpu: p, entry: c_callback(application)
+    }
+    asm { mfence }
+    if !pic.start_cpu(&m.cpus[0].timer, id, base, m.cycles) || !responsive(p, m.cycles) ||
+        !paging.online(kernel, i, p.root) {
+        // A late AP must never reuse another CPU's mailbox or stack.
+        // Keep its startup resources reserved and stop further attempts.
+        cpu.store_release(&p.permit, -1)
+        return InFlight
+    }
+    m.count += 1
+    Started
+}
+
+// Call once after device setup with interrupts masked. Only processors
+// admitted here may acquire the scheduler lock or enter a user address space.
+pub fn start(m: *Machine, kernel: *paging.Space, info: *BootInfo, context: *u8,
+    dispatch: cfn(*trap.Frame, *u8) -> *trap.Frame, idle: cfn(*u8) -> never) -> i64 {
+    let boot = pic.id(&m.cpus[0].timer)
+    m.cpus[0].id = boot
+    if m.startup == 0 { return m.count }
+    m.context = context
+    m.dispatch = dispatch
+    m.idle = idle
+    m.cycles = info.tsc_per_tick
+    var known = false
+    for i in 0..m.candidates.ids.len {
+        if i < m.candidates.count && m.candidates.ids[i] == boot { known = true }
+    }
+    var release = true
+    if known {
+        for i in 0..m.candidates.ids.len {
+            if i >= m.candidates.count { break }
+            let id = m.candidates.ids[i]
+            if id == boot || !pic.addressable(&m.cpus[0].timer, id) { continue }
+            let state = launch(m, kernel, info.startup, id)
+            if state != Started { release = state != InFlight; break }
+        }
+    }
+    if release { paging.release_startup(kernel, m.startup); m.startup = 0 }
+    for i in 1..m.cpus.len {
+        if i < m.count { cpu.store_release(&m.cpus[i].permit, 1) }
+    }
+    m.count
+}

@@ -22,8 +22,7 @@ pub struct Buffer {
     private saved: i64
     private cursor: i64
     private goal: i64
-    private top: i64
-    private left: i64
+    private scroll: Scroll
     private history: [DEPTH]Change
     private next: i64
     private count: i64
@@ -60,8 +59,7 @@ pub fn open(b: *Buffer, data: str, exists: bool) -> bool {
     b.size = data.len
     b.cursor = 0
     b.goal = -1
-    b.top = 0
-    b.left = 0
+    b.scroll = zeroed(Scroll)
     b.next = 0
     b.count = 0
     saved(b)
@@ -158,6 +156,25 @@ fn undo(b: *Buffer) {
     b.cursor = change.cursor
 }
 
+pub fn cursor(b: *Buffer) -> i64 { b.cursor }
+
+// A completion is one undo step. The candidate may be declared later in
+// this same buffer, so copy it before moving any source bytes.
+pub fn complete(b: *Buffer, add: str, skip: i64) -> bool {
+    let pos = b.cursor
+    var bytes = zeroed([256]u8)
+    if skip < 0 || skip > b.size - pos || add.len > bytes.len { return false }
+    for ch in add { if ch < 32 || ch > 126 { return false } }
+    if add.len > 0 {
+        copy_into(bytes[..], add);
+        if !insert(b, pos, str(bytes[..add.len])) { return false }
+        remember(b, Change { cursor: pos, at: pos, inserted: add.len, removed: 0, outdent: false })
+    }
+    b.cursor += skip
+    b.goal = -1
+    true
+}
+
 // Hidden lines still affect the interpretation of a visible raw string
 // or block comment. Use the same scanner as the prompt.
 pub fn before(s: str, first: i64) -> repl.Lines {
@@ -246,6 +263,8 @@ pub fn edit(b: *Buffer, ch: u8, rows: i64) -> bool {
     true
 }
 
+pub struct Scroll { private top: i64, private left: i64 }
+
 pub struct View {
     first: i64, top: i64, left: i64
     x: i64, y: i64
@@ -253,19 +272,25 @@ pub struct View {
 
 // Coordinates in the view exclude the line number gutter.
 pub fn view(b: *Buffer, width: i64, height: i64) -> View {
+    view_at(b, &b.scroll, width, height)
+}
+
+// A second display can share the buffer and caret without forcing the
+// larger display to scroll at the edge of the smaller one.
+pub fn view_at(b: *Buffer, scroll: *Scroll, width: i64, height: i64) -> View {
     if width < 1 || height < 1 { return zeroed(View) }
     let s = text(b)
     var row = 0
     for i in 0..b.cursor { if i < s.len && s[i] == 10 { row += 1 } }
     let col = column(s, b.cursor)
-    if row < b.top { b.top = row }
-    else if row - b.top >= height { b.top = row - height + 1 }
-    if col < b.left { b.left = col }
-    else if col - b.left >= width { b.left = col - width + 1 }
-    if col < width { b.left = 0 }
+    if row < scroll.top { scroll.top = row }
+    else if row - scroll.top >= height { scroll.top = row - height + 1 }
+    if col < scroll.left { scroll.left = col }
+    else if col - scroll.left >= width { scroll.left = col - width + 1 }
+    if col < width { scroll.left = 0 }
     var first = 0
-    for i in 0..b.top { first = end(s, first) + 1 }
-    View { first, top: b.top, left: b.left, x: col - b.left, y: row - b.top }
+    for i in 0..scroll.top { first = end(s, first) + 1 }
+    View { first, top: scroll.top, left: scroll.left, x: col - scroll.left, y: row - scroll.top }
 }
 
 // A tab in an existing file still occupies its original byte on disk.

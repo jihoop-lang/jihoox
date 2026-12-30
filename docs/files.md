@@ -14,10 +14,11 @@ same boot. Rebooting discards all changes.
 Place a regular file under [root](../root/) and run `jihoop build`.
 For example, [root/examples/hello.jhp](../root/examples/hello.jhp)
 appears as `/examples/hello.jhp`. The [packer](../tools/pack.jhp) reserves
-`/bin/jihoop` for the x86-64 Linux compiler, `/lib` for its libraries,
+`/bin/jihoop` for the `x86_64-jihoox` compiler, `/lib` for its libraries,
 `/src` for the [kernel sources](../src/) and `/boot` for boot metadata.
 It visits regular files in byte order, skips symlinks and omits empty
 directories. Changes to timestamps alone leave the archive unchanged.
+The kernel prepares `/tmp` at mount time and sets `TMPDIR=/tmp`.
 
 Use `:run path` to pass a guest path as one argument to `jihoop run --offline`.
 For example, `/examples/memory.jhp` tests page reuse across a timer tick.
@@ -31,8 +32,9 @@ a complete replacement in RAM before publishing a save. Open handles
 still refer to the old inode. On failure the existing name is unchanged.
 
 `:kernel` uses `/boot/opt` to match the host optimization level.
-It writes a separate `/rebuilt.efi` and compares it with the boot-time copy
-at `/boot/original.efi`. The test volume sets `/boot/mode` to `verify`.
+It writes `/rebuilt.efi`. A background rebuild with `:bg :kernel` writes
+`/background.efi`. Each compares its result with the boot-time copy at
+`/boot/original.efi`. The test volume sets `/boot/mode` to `verify`.
 Interactive volumes use `interactive`. The [USB build](usb.md) selects
 `hardware` to run the comparison at startup and keep accepting input.
 All three modes run the same kernel. These files
@@ -63,8 +65,8 @@ ordinary file cannot have children. A successful run prints
 ## Guest file calls
 
 The kernel accepts a subset of the Linux x86-64 ABI. Calls return negative
-errno values on failure. The file dispatcher returns `-ENOSYS` for unknown
-calls and `-ENOTTY` for `ioctl` on a valid I/O descriptor.
+errno values on failure. Unknown calls return `-ENOSYS`. An unsupported
+request or a regular file passed to `ioctl` returns `-ENOTTY`.
 
 | Calls | Behavior |
 | --- | --- |
@@ -74,9 +76,23 @@ calls and `-ENOTTY` for `ioctl` on a valid I/O descriptor.
 | `fstat`, `newfstatat`, `fchmod`, `faccessat` | Report mode, inode and size. Timestamps are zero. Executable checks use the execute bits. |
 | `readlinkat` | Only the two absolute process paths described above. |
 | `memfd_create` | Anonymous files, optionally with `MFD_CLOEXEC`. No sealing or shared file mappings. |
+| `fcntl` | Duplicate with `F_DUPFD` or `F_DUPFD_CLOEXEC`, read and change the close-on-exec bit, or read status flags. |
+| `ppoll` | Check up to 64 descriptors for input and output or sleep with a timeout. A negative slot is ignored. |
+| `ioctl` | The console accepts `TCGETS`, `TCSETS` and `TIOCGWINSZ`. Without a framebuffer the reported size is 80 columns by 24 rows. |
 
-A process starts with three console descriptors and can hold 64 descriptors
-in total. File access uses one identity. There is no multi-user permission
+Init gives a new program three console descriptors. A child started by
+`std.process` receives the requested stdin, stdout and stderr. Duplicates
+and inherited streams share the file position with the original handle,
+including when a capture redirects output to a memory file. A separate
+open has its own position. The [process example](../root/examples/processes.jhp)
+passes input and collects both output streams.
+
+The [terminal](../src/kernel/tty.jhp) keeps settings per process. Use
+`std.terminal.raw` for a one-byte read or normal line input for editing
+and echo. A detached job waits for `:fg` before taking console input.
+The [key example](../root/examples/keys.jhp) prints the bytes of an arrow key.
+
+A process can hold 64 descriptors. File access uses one identity. There is no multi-user permission
 model, hard linking or general symlink support. User buffers must be mapped
 for the requested direction. A bad destination produces `-EFAULT` before
 that transfer advances the file position.
@@ -107,6 +123,6 @@ Run the host checks from the repository root.
 
 ```sh
 jihoop check --target uefi --lib --explain src/fs/bounds.jhp
-jihoop test fs/guest fs/compiler fs/exec
+jihoop test fs/guest fs/compiler fs/exec fs/inherit fs/duplicate fs/poll
 jihoop test --offline -O3 fs
 ```

@@ -1,10 +1,11 @@
 // A prompt and its history own all text. Never keep a pointer into a
 // program's address space or an edited view into an older history entry.
 import std.bytes { copy_into, move_within }
+import std.repl as prompt
 import "../drivers/keys.jhp" as keys
 
 pub const WIDTH = 512
-pub const DEPTH = 32
+pub const DEPTH = prompt.HISTORY_LIMIT
 
 pub struct Line {
     private bytes: [WIDTH]u8
@@ -59,35 +60,28 @@ pub fn edit(l: *Line, ch: u8) {
 }
 
 pub struct History {
-    private items: [DEPTH]Line
-    private next: i64
-    private count: i64
-    private offset: i64
-    private draft: Line
+    private recent: prompt.History([WIDTH]u8)
+    lines: prompt.Lines
 }
 
-fn index(h: *History, back: i64) -> i64 { (h.next + DEPTH - back) & (DEPTH - 1) }
+pub fn remember(h: *History, l: *Line) { prompt.remember(&h.recent, text(l)); }
 
-pub fn remember(h: *History, l: *Line) {
-    h.offset = 0
-    if l.len == 0 || (h.count > 0 && text(&h.items[index(h, 1)]) == text(l)) { return }
-    h.items[index(h, 0)] = *l
-    h.next = index(h, -1)
-    if h.count < DEPTH { h.count += 1 }
+fn recall(h: *History, l: *Line, how: prompt.Recall) {
+    let draft = prompt.recall(&h.recent, text(l), l.cursor, how)
+    if !copy_into(l.bytes[..], draft.text) { return }
+    l.len = draft.text.len
+    l.cursor = draft.cursor
 }
 
 pub fn browse(h: *History, l: *Line, older: bool) {
-    if older {
-        if h.offset == h.count { return }
-        if h.offset == 0 { h.draft = *l }
-        h.offset += 1
-    } else {
-        if h.offset == 0 { return }
-        h.offset -= 1
-    }
-    if h.offset == 0 { *l = h.draft; return }
-    *l = h.items[index(h, h.offset)]
-    l.cursor = l.len
+    recall(h, l, if older { prompt.Older } else { prompt.Newer })
 }
 
-pub fn cancel(h: *History) { h.offset = 0 }
+pub fn search(h: *History, l: *Line) { recall(h, l, prompt.Find) }
+
+pub fn suggestion(h: *History, l: *Line) -> str {
+    if l.cursor != l.len { return "" }
+    prompt.suggestion(&h.recent, text(l))
+}
+
+pub fn cancel(h: *History) { prompt.cancel(&h.recent) }

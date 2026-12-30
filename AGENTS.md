@@ -9,19 +9,26 @@ The rules below also apply when the sibling checkout is unavailable.
 - Keep architecture-specific entry blocks in `src/arch/x86_64`. Review
   offsets against the saved frame, TSS and local page layouts together.
   Use Jihoop inline assembly only at a hardware or ABI boundary.
-- The scheduler assumes one CPU, two kernel threads and one user process.
-  Keep interrupts masked while changing the queue, page tables or heap.
-  The RAM filesystem owns a separate heap and borrows the boot archive.
-  Validate user buffers before touching them, including across page breaks.
+- Keep init and input on CPU 0. Any online CPU can claim an inactive user
+  thread. Hold the kernel lock with interrupts masked when changing the
+  run queue, process table, page tables, heap or filesystem. Publish kernel
+  entry before waiting on that lock. Quiesce peer CPUs before restricting
+  or removing user mappings and reload their roots before user access.
+- The RAM filesystem owns a separate heap and borrows the boot archive.
+  Validate entire user buffers before touching them. Repeat validation
+  on syscall retries. Reap a process only after its last active CPU has
+  left the address space. See [SMP](docs/smp.md) and [kernel](docs/kernel.md).
 - Build the matching Jihoop stage 1 if the sibling compiler changes.
   `jihoop check --offline --target uefi` checks the entry. Use
   `jihoop test --groups` and select affected cases such as
   `jihoop test --offline -O3 regions/holes elf/image`.
 - `jihoop test memory_proof/user` requires jproof. Boot or syscall changes
   should run `jihoop test --offline -O3 guest/compiler` with QEMU and OVMF.
-  Select `guest/headless` for the serial path and `interactive/disk` for
-  PS/2 or FAT image changes. Use `interactive/usb` and `interactive/usb_serial`
-  to check USB boot with and without a keyboard. Interactive tests need mtools.
+  Select `guest/headless` for a single CPU and `guest/smp` for four CPUs
+  with the PIT disabled. Use `interactive/jobs` for concurrent compilation,
+  console ownership and cancellation. Select `interactive/disk` for PS/2,
+  `interactive/usb` and `interactive/usb_serial` for USB boot with and
+  without a keyboard. FAT disk tests need mtools.
 - For changes to the [workspace](docs/workspace.md), select from
   `workspace`, `editor`, `framebuffer`, `input` and `hid`. The `acpi`
   group checks table discovery using in-memory fixtures. Interactive

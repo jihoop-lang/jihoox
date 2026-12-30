@@ -1,0 +1,12 @@
+// Try :bg /examples/counter.jhp and read progress with :output PID.
+// Collect it with :wait PID or stop it early with :kill PID.
+import std.time { sleep_ms }
+import std.thread { current_cpu }
+
+fn main() -> i64 {
+    for i in 1..31 {
+        println("Tick", i, "on CPU", current_cpu())
+        if sleep_ms(1000) != 0 { return 1 }
+    }
+    0
+}

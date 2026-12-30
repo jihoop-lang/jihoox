@@ -12,14 +12,20 @@ same FAT volume. The firmware loads the EFI image. Jihoox loads the
 compiler later as a user process.
 
 The [staging step](../tools/stage.jhp) builds in a fresh directory.
-It replaces the managed `out/esp` tree only after both files are ready.
+It copies the kernel source and host library there before compiling
+the EFI image. By default the [packer](../tools/pack.jhp) reads those
+same copies, so an edit after compilation cannot change the source
+used by `:kernel`. The build replaces `out/esp` only after both boot files are ready.
 Put guest additions in `root/` so they survive a rebuild. The image
 target also prepares a 32 MiB FAT disk there before publication.
 
-By default the guest receives the compiler running the build and its
-adjacent library, or the library selected by `JIHOOP_LIB`. Override
-the guest pair with `JIHOOX_COMPILER` and `JIHOOX_LIB` when testing a
-different toolchain. Use matching versions for a byte-identical rebuild.
+By default the [build tools](../tools/media.jhp) cross-compile
+`compiler/main.jhp` for `x86_64-jihoox` with `-O3`. They find the source
+next to the host compiler's library, selected with `JIHOOP_LIB` if set.
+The guest gets the same library. If the host toolchain has no source,
+set `JIHOOX_COMPILER` to a compiler built for Jihoox. Use `JIHOOX_LIB`
+to override the guest library. Keep both toolchains at the same revision
+for a byte-identical kernel rebuild.
 
 ## Try a boot
 
@@ -33,10 +39,12 @@ jihoop build --offline -O3
 jihoop build boot --offline -O3 -- -display none
 ```
 
-The second command prepares the files and boots a single x86-64 CPU in
-QEMU. The boot volume is read-only. The emulator uses a temporary copy of
-the variable store. Omit `-- -display none` to see the framebuffer in a
-window. Add `-vga none` after `--` to exercise the serial-only path.
+The second command prepares the files and boots two x86-64 CPUs in QEMU.
+Add `-smp 1` or `-smp 4` after `--` to change the
+[processor count](smp.md). The boot volume is read-only. The emulator uses
+a temporary copy of the variable store. Omit `-- -display none` to see the
+framebuffer in a window. Add `-vga none` after `--` to exercise the
+serial-only path.
 See the [QEMU options](https://www.qemu.org/docs/master/system/invocation.html)
 for display and console backends.
 
@@ -67,8 +75,9 @@ support.
    system-wide lookup. It samples the time-stamp counter around a 10 ms
    firmware delay for [timer calibration](kernel.md). It records the ACPI
    root pointer if present, preferring ACPI 2.0 or newer over ACPI 1.0.
-   The kernel checks the [ACPI shutdown tables](usb.md#power-off) before
-   switching page tables.
+   If ACPI is available, it requests a page below 640 KiB for
+   [starting other CPUs](smp.md). The kernel inspects processor IDs and
+   the [ACPI shutdown tables](usb.md#power-off) before switching page tables.
 3. It obtains the [memory map and current key](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html).
    The map and archive use `AllocateMaxAddress` with a ceiling of
    `0xffffffff`. Both must fit the kernel's identity mapping from
@@ -124,5 +133,5 @@ check pixel order, padding, scrollback, cursor movement and editor overlays on t
 
 ```sh
 jihoop test boot/handoff boot/map_error
-jihoop test --offline -O3 boot framebuffer
+jihoop test --offline -O3 boot framebuffer media/snapshot
 ```

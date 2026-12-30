@@ -1,0 +1,64 @@
+import std.testing { expect, expect_equal }
+import std.thread as thread
+import "../../src/arch/x86_64/spin.jhp" as cpu
+import "../../src/arch/x86_64/trampoline.jhp" as trampoline
+
+// Resolve both far jumps, the startup root and the 64-bit mailbox using
+// the actual low page allocated by firmware, including its boundary pages.
+pub fn test_trampoline() {
+    var page = zeroed([4096]u8)
+    for base in [0x1000, 0x75000, 0x9f000] {
+        expect(trampoline.build(page[..], base, 0xfffff000, 0xffffffe0))
+        expect_equal(*(&page[21] as *u32) as i64, base + 32)
+        expect_equal(*(&page[25] as *u16), 8u16)
+        expect_equal(*(&page[54] as *u32), 0xfffff000u32)
+        expect_equal(*(&page[129] as *u32), 0xffffffe0u32)
+        expect_equal(*(&page[224] as *u16), 31u16)
+        let gdt = *(&page[226] as *u32) as i64
+        expect_equal(gdt, base + 192)
+        expect_equal(*(&page[216] as *i64), 0x00af9b000000ffff)
+        expect_equal(*(&page[92] as *u32) as i64, base + 128)
+        expect_equal(*(&page[96] as *u16), 24u16)
+    }
+}
+
+// Reject reserved addresses, pointed values that would truncate to 32
+// bits and misaligned page tables before modifying the startup page.
+pub fn test_ranges() {
+    var page = zeroed([4096]u8)
+    for base in [-4096, 0, 0x2001, 0xa0000, 0x100000] {
+        expect(!trampoline.build(page[..], base, 0x1000000, 0x1001000))
+    }
+    for root in [0, 0x1000, 0x1000001, 0x100000000] {
+        expect(!trampoline.build(page[..], 0x1000, root, 0x1001000))
+    }
+    for mailbox in [0, 0x2000, 0x1001004, 0xffffffe8, 0x100000000] {
+        expect(!trampoline.build(page[..], 0x1000, 0x1000000, mailbox))
+    }
+    expect(!trampoline.build(page[..4095], 0x1000, 0x1000000, 0x1001000))
+    expect_equal(page[0], 0u8)
+}
+
+struct Counter { lock: i64, n: i64 }
+
+fn step(c: *Counter) {
+    for i in 0..4096 {
+        cpu.lock(&c.lock)
+        c.n += 1
+        cpu.unlock(&c.lock)
+    }
+}
+
+// The kernel lock rejects re-entry and serializes updates from four threads.
+pub fn test_lock() {
+    var c = zeroed(Counter)
+    expect(cpu.try_lock(&c.lock))
+    expect(!cpu.try_lock(&c.lock))
+    cpu.unlock(&c.lock)
+    var workers = zeroed([3]thread.Thread)
+    for i in 0..workers.len { expect(thread.spawn(Counter, &workers[i], &c, step) > 0) }
+    step(&c)
+    for i in 0..workers.len { expect_equal(thread.join(&workers[i]), 0) }
+    expect_equal(c.n, 4 * 4096)
+    expect_equal(cpu.load_acquire(&c.lock), 0)
+}

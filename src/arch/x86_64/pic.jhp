@@ -9,6 +9,7 @@ pub import "timer.jhp" { HZ }
 pub struct Timer {
     local: bool
     private x2: bool
+    private available: bool
 }
 
 const VECTOR = 32
@@ -52,7 +53,7 @@ fn write(t: *Timer, offset: i64, value: i64) {
     else { mmio.write((APIC_BASE + offset) as *u8, value) }
 }
 
-fn prepare(t: *Timer) -> bool {
+fn prepare(t: *Timer, boot: bool) -> bool {
     let config = cpu.read_msr(0x1b)
     if (config & 0x800) == 0 { return false }
     t.x2 = (config & 0x400) != 0
@@ -64,8 +65,56 @@ fn prepare(t: *Timer) -> bool {
     // Route the legacy PIC through LINT0 on the boot processor. Preserve
     // an active platform-specific assignment such as NMI.
     let lint = read(t, 0x350)
-    if (lint & 0x10000) != 0 || (lint & 0x700) == 0x700 { write(t, 0x350, 0x700) }
+    if !boot { write(t, 0x350, 0x10000) }
+    else if (lint & 0x10000) != 0 || (lint & 0x700) == 0x700 { write(t, 0x350, 0x700) }
+    t.available = true
     true
+}
+
+pub fn id(t: *Timer) -> i64 {
+    if !t.available { return -1 }
+    let value = read(t, 0x20)
+    if t.x2 { value } else { value >> 24 }
+}
+
+fn deliver(t: *Timer, destination: i64, command: i64, cycles: i64) -> bool {
+    if t.x2 {
+        cpu.write_msr(0x830, (destination << 32) | command)
+        return true
+    }
+    write(t, 0x310, destination << 24)
+    write(t, 0x300, command)
+    let begin = cpu.tsc()
+    for i in 0..1000000 {
+        if (read(t, 0x300) & 0x1000) == 0 { return true }
+        if cpu.tsc() - begin > cycles { break }
+        cpu.pause()
+    }
+    false
+}
+
+fn delay(cycles: i64) -> bool {
+    let begin = cpu.tsc()
+    for i in 0..10000000 {
+        if cpu.tsc() - begin >= cycles { return true }
+        cpu.pause()
+    }
+    false
+}
+
+// Address exactly one enabled MADT processor. Never issue a broadcast.
+pub fn addressable(t: *Timer, destination: i64) -> bool {
+    t.available && destination >= 0 && destination < (if t.x2 { 0xffffffff } else { 0xff })
+}
+
+// A tick is 10 ms. Allow at least 200 us between the two startup IPIs.
+pub fn start_cpu(t: *Timer, destination: i64, base: i64, cycles: i64) -> bool {
+    if !addressable(t, destination) || destination == id(t) ||
+        !valid_tick(cycles) || base < 4096 || base > 0x9f000 || (base & 4095) != 0 { return false }
+    let sipi = 0x4600 | (base >> 12)
+    return deliver(t, destination, 0xc500, cycles) && delay(cycles) &&
+        deliver(t, destination, sipi, cycles) && delay((cycles + 49) / 50) &&
+        deliver(t, destination, sipi, cycles)
 }
 
 // HLT is safe only after proving repeated delivery. A single pending
@@ -102,10 +151,24 @@ fn calibrate(t: *Timer, cycles: i64) -> i64 {
 pub fn init(t: *Timer, ticks: *i64, cycles: i64) -> bool {
     *t = zeroed(Timer)
     legacy()
-    let available = prepare(t)
+    let available = prepare(t, true)
     if in8(0x21) == 0xfc && running(ticks, cycles) { return true }
     out8(0x21, 0xfd) // Mask IRQ0, leaving the PS/2 keyboard on IRQ1.
     if !available { return false }
+    local_timer(t, ticks, cycles)
+}
+
+// Each additional processor has an independent periodic timer. Only the
+// boot processor owns the PIC, the PIT and the global monotonic clock.
+pub fn application(t: *Timer, boot: *Timer, destination: i64, ticks: *i64, cycles: i64) -> bool {
+    let config = cpu.read_msr(0x1b)
+    if (config & 0x900) != 0x800 { return false }
+    if boot.x2 && (config & 0x400) == 0 { cpu.write_msr(0x1b, config | 0x400) }
+    if !prepare(t, false) || id(t) != destination { return false }
+    local_timer(t, ticks, cycles)
+}
+
+fn local_timer(t: *Timer, ticks: *i64, cycles: i64) -> bool {
     let period = calibrate(t, cycles)
     if period == 0 { return false }
     t.local = true

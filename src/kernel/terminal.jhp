@@ -8,29 +8,33 @@ import "../drivers/serial.jhp" as serial
 import "../arch/x86_64/cpu.jhp" as cpu
 import "log.jhp" { Log }
 import "line.jhp" as line
+import "syntax.jhp" as syntax
+import "tty.jhp" as tty
 
 const CAPACITY = 513
 pub struct Reader {
     keyboard: *keys.Keys
+    mode: tty.Mode
     private data: [CAPACITY]u8
     private consumed: i64
     private start: i64
     private end: i64
+    private draft: line.Line
+    private reading: bool
 }
 
-// The queue is inspected with interrupts disabled. STI and HLT must be
-// adjacent so a key arriving as the CPU goes idle cannot be missed.
+// Only init calls this blocking path. Yielding while Ready tells the
+// dispatcher to sleep until the input worker finds a key.
 pub fn key(input: *keys.Keys) -> u8 {
     while true {
         let ch = keys.pop(input)
         if ch != 0 { return ch }
-        cpu.wait()
-        cpu.disable()
+        cpu.schedule()
     }
 }
 
-// Redraw just the changed tail on COM1. Appending a character is one
-// byte, and Backspace at the end remains the familiar BS SPACE BS.
+// Redraw just the changed tail on COM1. The framebuffer paints the next
+// draft with styles and suggestions before waiting for the next key.
 pub fn changed(log: *Log, before: *line.Line, after: *line.Line) {
     let old = line.text(before)
     let text = line.text(after)
@@ -42,30 +46,52 @@ pub fn changed(log: *Log, before: *line.Line, after: *line.Line) {
     for i in text.len..old.len { serial.put(32) }
     let end = if old.len > text.len { old.len } else { text.len }
     for i in after.cursor..end { serial.put(8) }
-    fb.draft(&log.console, text, after.cursor)
+}
+
+// Keep prompts and ordinary user input independent. The scanner is
+// copied so repeated redraws never advance the multiline session.
+pub fn draw(log: *Log, l: *line.Line, history: *line.History, submitted: bool) {
+    let text = line.text(l)
+    if history == null || fb.width(&log.console) == 0 {
+        if submitted { fb.finish(&log.console, text) }
+        else { fb.draft(&log.console, text, l.cursor) }
+        return
+    }
+    var colors = zeroed([line.WIDTH]u8)
+    var state = history.lines
+    syntax.styles(&state, text, 0, colors[..])
+    if submitted { fb.colored_finish(&log.console, text, colors[..]) }
+    else { fb.colored_draft(&log.console, text, l.cursor, colors[..], line.suggestion(history, l)) }
 }
 
 // Shell prompts can handle completion and clear the screen. User reads
 // pass no history and never interpret shell commands or recall old input.
 pub fn edit(log: *Log, input: *keys.Keys, l: *line.Line, history: *line.History) -> u8 {
-    fb.draft(&log.console, line.text(l), l.cursor)
     var reading = false
+    poll_edit(log, input, l, history, true, &reading)
+}
+
+// A suspended read resumes with its own line and scrollback state.
+// Zero means no input is available and the caller may sleep.
+pub fn poll_edit(log: *Log, input: *keys.Keys, l: *line.Line, history: *line.History,
+    blocking: bool, reading: *bool) -> u8 {
+    if !*reading { draw(log, l, history, false) }
     while true {
-        let ch = key(input)
+        let ch = if blocking { key(input) } else { keys.pop(input) }
+        if ch == 0 { return 0 }
         if ch == keys.PAGE_UP || ch == keys.PAGE_DOWN {
-            reading = fb.page(&log.console, ch == keys.PAGE_UP)
-            if !reading { fb.draft(&log.console, line.text(l), l.cursor) }
+            *reading = fb.page(&log.console, ch == keys.PAGE_UP)
+            if !*reading { draw(log, l, history, false) }
             continue
         }
-        if reading {
+        if *reading {
             fb.resume(&log.console)
-            reading = false
-            fb.draft(&log.console, line.text(l), l.cursor)
+            *reading = false
+            draw(log, l, history, false)
             if ch == 27 { continue }
         }
         if ch == 27 || ch == 3 || ch == 4 || ch == 10 {
-            let text = line.text(l)
-            fb.finish(&log.console, text)
+            draw(log, l, history, true)
             serial.put(10)
             log.partial = false
             if history != null {
@@ -78,10 +104,15 @@ pub fn edit(log: *Log, input: *keys.Keys, l: *line.Line, history: *line.History)
         var before = *l
         if history != null && (ch == keys.UP || ch == keys.DOWN || ch == 16 || ch == 14) {
             line.browse(history, l, ch == keys.UP || ch == 16)
+        } else if history != null && ch == 18 {
+            line.search(history, l)
+        } else if history != null && (ch == keys.RIGHT || ch == 6) && l.cursor == line.text(l).len {
+            line.insert(l, line.suggestion(history, l));
         } else {
             line.edit(l, ch)
         }
         changed(log, &before, l)
+        draw(log, l, history, false)
     }
 }
 
@@ -97,13 +128,26 @@ pub fn source(r: *Reader, text: str, dest: [var]u8) -> i64 {
     n
 }
 
+pub fn readable(r: *Reader) -> bool {
+    if r.start < r.end { return true }
+    if tty.raw(&r.mode) { return keys.pending(r.keyboard) }
+    keys.line_ready(r.keyboard)
+}
+
+// No kernel stack is suspended in a syscall. An incomplete line stays
+// with the process. On -EAGAIN the scheduler waits for a key and retries
+// with a fresh validation of the destination.
 pub fn read(log: *Log, r: *Reader, dest: [var]u8) -> i64 {
     if dest.len == 0 { return 0 }
-    if r.start == r.end {
-        var l = zeroed(line.Line)
-        let key = edit(log, r.keyboard, &l, null)
+    if r.start == r.end && tty.raw(&r.mode) {
+        r.start = 0
+        r.end = tty.encode(keys.pop(r.keyboard), r.data[..])
+        if r.end == 0 { return -11 }
+    } else if r.start == r.end {
+        let key = poll_edit(log, r.keyboard, &r.draft, null, false, &r.reading)
+        if key == 0 { return -11 }
         if key == 27 || key == 3 { return -4 }
-        let text = line.text(&l)
+        let text = line.text(&r.draft)
         if !copy_into(r.data[..], text) { return -5 }
         r.start = 0
         r.end = text.len
@@ -113,6 +157,7 @@ pub fn read(log: *Log, r: *Reader, dest: [var]u8) -> i64 {
             r.data[n] = 10
             r.end += 1
         }
+        r.draft = zeroed(line.Line)
     }
     let first = r.start
     let last = if dest.len < r.end - first { first + dest.len } else { r.end }

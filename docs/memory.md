@@ -55,13 +55,31 @@ Both allocators require serialized access and a single owner. Moving an
 allocator into kernel storage retires the old handle. Keep its backing
 storage live for the whole time it is used.
 
+## Share pages between threads
+
+Each process has one [top-level page table](../src/memory/paging.jhp)
+per [online CPU](smp.md). The high supervisor mapping selects that CPU's
+private entry page. The lower tables for the user image, anonymous
+allocations and stack are shared by all threads of the process. A first
+touch by two threads allocates one cleared frame. The second fault checks
+the mapping installed by the first. On exit the kernel frees each extra
+top-level table and walks the shared user tables once.
+
+The [anonymous region map](../src/memory/regions.jhp) records up to 128
+intervals. `mprotect` can deny access, permit reading or permit reading
+and writing. It checks the entire range before publishing any split or
+merge. These permissions also govern future demand faults. A guard page
+retains any existing frame and data with the present bit clear. Restoring
+access reveals those same bytes. `munmap` also frees protected frames.
+Both operations skip empty subtrees of sparse mappings.
+
 ## Check the guarantees
 
 Run from the Jihoox checkout with the matching Jihoop tools on `PATH`.
 
 ```sh
 jihoop test physical heap
-jihoop test -O3 physical heap
+jihoop test -O3 physical heap regions
 jihoop test memory_proof
 ```
 

@@ -43,18 +43,19 @@ fn entries(p: *Process, h: *Handle, address: i64, count: i64) -> i64 {
     if h == null { return -9 }
     if !directory(h.node) { return -20 }
     if count < 0 { return -22 }
+    let pos = cursor(h)
     var next = h.node.first
     var index = 2
-    while next != null && index < h.pos {
+    while next != null && index < *pos {
         next = next.next
         index += 1
     }
     var bytes = 0
-    while h.pos < 2 || next != null {
+    while *pos < 2 || next != null {
         var n = h.node
         var name: str = "."
-        if h.pos == 1 { n = h.node.parent; name = ".." }
-        else if h.pos >= 2 { n = next; next = next.next; name = n.name }
+        if *pos == 1 { n = h.node.parent; name = ".." }
+        else if *pos >= 2 { n = next; next = next.next; name = n.name }
         var row = zeroed(Dirent)
         let size = (offset_of(Dirent, name) + name.len + 1 + 7) & -8
         if name.len >= row.name.len || size > count - bytes {
@@ -66,13 +67,13 @@ fn entries(p: *Process, h: *Handle, address: i64, count: i64) -> i64 {
             break
         }
         row.inode = n.inode
-        row.offset = h.pos + 1
+        row.offset = *pos + 1
         row.size = size as u16
         row.kind = if directory(n) { 4 } else { 8 }
         copy_into(row.name[..], name);
         copy_bytes((address + bytes) as *u8, (&row) as *u8, size)
         bytes += size
-        h.pos += 1
+        *pos += 1
     }
     bytes
 }

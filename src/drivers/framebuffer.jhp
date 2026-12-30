@@ -7,6 +7,7 @@ import "../memory/physical.jhp" as phys
 
 const INK: u32 = 0xd8e6f2
 const DIM: u32 = 0x9fb6ca
+const HINT: u32 = 0x738ba4
 const MINT: u32 = 0x58e4c4
 const BLUE: u32 = 0x80baff
 const VIOLET: u32 = 0xc3a3ff
@@ -41,6 +42,7 @@ pub const RUN: u8 = 2
 pub const ERROR: u8 = 3
 pub const MUTED: u8 = 4
 pub const VALUE: u8 = 5
+const GHOST: u8 = 6
 
 pub struct Console {
     private screen: Screen
@@ -107,6 +109,7 @@ fn ink(style: u8) -> u32 {
     if style == ERROR { return CORAL }
     if style == MUTED { return DIM }
     if style == VALUE { return VIOLET }
+    if style == GHOST { return HINT }
     INK
 }
 
@@ -397,6 +400,12 @@ pub fn clear(c: *Console) {
 // Draw a horizontal viewport over an editable line. The actual output
 // position stays at the prompt until Enter commits the whole line.
 pub fn draft(c: *Console, text: str, cursor: i64) {
+    colored_draft(c, text, cursor, "", "")
+}
+
+// Draw a history suggestion beyond the editable text. It disappears
+// whenever the caret moves away from the end and never enters scrollback.
+pub fn colored_draft(c: *Console, text: str, cursor: i64, colors: []u8, suggestion: str) {
     if c.screen.base == null || cursor < 0 || cursor > text.len { return }
     hide(c)
     if c.col == c.cols { newline(c) }
@@ -407,7 +416,13 @@ pub fn draft(c: *Console, text: str, cursor: i64) {
     for i in 0..room {
         let at = first + i
         var cell = zeroed(Cell)
-        if at >= 0 && at < text.len { cell.byte = text[at] }
+        if at >= 0 && at < text.len {
+            cell.byte = text[at]
+            if at < colors.len { cell.style = colors[at] }
+        } else if cursor == text.len {
+            let ghost = at - text.len
+            if ghost >= 0 && ghost < suggestion.len { cell = Cell { byte: suggestion[ghost], style: GHOST } }
+        }
         if i == 0 && first != 0 && room > 1 { cell = Cell { byte: '<', style: MUTED } }
         paint(c, c.col + i, c.row, cell)
     }
@@ -415,9 +430,17 @@ pub fn draft(c: *Console, text: str, cursor: i64) {
 }
 
 pub fn finish(c: *Console, text: str) {
+    colored_finish(c, text, "")
+}
+
+pub fn colored_finish(c: *Console, text: str, colors: []u8) {
     resume(c)
     draft(c, "", 0)
     hide(c)
-    write(c, text)
+    for i, byte in text {
+        c.style = if i < colors.len { colors[i] } else { PLAIN }
+        put(c, byte)
+    }
+    c.style = PLAIN
     put(c, 10)
 }

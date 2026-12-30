@@ -2,11 +2,12 @@
 // restores the full terminal, including stdin, then leaves its output in
 // the transcript and a short preview under the source.
 const GUTTER = 7
-const EDIT_KEYS: str = "Ctrl+S save    Ctrl+R run    Ctrl+Z undo    Esc close"
+const SERIAL_WIDTH = 72
+const EDIT_KEYS: str = "Ctrl+S save    Ctrl+R run    Tab complete    Ctrl+Z undo    Esc close"
 
 struct SerialRow {
     number: i64
-    bytes: [72]u8
+    bytes: [SERIAL_WIDTH]u8
     size: i64
 }
 
@@ -23,6 +24,9 @@ struct Panel {
     shown: str
     last: str
     cache: [22]SerialRow
+    scroll: editor.Scroll
+    feedback: [80]u8
+    next: i64
 }
 
 fn locate_serial(row: i64, col: i64) {
@@ -59,8 +63,11 @@ fn draw_panel(k: *Kernel, w: *Workspace, p: *Panel) {
         fb.field(c, p.rows + 1, 0, fb.width(c), "Output", fb.RUN)
         fb.tail(c, p.output)
     }
-    if p.serial { serial_title(p, name, message) }
-    draw_code(c, b, p)
+    if fb.height(c) > 0 { draw_code(c, b, p, false) }
+    if p.serial {
+        serial_title(p, name, message)
+        draw_code(c, b, p, true)
+    }
 }
 
 // COM1 uses an 80 by 24 ANSI view only when a serial terminal is in use.
@@ -106,18 +113,18 @@ fn serial_row(p: *Panel, row: i64, n: i64, label: str, text: str) {
     }
 }
 
-fn draw_code(c: *fb.Console, b: *editor.Buffer, p: *Panel) {
-    var width = fb.width(c) - GUTTER
-    if p.serial && (width < 1 || width > 72) { width = 72 }
+fn draw_code(c: *fb.Console, b: *editor.Buffer, p: *Panel, com1: bool) {
+    var width = if com1 { SERIAL_WIDTH } else { fb.width(c) - GUTTER }
+    let rows = if com1 { p.cache.len } else { p.rows }
     var storage = zeroed([1024]u8)
     var colors = zeroed([1024]u8)
     if width > storage.len { width = storage.len }
     if width <= 0 || width > storage.len { return }
-    let v = editor.view(b, width, p.rows)
+    let v = if com1 { editor.view_at(b, &p.scroll, width, rows) } else { editor.view(b, width, rows) }
     var first = v.first
     let s = editor.text(b)
-    var state = editor.before(s, first)
-    for row in 0..p.rows {
+    var state = editor.before(s, if com1 { 0 } else { first })
+    for row in 0..rows {
         var n = zeroed(IntBuffer)
         var label: str = ""
         var text: str = ""
@@ -126,19 +133,22 @@ fn draw_code(c: *fb.Console, b: *editor.Buffer, p: *Panel) {
             let old = first
             text = editor.row(s, &first, v.left, storage[..width])
             let last = first - 1
-            if old >= 0 && old <= last && last <= s.len {
+            if !com1 && old >= 0 && old <= last && last <= s.len {
                 syntax.styles(&state, s[old..last], v.left, colors[..])
             }
+        }
+        if com1 {
+            serial_row(p, row, if label.len == 0 { 0 } else { v.top + row + 1 }, label, text)
+            continue
         }
         let start = GUTTER - 2 - label.len
         let active = row == v.y
         fb.field(c, row + 1, 0, start, "", fb.PLAIN)
         fb.field(c, row + 1, start, GUTTER - start, label, if active { fb.OKAY } else { fb.MUTED })
         fb.colored_field(c, row + 1, GUTTER, fb.width(c) - GUTTER, text, fb.PLAIN, colors[..])
-        if p.serial { serial_row(p, row, if label.len == 0 { 0 } else { v.top + row + 1 }, label, text) }
     }
-    fb.caret(c, GUTTER + v.x, 1 + v.y)
-    if p.serial { locate_serial(v.y + 2, GUTTER + v.x) }
+    if com1 { locate_serial(v.y + 2, GUTTER + v.x) }
+    else { fb.caret(c, GUTTER + v.x, 1 + v.y) }
 }
 
 fn open_panel(k: *Kernel, p: *Panel) -> bool {
@@ -146,10 +156,9 @@ fn open_panel(k: *Kernel, p: *Panel) -> bool {
     let h = fb.height(c)
     if h > 0 && (h < 4 || fb.width(c) <= GUTTER || !fb.suspend(c)) { return false }
     if h < 1 && !p.serial { return false }
-    p.rows = if h > 0 { h - 1 } else { 22 }
+    p.rows = if h > 0 { h - 1 } else { p.cache.len }
     if p.output > p.rows / 3 { p.output = p.rows / 3 }
     if p.output > 0 { p.rows -= p.output + 1 }
-    if p.serial && p.rows > 22 { p.rows = 22 }
     return true
 }
 
@@ -171,6 +180,57 @@ fn save_buffer(k: *Kernel, w: *Workspace, p: *Panel) -> bool {
     }
     p.message = "Saved in RAM."
     true
+}
+
+// Copy borrowed text before the editor next waits for input. Tab can
+// page through a long list without modifying the buffer or undo history.
+fn suggestions(p: *Panel, m: *commands.Matches, width: i64) {
+    let limit = if width > 8 && width < p.feedback.len { width } else { p.feedback.len - 1 }
+    var i = if p.next >= 0 && p.next < m.count { p.next } else { 0 }
+    var size = 0
+    while i >= 0 && i < m.count && i < m.items.len {
+        let name = m.items[i].name
+        if size > 0 && size + 2 + name.len > limit - 4 { break }
+        if size > 0 && size <= p.feedback.len - 2 {
+            p.feedback[size] = ' '
+            p.feedback[size + 1] = ' '
+            size += 2
+        }
+        for ch in name {
+            if size < 0 || size >= limit - 4 || size >= p.feedback.len { break }
+            p.feedback[size] = ch
+            size += 1
+        }
+        i += 1
+    }
+    p.next = if i < m.count { i } else { 0 }
+    if size >= 0 && size <= p.feedback.len - 4 && (p.next != 0 || m.truncated) {
+        copy_into(p.feedback[size..], " ...");
+        size += 4
+    }
+    if size > 0 && size <= p.feedback.len { p.message = str(p.feedback[..size]) }
+}
+
+fn editor_tab(k: *Kernel, w: *Workspace, p: *Panel) {
+    let b = &w.buffer
+    let m = &w.matches
+    let edit = commands.code(k.disk, p.path, editor.text(b), editor.cursor(b), m)
+    p.last = "" // The feedback buffer is reused for each page.
+    if edit.indent {
+        if !editor.edit(b, 9, p.rows) { p.message = "Buffer full. Remove text to continue." }
+    } else if edit.insert.len != 0 || edit.skip != 0 {
+        if !editor.complete(b, edit.insert, edit.skip) { p.message = "Completion does not fit." }
+    } else if edit.hint.len > 0 {
+        let n = if edit.hint.len < p.feedback.len { edit.hint.len } else { p.feedback.len - 1 }
+        if n >= 0 && n <= p.feedback.len && n <= edit.hint.len {
+            copy_into(p.feedback[..], edit.hint[..n]);
+            p.message = str(p.feedback[..n])
+        }
+    } else if m.count > 0 {
+        suggestions(p, m, fb.width(&k.log.console))
+        return
+    } else { p.message = "No matching name." }
+    p.next = 0
 }
 
 fn edit_file(k: *Kernel, w: *Workspace, path: str) {
@@ -199,6 +259,7 @@ fn edit_file(k: *Kernel, w: *Workspace, path: str) {
         show = true
         let ch = terminal.key(&k.input)
         p.message = ""
+        if ch != 9 { p.next = 0 }
         if p.confirm {
             if ch == 'y' || ch == 'Y' { break }
             p.confirm = false
@@ -208,6 +269,8 @@ fn edit_file(k: *Kernel, w: *Workspace, path: str) {
             if !editor.dirty(b) { break }
             p.message = "Discard unsaved changes? [y/N]"
             p.confirm = true
+        } else if ch == 9 {
+            editor_tab(k, w, &p)
         } else if ch == 19 || ch == 18 {
             if !save_buffer(k, w, &p) || ch == 19 { continue }
             close_panel(k, w, &p)
@@ -224,7 +287,7 @@ fn edit_file(k: *Kernel, w: *Workspace, path: str) {
                 serial.write("Editor active. Esc closes, any edit returns to source.\n")
                 show = false
             }
-        } else if !editor.edit(b, ch, p.rows) {
+        } else if !editor.edit(b, ch, if p.serial { p.cache.len } else { p.rows }) {
             p.message = "Buffer full. Remove text to continue."
         }
     }

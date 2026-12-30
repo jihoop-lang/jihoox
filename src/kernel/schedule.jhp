@@ -1,24 +1,109 @@
-// Each CPU has an init thread, an input worker and one foreground process.
-// Interrupts are masked while updating the run queue or switching stacks.
+// The queue is shared by all CPUs under the kernel lock. Only the boot
+// CPU runs the two kernel threads. A user thread can migrate between
+// ticks but may be claimed by only one CPU at a time.
+pub const IDLE: i64 = -1
 pub const INIT: i64 = 0
 pub const INPUT: i64 = 1
-pub const PROGRAM: i64 = 2
-pub const COUNT: i64 = 3
+pub const FIRST: i64 = 2
+pub const COUNT: i64 = 34
 
-pub struct Queue {
-    current: i64
-    ready: [COUNT]bool
+pub type State = Empty | Ready | Reading | Sleeping | Futex | Child | Polling | PollingInput
+pub type Resume = Complete | Retry | FutexTimeout
+
+pub struct Task {
+    state: State
+    active: bool
+    process: i64
+    tid: i64
+    clear_tid: i64
+    key: i64
+    deadline: i64
+    resume: Resume
 }
 
-pub fn next(q: *Queue) -> i64 {
-    let current = q.current
-    if current < 0 || current >= COUNT { return -1 }
-    for step in 1..COUNT + 1 {
-        let candidate = (current + step) % COUNT
-        if candidate >= 0 && candidate < COUNT && q.ready[candidate] {
-            q.current = candidate
-            return candidate
+pub struct Queue {
+    tasks: [COUNT]Task
+    private cursor: i64
+}
+
+// Claiming the input worker never resets the user cursor. Otherwise a
+// timer interrupt on every slice could starve all but the first user.
+pub fn take(q: *Queue, boot: bool) -> i64 {
+    if boot {
+        let input = &q.tasks[INPUT]
+        if input.state == Ready && !input.active {
+            input.active = true
+            return INPUT
+        }
+        let init = &q.tasks[INIT]
+        if init.state == Ready && !init.active {
+            init.active = true
+            return INIT
         }
     }
+    for step in 1..COUNT - FIRST + 1 {
+        let i = FIRST + (q.cursor + step) % (COUNT - FIRST)
+        if i < FIRST || i >= COUNT { return IDLE }
+        let t = &q.tasks[i]
+        if t.state == Ready && !t.active {
+            t.active = true
+            q.cursor = i - FIRST
+            return i
+        }
+    }
+    IDLE
+}
+
+pub fn vacant(q: *Queue) -> i64 {
+    for i in FIRST..COUNT {
+        let t = &q.tasks[i]
+        if t.state == Empty && !t.active { return i }
+    }
     -1
+}
+
+pub fn start(t: *Task, process: i64, tid: i64) {
+    *t = zeroed(Task)
+    t.state = Ready
+    t.process = process
+    t.tid = tid
+}
+
+// A suspended read, poll or wait must validate its buffers again. Store
+// just the saved registers, event and deadline, never a kernel reference
+// to the contents of a user page.
+pub fn block(t: *Task, state: State, key: i64, deadline: i64) {
+    t.state = state
+    t.key = key
+    t.deadline = deadline
+    t.resume = if state == Child || state == Reading || state == Polling || state == PollingInput {
+        Retry
+    } else { Complete }
+}
+
+pub fn waits_for_input(t: *Task) -> bool { t.state == Reading || t.state == PollingInput }
+
+pub fn wake(q: *Queue, process: i64, state: State, key: i64, limit: i64) -> i64 {
+    var n = 0
+    for i in FIRST..COUNT {
+        if n >= limit { break }
+        let t = &q.tasks[i]
+        if t.state == state && t.process == process && t.key == key {
+            t.state = Ready
+            n += 1
+        }
+    }
+    n
+}
+
+// Only the boot timer advances wall time. A zero deadline is unbounded.
+pub fn tick(q: *Queue, ticks: i64) {
+    for i in FIRST..COUNT {
+        let t = &q.tasks[i]
+        if t.state != Sleeping && t.state != Futex && t.state != Polling && t.state != PollingInput { continue }
+        if t.deadline != 0 && ticks >= t.deadline {
+            if t.state == Futex { t.resume = FutexTimeout }
+            t.state = Ready
+        }
+    }
 }

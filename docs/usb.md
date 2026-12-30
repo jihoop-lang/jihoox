@@ -37,6 +37,7 @@ as they happen. Use Page Up on a buffered display for earlier output.
 | In the log | What it confirms |
 | --- | --- |
 | `[ok] Boot services terminated` | Jihoox is executing on its own stack. |
+| `[ok] Online CPUs` | The number of logical CPUs that joined the scheduler, including the boot CPU. |
 | `[ok] Identical kernel image` | The guest compiler reproduced every byte of the original EFI file. |
 | `[ok] Hardware boot complete` | The startup programs and automatic kernel rebuild passed. |
 | `[ok] USB keyboard online` | The driver configured a boot keyboard interface. The line includes the vendor and product IDs, PCI address and controller port. |
@@ -46,6 +47,11 @@ as they happen. Use Page Up on a buffered display for earlier output.
 `42`. Run `:kernel` to repeat the kernel comparison. A mouse or receiver
 can also advertise a keyboard interface. Check the device ID if a
 keyboard appears online but keystrokes are missing.
+
+**Check parallel execution.** Run `:run /examples/parallel.jhp` and then
+`:system`. Look for `count 512` and the task switch counts for each CPU.
+The [CPU mask](smp.md) shows which CPUs the workers observed. On a
+single CPU, the same example exercises timer preemption.
 
 If the screen says `No local keyboard detected`, try a direct port on another
 controller and reboot. Avoid hubs and docks. A connected COM1 console

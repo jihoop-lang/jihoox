@@ -1,20 +1,31 @@
-// The guest runs the compiler's existing static Linux x86-64 image. These
-// native syscalls are the subset used by libjihoop and the guest examples.
+// A process owns an address space and file table shared by all of its
+// threads. Jihoox and compatible static x86-64 Linux images use the
+// same ELF loader. Scheduling and child lifetime belong to the kernel.
 import libjihoop.numbers as linux
+import libjihoop.termios as term
 import "../arch/x86_64/cpu.jhp" as cpu
 import "../arch/x86_64/trap.jhp" as trap
-import "../arch/x86_64/pic.jhp" { HZ }
+import "../kernel/timeout.jhp" as time
+import "output.jhp" as capture
 import "../fs/ramfs.jhp" as fs
 import "../memory/paging.jhp" as vm
 import "../memory/regions.jhp" as regions
 import "../kernel/log.jhp" { Log, write, number, panic }
 import "../kernel/terminal.jhp" as terminal
+import "../kernel/tty.jhp" as tty
+import "../drivers/framebuffer.jhp" as fb
 import "../drivers/keys.jhp" as keys
 import "loader.jhp" as loader
 import "stack.jhp" { MAX_WORDS }
 
 pub struct Process {
     pid: i64
+    parent: i64
+    group: i64
+    threads: i64
+    last_cpu: i64
+    cpus: i64
+    transcript: *capture.Output
     files: fs.Process
     space: vm.Space
     kernel: *vm.Space
@@ -24,6 +35,8 @@ pub struct Process {
     // distinct from an interactive read, even after consuming the last byte.
     source: str
     status: i64
+    signal: i64
+    stopping: bool
     exited: bool
     replaced: bool
     calls: i64
@@ -35,9 +48,34 @@ fn allowed(ctx: *u8, address: i64, bytes: i64, writing: bool) -> bool {
     vm.access(&p.space, address, bytes, writing)
 }
 
+pub fn attached(p: *Process) -> bool {
+    p.transcript == null || p.transcript.attached
+}
+
+pub fn signals(p: *Process) -> bool { tty.signals(&p.stdin.mode) }
+
+pub fn readable(p: *Process) -> bool {
+    if p.source.len != 0 && !p.replaced { return true }
+    attached(p) && terminal.readable(&p.stdin)
+}
+
+fn ioctl(p: *Process, fd: i64, op: i64, address: i64) -> i64 {
+    if fd == 0 && p.source.len != 0 && !p.replaced { return -25 }
+    if op != term.TCGETS && op != term.TCSETS && op != term.TIOCGWINSZ { return -25 }
+    let n = if op == term.TIOCGWINSZ { size_of(term.WinSize) } else { size_of(term.Termios) }
+    if !vm.access(&p.space, address, n, op != term.TCSETS) { return -14 }
+    let console = &p.log.console
+    tty.control(&p.stdin.mode, op, address as *u8, fb.height(console), fb.width(console))
+}
+
+pub fn emit(p: *Process, text: str) {
+    if attached(p) { write(p.log, text) }
+    else { capture.append(p.transcript, text) }
+}
+
 fn output(ctx: *u8, fd: i64, data: []u8) -> i64 {
     let p = ctx as *Process
-    write(p.log, str(data))
+    emit(p, str(data))
     data.len
 }
 
@@ -46,12 +84,27 @@ fn input(ctx: *u8, dest: [var]u8) -> i64 {
     if p.source.len != 0 && !p.replaced {
         return terminal.source(&p.stdin, p.source, dest)
     }
+    if !attached(p) { return -11 }
     let n = terminal.read(p.log, &p.stdin, dest)
     if n == -4 {
         p.status = 130
-        p.exited = true
+        p.signal = 2
+        p.stopping = true
     }
     n
+}
+
+fn initialize(p: *Process, kernel: *vm.Space, log: *Log, keyboard: *keys.Keys, pid: i64) {
+    p.threads = 1
+    p.last_cpu = -1
+    p.log = log
+    p.pid = pid
+    p.kernel = kernel
+    p.stdin.keyboard = keyboard
+    p.files.context = p as *u8
+    p.files.access = allowed
+    p.files.input = input
+    p.files.output = output
 }
 
 pub fn launch(p: *Process, kernel: *vm.Space, volume: *fs.Volume, log: *Log,
@@ -59,23 +112,20 @@ pub fn launch(p: *Process, kernel: *vm.Space, volume: *fs.Volume, log: *Log,
     if argv.len < 1 { return null }
     let file = fs.file(volume, argv[0])
     *p = zeroed(Process)
-    let start = loader.prepare(&p.space, kernel, file, argv, ["PATH=/bin", "HOME=/", "LC_ALL=C"])
+    let start = loader.prepare(&p.space, kernel, file, argv, ["PATH=/bin", "HOME=/", "TMPDIR=/tmp", "LC_ALL=C"])
     if start.pc == 0 { return null }
-    p.log = log
-    p.pid = pid
-    p.kernel = kernel
-    p.stdin.keyboard = keyboard
     fs.init(&p.files, volume, argv[0])
-    p.files.context = p as *u8
-    p.files.access = allowed
-    p.files.input = input
-    p.files.output = output
+    initialize(p, kernel, log, keyboard, pid)
+    p.parent = 1
+    p.group = pid
     trap.new_frame(top, start.pc, start.sp, true)
 }
 
 pub fn reap(p: *Process) {
     p.faults += p.space.faults
     fs.finish(&p.files)
+    p.exited = true
+    p.source = ""
     if !vm.destroy(&p.space) { panic(p.log, "Invalid process page ownership") }
 }
 
@@ -107,7 +157,36 @@ fn words(s: *vm.Space, vector: i64, dest: [var]str) -> i64 {
     -7
 }
 
+// Copy arguments and descriptors while the parent's pages are active.
+// Until the whole ELF and initial stack are ready there is no child PID
+// for a waiter to observe. Every failure releases inherited handles.
+pub fn spawn(p: *Process, parent: *Process, pid: i64, f: *trap.Frame, top: i64, group: bool) -> i64 {
+    var argv = zeroed([MAX_WORDS]str)
+    var env = zeroed([MAX_WORDS]str)
+    let argc = words(&parent.space, f.rsi, argv[..])
+    if argc < 0 { return argc }
+    if argc < 1 || argc > argv.len { return -22 }
+    let count = words(&parent.space, f.rdx, env[..])
+    if count < 0 { return count }
+    if count > env.len { return -7 }
+    if !vm.access(&parent.space, f.r8, 24, false) { return -14 }
+    let streams = *(f.r8 as *[3]i64)
+    *p = zeroed(Process)
+    let status = fs.inherit(&p.files, &parent.files, f.rdi, f.r10, streams)
+    if status != 0 { return status }
+    let file = fs.program_bytes(&p.files)
+    let start = loader.prepare(&p.space, parent.kernel, file, argv[..argc], env[..count])
+    if start.pc == 0 { fs.finish(&p.files); return -8 }
+    initialize(p, parent.kernel, parent.log, parent.stdin.keyboard, pid)
+    p.parent = parent.pid
+    p.group = if group { pid } else { parent.group }
+    p.transcript = parent.transcript
+    trap.new_frame(top, start.pc, start.sp, true);
+    pid
+}
+
 fn replace(p: *Process, f: *trap.Frame) -> i64 {
+    if p.threads != 1 { return -16 }
     if f.r8 != 4096 { return -22 } // AT_EMPTY_PATH
     if !vm.access(&p.space, f.rsi, 1, false) { return -14 }
     if *(f.rsi as *u8) != 0 { return -2 }
@@ -125,7 +204,7 @@ fn replace(p: *Process, f: *trap.Frame) -> i64 {
     let start = loader.prepare(&next, p.kernel, file, argv[..argc], env[..count])
     if start.pc == 0 { return -8 }
     if !fs.exec_fd(&p.files, f.rdi) { vm.destroy(&next); return -9 }
-    cpu.activate(next.root)
+    cpu.activate(vm.root_for(&next, trap.index()))
     p.faults += p.space.faults
     if !vm.destroy(&p.space) { panic(p.log, "Invalid exec page ownership") }
     p.space = next
@@ -134,46 +213,33 @@ fn replace(p: *Process, f: *trap.Frame) -> i64 {
     0
 }
 
-fn service(p: *Process, f: *trap.Frame, ticks: i64) -> i64 {
+pub fn service(p: *Process, f: *trap.Frame, ticks: i64, unix_start: i64) -> i64 {
     let nr = f.rax
     let a = f.rdi
     let b = f.rsi
     let c = f.rdx
     let d = f.r10
     let e = f.r8
-    if nr == 60 || nr == 231 { // exit, exit_group
-        p.status = a & 255
-        p.exited = true
-        return 0
-    }
-    if nr == linux.LINUX_NR_GETPID || nr == linux.LINUX_NR_GETTID { return p.pid }
-    if nr == linux.LINUX_NR_GETPPID { return 1 }
+    if nr == linux.LINUX_NR_GETPID { return p.pid }
+    if nr == linux.LINUX_NR_IOCTL && fs.is_console(&p.files, a) { return ioctl(p, a, b, c) }
+    if nr == linux.LINUX_NR_GETPPID { return p.parent }
     if nr == linux.LINUX_NR_MMAP {
         // Private, anonymous, read/write. No fixed or executable mappings.
         if a != 0 || c != 3 || d != 0x22 || e != -1 || f.r9 != 0 { return -22 }
         return regions.reserve(&p.space.anonymous, b)
     }
+    if nr == linux.LINUX_NR_MPROTECT { return vm.protect(&p.space, a, b, c) }
     if nr == linux.LINUX_NR_MUNMAP { return vm.unmap(&p.space, a, b) }
     if nr == linux.LINUX_NR_EXECVEAT { return replace(p, f) }
     if nr == linux.LINUX_NR_CLOCK_GETTIME {
-        if a != 1 { return -22 } // CLOCK_MONOTONIC
         if !vm.access(&p.space, b, 16, true) { return -14 }
-        let time = b as *i64
-        time[0] = ticks / HZ
-        time[1] = (ticks % HZ) * (1000000000 / HZ)
-        return 0
+        return time.clock(ticks, unix_start, a, b as *i64)
     }
-    fs.call(&p.files, nr, a, b, c, d, e)
-}
-
-pub fn handle(p: *Process, f: *trap.Frame, ticks: i64) {
-    p.calls += 1
-    let nr = f.rax
-    let value = service(p, f, ticks)
-    if value == -38 {
+    let value = fs.call(&p.files, nr, a, b, c, d, e)
+    if value == -38 && attached(p) {
         write(p.log, "Unsupported system call ")
         number(p.log, nr)
         write(p.log, "\n")
     }
-    f.rax = value
+    value
 }

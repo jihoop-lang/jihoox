@@ -1,0 +1,119 @@
+// The process slot is stable from publication until the parent consumes
+// its status. External interfaces use positive, non-recycled 32-bit IDs.
+fn process_at(k: *Kernel, slot: i64) -> *user.Process {
+    if slot < 0 || slot >= k.processes.len { panic(&k.log, "Invalid process slot") }
+    &k.processes[slot]
+}
+
+fn find_pid(k: *Kernel, pid: i64) -> *user.Process {
+    if pid < 2 { return null }
+    for i in 0..k.processes.len {
+        if k.processes[i].pid == pid { return &k.processes[i] }
+    }
+    null
+}
+
+fn vacant_process(k: *Kernel) -> i64 {
+    for i in 0..k.processes.len {
+        if k.processes[i].pid == 0 { return i }
+    }
+    -1
+}
+
+fn live_programs(k: *Kernel) -> bool {
+    for i in 0..k.processes.len {
+        let p = &k.processes[i]
+        if p.pid != 0 && !p.exited { return true }
+    }
+    false
+}
+
+fn launch(k: *Kernel, argv: []str, source: str, output: *capture.Output) -> *user.Process {
+    let slot = vacant_process(k)
+    let index = sched.vacant(&k.queue)
+    if slot < 0 || index < sched.FIRST || index >= COUNT || k.next_pid >= 0x7fffffff { return null }
+    let p = process_at(k, slot)
+    let top = k.frames[index] as i64 + size_of(trap.Frame)
+    let f = user.launch(p, &k.kernel, k.disk, &k.log, &k.input, k.next_pid + 1, argv, top)
+    if f == null { return null }
+    k.next_pid += 1
+    p.source = source
+    p.transcript = output
+    sched.start(&k.queue.tasks[index], slot, p.pid)
+    p
+}
+
+fn stop_process(p: *user.Process, status: i64, signal: i64) {
+    if p.stopping || p.exited { return }
+    p.status = status
+    p.signal = signal
+    p.stopping = true
+}
+
+// Descendants cannot outlive the job that owns their console. Stop any
+// left behind by an exiting parent, then reclaim from the leaves upward.
+// An active thread is only retired by its own CPU, after leaving its CR3.
+fn collect(k: *Kernel) {
+    for pass in 0..k.processes.len * 2 + 1 {
+        var changed = false
+        for slot in 0..k.processes.len {
+            let p = &k.processes[slot]
+            if p.pid == 0 || !p.stopping || p.exited { continue }
+            var busy = false
+            for i in sched.FIRST..COUNT {
+                let t = &k.queue.tasks[i]
+                if t.process != slot || t.state == sched.Empty { continue }
+                if t.active { busy = true }
+                else { *t = zeroed(sched.Task) }
+            }
+            for i in 0..k.processes.len {
+                let child = &k.processes[i]
+                if child.pid == 0 || child.parent != p.pid { continue }
+                if child.exited { child.pid = 0; continue }
+                busy = true
+                if !child.stopping { stop_process(child, 137, 9); changed = true }
+            }
+            if busy { continue }
+            p.threads = 0
+            user.reap(p)
+            if p.parent == 1 && p.transcript != null { job_finished(k, p) }
+            changed = true
+            if k.waiting == p.pid { k.queue.tasks[sched.INIT].state = sched.Ready }
+            for i in 0..k.processes.len {
+                if k.processes[i].pid == p.parent {
+                    sched.wake(&k.queue, i, sched.Child, p.pid, COUNT);
+                    break
+                }
+            }
+        }
+        if !changed { break }
+    }
+}
+
+fn needs_keyboard(k: *Kernel, p: *user.Process) -> bool {
+    for i in sched.FIRST..COUNT {
+        let t = &k.queue.tasks[i]
+        if !sched.waits_for_input(t) { continue }
+        let reader = process_at(k, t.process)
+        if reader.transcript == p.transcript { return true }
+    }
+    false
+}
+
+// Init is the sole owner of the prompt. Only a foreground job can consume
+// keys. A detached job waiting for input must leave :fg reachable.
+fn wait_program(k: *Kernel, p: *user.Process, foreground: bool) {
+    k.waiting = p.pid
+    if foreground {
+        k.foreground = p.pid
+        if p.transcript != null { p.transcript.attached = true }
+        wake_readers(k)
+    }
+    while !p.exited {
+        if !foreground && (k.waiting == 0 || needs_keyboard(k, p)) { break }
+        k.queue.tasks[sched.INIT].state = sched.Child
+        cpu.schedule()
+    }
+    k.foreground = 0
+    k.waiting = 0
+}

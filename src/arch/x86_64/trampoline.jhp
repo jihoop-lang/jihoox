@@ -1,0 +1,75 @@
+// The startup IPI always enters 16-bit real mode. Encode just the reset
+// path here. At the first indirect jump an ordinary 64-bit Jihoop asm
+// entry takes over. This page has no stack and no self-modifying code.
+import std.bytes { copy_into }
+import "../../memory/layout.jhp" { PAGE_SIZE, IDENTITY_START, IDENTITY_END }
+
+const PROTECTED = 32
+const LONG = 128
+const GDT = 192
+const GDTR = 224
+
+struct Code { data: [var]u8, used: i64 }
+
+fn emit(c: *Code, code: str) {
+    let pos = c.used
+    let data = c.data
+    if pos < 0 || pos > data.len || !copy_into(data[pos..], code) { c.used = -1; return }
+    c.used += code.len
+}
+
+fn dword(c: *Code, value: i64) {
+    let pos = c.used
+    let data = c.data
+    if pos < 0 || pos >= data.len || pos > data.len - 4 { c.used = -1; return }
+    *(&data[pos] as *u32) = value as u32
+    c.used += 4
+}
+
+// base is the physical SIPI page. The temporarily active page tables and
+// the address of the mailbox must be reachable with 32-bit immediates.
+pub fn build(page: [var]u8, base: i64, root: i64, mailbox: i64) -> bool {
+    if page.len != PAGE_SIZE || base < PAGE_SIZE || base > 0x9f000 || (base & 4095) != 0 ||
+        root < IDENTITY_START || root >= IDENTITY_END || (root & 4095) != 0 ||
+        mailbox < IDENTITY_START || mailbox > IDENTITY_END - 32 || (mailbox & 7) != 0 { return false }
+    var c = Code { data: page, used: 0 }
+    // CS = base / 16. Address GDTR relative to this page via DS.
+    emit(&c, "\xfa\xfc") // cli, cld
+    emit(&c, "\x8c\xc8\x8e\xd8") // mov ax, cs / mov ds, ax
+    emit(&c, "\x0f\x01\x16\xe0\0") // lgdt [224]
+    emit(&c, "\x0f\x20\xc0\x0c\x01\x0f\x22\xc0") // Set CR0.PE
+    emit(&c, "\x66\xea") // far jmp 8:protected
+    dword(&c, base + PROTECTED)
+    emit(&c, "\x08\0")
+    if c.used < 0 || c.used > PROTECTED { return false }
+
+    c.used = PROTECTED
+    emit(&c, "\x66\xb8\x10\0\x8e\xd8\x8e\xc0\x8e\xd0") // DS, ES, SS = flat data
+    emit(&c, "\x0f\x20\xe0\x0d\x20\x06\0\0\x0f\x22\xe0") // CR4 |= PAE | OSFXSR | OSXMMEXCPT
+    emit(&c, "\xb8") // mov eax, root
+    dword(&c, root)
+    emit(&c, "\x0f\x22\xd8") // mov cr3, eax
+    emit(&c, "\xb9\x80\0\0\xc0\x0f\x32") // mov ecx, EFER / rdmsr
+    emit(&c, "\x0d\0\x09\0\0\x0f\x30") // Set LME and NXE, wrmsr
+    emit(&c, "\x0f\x20\xc0\x25\xf3\xff\xff\x9f") // Clear CR0.CD, NW, TS and EM
+    emit(&c, "\x0d\x03\0\x01\x80\x0f\x22\xc0") // Set PG, WP, MP and PE
+    emit(&c, "\xea") // far jmp 24:long
+    dword(&c, base + LONG)
+    emit(&c, "\x18\0")
+    if c.used < 0 || c.used > LONG { return false }
+
+    c.used = LONG
+    emit(&c, "\xb9") // mov ecx, mailbox (zero extends)
+    dword(&c, mailbox)
+    emit(&c, "\xff\x21") // jmp [rcx]
+    if c.used < 0 || c.used > GDT { return false }
+
+    // Pre-set accessed bits. Once paging is active, this page is RX.
+    *(&page[GDT] as *i64) = 0
+    *(&page[GDT + 8] as *i64) = 0x00cf9b000000ffff
+    *(&page[GDT + 16] as *i64) = 0x00cf93000000ffff
+    *(&page[GDT + 24] as *i64) = 0x00af9b000000ffff
+    *(&page[GDTR] as *u16) = 31
+    *(&page[GDTR + 2] as *u32) = (base + GDT) as u32
+    true
+}

@@ -1,26 +1,26 @@
 # Jihoox
 
-[English](README.md) · [작업 공간](docs/ko/workspace.md) · [부팅](docs/ko/boot.md) · [USB](docs/ko/usb.md) · [커널](docs/ko/kernel.md) · [메모리](docs/ko/memory.md) · [파일](docs/ko/files.md)
+[English](README.md) · [작업 공간](docs/ko/workspace.md) · [멀티코어](docs/ko/smp.md) · [부팅](docs/ko/boot.md) · [USB](docs/ko/usb.md) · [커널](docs/ko/kernel.md) · [메모리](docs/ko/memory.md) · [파일](docs/ko/files.md)
 
 Jihoox는 Jihoop으로 만든 실험용 x86-64 커널입니다. 부팅하면 바로
 Jihoop 식을 입력하고 함수를 정의하거나 RAM 디스크에서 프로그램을 편집할 수
-있습니다. `:kernel`로 실행 중인 커널을 다시 빌드하면 부팅에 사용한 EFI
-이미지와 한 바이트씩 비교합니다.
+있습니다. `:bg :kernel`로 백그라운드에서 커널을 다시 빌드하는 동안에도
+코드를 입력할 수 있습니다. 빌드가 끝나면 부팅에 사용한 EFI 이미지와
+한 바이트씩 비교합니다.
 
-![선언을 저장하고 파일을 살펴본 뒤 프로그램을 실행한 Jihoox 화면](docs/boot.png)
+![QEMU에서 twice를 자동완성하고 CPU 4개에서 스레드 8개를 실행한 뒤 백그라운드 커널 빌드를 비교하는 화면](docs/boot.png)
 
 펌웨어는 EFI 애플리케이션 하나를 실행합니다. `ExitBootServices` 이후에는
 Jihoox가 CPU, 페이지 테이블, 콘솔과 RAM 파일 시스템을 관리합니다.
-기존 x86-64 Linux용 정적 Jihoop 실행 파일을 링 3 프로세스로 띄우고
-컴파일러에 필요한 시스템 호출을 처리합니다. x86-64용 인라인 어셈블리를
-포함한 커널 전체를 Jihoop 도구로 빌드합니다.
+컴파일러와 사용자 프로그램은 링 3에서 실행합니다. 최대 8개의 논리 CPU에서
+사용자 스레드를 병렬로 실행할 수 있습니다. x86-64 인라인 어셈블리를 포함한
+커널과 게스트 컴파일러를 모두 Jihoop으로 빌드합니다.
 
 ## 워크스페이스에서 부팅하기
 
 x86-64 Linux 호스트에서 `jihoop`과 `jihoox` 저장소를 같은 디렉터리에
-둡니다. 커널에서 Jihoop의 x86-64 입출력 명령, `std.repl`과
-UEFI `Stall` 바인딩을 사용합니다. 워크스페이스 최상위에서
-해당 컴파일러를 한 번 빌드합니다.
+둡니다. 이 버전은 [Jihoop 0.28.0](https://github.com/jihoop-lang/jihoop/tree/v0.28.0)으로
+커널과 게스트 컴파일러를 빌드합니다. 워크스페이스 최상위에서 다음 명령을 실행하세요.
 
 ```sh
 ./jihoop/bootstrap/stage1
@@ -29,6 +29,9 @@ cd jihoox
 jihoop build --offline -O3
 ```
 
+[부팅 미디어 빌더](docs/ko/boot.md)는 커널을 `x86_64-uefi`용으로 빌드하고
+게스트 컴파일러는 `--target jihoox`로 교차 컴파일합니다. 게스트에서 실행하는
+컴파일러의 기본 대상은 `x86_64-jihoox`입니다.
 `out/esp/EFI/BOOT/` 아래에 `BOOTX64.EFI`와 `JIHOOX.FS`가 생깁니다.
 두 파일을 함께 두세요. 실행하려면 x86-64용 QEMU와 OVMF가 필요합니다.
 기본 펌웨어 경로는 `/usr/share/OVMF/OVMF_CODE_4M.fd`와
@@ -40,9 +43,9 @@ QEMU는 임시 변수 저장소와 읽기 전용 부팅 볼륨을 사용합니�
 jihoop build boot --offline -O3
 ```
 
-터미널에서만 실행하려면 뒤에 `-- -display none`을 붙이세요.
-`-vga none`까지 추가하면 프레임버퍼 없이 부팅합니다. 기본 구성은 가상 CPU
-한 개, 메모리 512MiB, TCG입니다. mtools가 있다면
+기본 구성은 가상 CPU 2개, 메모리 512MiB, TCG입니다. CPU 4개로
+터미널에서 실행하려면 `jihoop build boot --offline -O3 -- -smp 4 -display none`을
+사용하세요. `-vga none`까지 추가하면 프레임버퍼 없이 부팅합니다. mtools가 있다면
 `jihoop build image --offline -O3`로 32MiB FAT 디스크 이미지
 `out/jihoox.img`를 만들 수 있습니다.
 
@@ -60,15 +63,26 @@ xHCI에 직접 연결한 USB HID 부트 키보드, PS/2 또는 COM1을 사용할
 `jihoox>`에서 다음 코드를 한 줄씩 입력하고 Enter를 누르세요.
 
 ```text
-let x = 6
-x * 7
+:bg :kernel
 fn twice(n) = n + n
-twice(x)
 ```
 
-두 식의 결과는 `42`와 `12`입니다. 위아래 방향키로 이전 입력을 불러오고
-Tab으로 명령과 경로를 완성할 수 있습니다. `:help`는 [명령 안내](docs/ko/workspace.md)를,
-`:log`는 부팅 중 검사한 내용을 보여 줍니다.
+`twi`를 입력하고 **Tab**을 누른 뒤 `(21)`을 쓰고 **Enter**를 누르면
+`42`가 나옵니다. 여는 괄호 바로 뒤에서 **Tab**을 누르면 함수의 매개변수가
+보입니다. **Ctrl+R**로 입력 기록을 검색하고 **오른쪽 방향키**로 제안을
+받아들일 수 있습니다. Tab으로 모듈 멤버, 필드, 명령과 경로도 완성합니다.
+
+`:jobs`로 작업 목록을 확인하세요. `:wait` 뒤에 공백을 넣고 **Tab**을 누르면
+작업 번호가 채워집니다. **Enter**를 누르면 커널 비교 결과와 종료 상태가
+표시됩니다. `:system`은 CPU별 작업 전환 횟수를 보여 줍니다.
+[작업 공간 안내](docs/ko/workspace.md)에 편집과 작업 관리 방법을 정리했습니다.
+
+| 프롬프트에서 실행할 명령 | 확인할 내용 |
+| --- | --- |
+| `:run /examples/parallel.jhp` | 작업 스레드 8개가 512바이트를 갱신합니다. CPU 마스크로 어느 CPU에서 실행했는지 확인합니다. |
+| `:run /examples/processes.jhp` | 자식 프로세스에 입력을 전달하고, 다른 자식의 종료 코드 42를 읽고, 제한 시간을 넘긴 자식을 종료합니다. |
+| `:bg /examples/counter.jhp` | `:output PID`로 진행 상황을 보고 `:kill PID`로 중단하거나 `:wait PID`로 완료를 기다립니다. |
+| `:run /examples/keys.jhp` | 방향키의 입력 바이트를 확인합니다. **q**를 누르면 줄 입력으로 돌아갑니다. |
 
 `:edit /examples/greet.jhp`로 파일을 열고 **Ctrl+R**을 누르세요.
 `Name>`에 이름을 입력한 뒤 계속 편집할 수 있습니다. **Ctrl+S**는 RAM에
@@ -84,15 +98,15 @@ Tab으로 명령과 경로를 완성할 수 있습니다. `:help`는 [명령 안
 jihoop test --groups
 jihoop test --offline -O3 elf/image regions/holes input/scancodes
 jihoop test --offline -O3 workspace editor framebuffer acpi
-jihoop test --offline -O3 guest/compiler
+jihoop test --offline -O3 guest/compiler guest/smp
 jihoop test --offline -O0 guest/headless
-jihoop test --offline -O3 interactive/disk interactive/usb interactive/usb_serial
+jihoop test --offline -O3 interactive/jobs interactive/disk interactive/usb interactive/usb_serial
 ```
 
-두 게스트 테스트는 QEMU와 OVMF에서 페이지 재사용, 타이머 선점, 링 3 예외
-복구와 커널 재빌드를 검사합니다. 그래픽 장치가 없는 구성은 256MiB를
-사용합니다. 대화형 테스트는 mtools로 부팅 이미지를 만든 뒤 PS/2, USB 키보드,
-시리얼 입력을 확인합니다. 증명을 독립적으로 확인하려면
+게스트 테스트는 QEMU와 OVMF에서 페이지 재사용, 타이머 선점, 스레드,
+자식 프로세스, 링 3 예외 복구와 커널 재빌드를 검사합니다. 단일 CPU와 256MiB,
+CPU 2개와 그래픽 장치, PIT를 끈 CPU 4개 구성을 확인합니다. FAT 디스크
+테스트에는 mtools도 필요합니다. 증명을 독립적으로 확인하려면
 `jihoop -C ../jihoop build jproof --offline`으로 `jproof`를 빌드하고
 `jihoop ci proofs --offline`을 실행합니다. [증명 범위](docs/ko/memory.md)와
 [CI 작업 목록](ci.jhp)도 참고하세요.
@@ -100,9 +114,13 @@ jihoop test --offline -O3 interactive/disk interactive/usb interactive/usb_seria
 ## 현재 범위
 
 QEMU의 OVMF 환경에서 테스트합니다. EFI 이미지는 서명하지 않았습니다.
-사용자 프로세스 한 개를 포그라운드에서 실행합니다. ELF 로더와 시스템 호출은
-정적 Jihoop 도구와 호환 프로그램을 지원합니다. 동적 링크, 사용자 프로그램의
-자식 프로세스 생성, 네트워크, 디스크 영구 저장은 지원하지 않습니다.
+[스케줄러](docs/ko/smp.md)는 프로세스 최대 16개, 사용자 스레드 전체 32개를
+관리합니다. 커널 작업은 하나의 잠금을 공유합니다. 백그라운드 작업은 8개까지
+등록할 수 있고 각 작업의 출력을 최대 16KiB까지 보관합니다.
+
+[사용자 ABI](docs/ko/kernel.md)는 Jihoox용 정적 ELF와 호환되는 Linux 정적
+실행 파일을 지원합니다. 동시 실행에는 `std.thread`, `std.process`, `std.task`를
+사용하세요. 동적 링크, `fork`, 파이프, 네트워크, 디스크 영구 저장은 지원하지 않습니다.
 재부팅하면 원본 파일로 돌아갑니다. 신뢰할 수 있는 게스트 프로그램을
 사용하세요. 이전 USB 빌드의 실기기 부팅을 확인했고 자동 검사는 QEMU에서
 수행합니다. 키보드와 ACPI 종료 지원 범위는 [실기기 안내](docs/ko/usb.md)를 참고하세요.

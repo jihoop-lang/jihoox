@@ -1,0 +1,176 @@
+// Only init starts and consumes jobs. A completed job retains its bounded
+// transcript and status, not the address space or open files.
+const BACKGROUND_IMAGE: str = "/background.efi"
+
+fn job_info(k: *Kernel) {
+    let log = &k.log
+    number(log, k.machine.count)
+    write(log, " CPU(s) online   /   User task switches\n")
+    for i in 0..k.cores.len {
+        if i >= k.machine.count { break }
+        write(log, "  CPU ")
+        number(log, i)
+        write(log, "   ")
+        number(log, k.cores[i].switches)
+        write(log, "\n")
+    }
+}
+
+fn job_finished(k: *Kernel, p: *user.Process) {
+    for i in 0..k.jobs.len {
+        let job = &k.jobs[i]
+        if job.pid != p.pid || !job.rebuild || p.status != 0 { continue }
+        job.compared = identical_kernel(k, BACKGROUND_IMAGE)
+        if job.compared == 0 {
+            p.status = 1
+            user.emit(p, "Rebuilt image differs from the boot image.\n")
+        }
+    }
+}
+
+fn start_job(k: *Kernel, path: str) {
+    let log = &k.log
+    if path.len <= 0 { note(log, "Use :bg file.jhp or :bg :kernel\n"); return }
+    var job: *Job = null
+    let kernel = path == ":kernel"
+    for i in 0..k.jobs.len {
+        let slot = &k.jobs[i]
+        if slot.pid == 0 {
+            if job == null { job = slot }
+        } else if kernel && slot.rebuild {
+            let other = find_pid(k, slot.pid)
+            if other != null && !other.exited {
+                problem(log, "A kernel rebuild is already running.\n")
+                return
+            }
+        }
+    }
+    if job == null { problem(log, "Job list full. Use :wait PID to collect a job.\n"); return }
+    *job = zeroed(Job)
+    job.rebuild = kernel
+    var p: *user.Process = null
+    if kernel {
+        let opt = kernel_opt(k)
+        if opt == "" { return }
+        line.insert(&job.name, path);
+        p = launch(k, kernel_args(opt, BACKGROUND_IMAGE), "", &job.output)
+    } else {
+        if !program_path(k, &job.name, path) { return }
+        p = launch(k, program_args(line.text(&job.name)), "", &job.output)
+    }
+    if p == null { problem(log, "Cannot start job. Check memory and process slots.\n"); return }
+    job.pid = p.pid
+    write(log, "Started PID ")
+    number(log, p.pid)
+    write(log, "   ")
+    write(log, line.text(&job.name))
+    write(log, "\n")
+}
+
+struct JobState { name: str, color: u8 }
+
+fn job_state(k: *Kernel, p: *user.Process) -> JobState {
+    if p.exited {
+        if p.status == 0 { return JobState { name: "Done", color: fb.OKAY } }
+        return JobState { name: "Failed", color: fb.ERROR }
+    }
+    if p.stopping { return JobState { name: "Stopping", color: fb.MUTED } }
+    if needs_keyboard(k, p) { return JobState { name: "Input", color: fb.VALUE } }
+    for i in sched.FIRST..COUNT {
+        let t = &k.queue.tasks[i]
+        if t.state == sched.Ready && process_at(k, t.process).transcript == p.transcript {
+            return JobState { name: "Running", color: fb.RUN }
+        }
+    }
+    JobState { name: "Waiting", color: fb.MUTED }
+}
+
+fn show_jobs(k: *Kernel) {
+    let log = &k.log
+    var found = false
+    var digits = zeroed(IntBuffer)
+    let n = format_int_text(&digits, k.next_pid).len
+    let width = if n > 3 { n } else { 3 }
+    for i in 0..k.jobs.len {
+        let job = &k.jobs[i]
+        let p = find_pid(k, job.pid)
+        if p == null { continue }
+        if !found {
+            for col in 3..width { write(log, " ") }
+            note(log, "PID   State      Last CPU   Program\n")
+            found = true
+        }
+        let pid = format_int_text(&digits, p.pid)
+        for col in pid.len..width { write(log, " ") }
+        write(log, pid)
+        write(log, "   ")
+        let state = job_state(k, p)
+        styled(log, state.name, state.color)
+        for col in state.name.len..11 { write(log, " ") }
+        if p.last_cpu < 0 { write(log, "-") } else { number(log, p.last_cpu) }
+        write(log, "          ")
+        write(log, line.text(&job.name))
+        if p.exited {
+            write(log, "   exit ")
+            number(log, p.status)
+        }
+        write(log, "\n")
+    }
+    if !found { note(log, "No background jobs.\n") }
+}
+
+fn show_output(log: *Log, job: *Job, live: bool) {
+    let text = capture.text(&job.output)
+    if text.len != 0 {
+        write(log, text)
+        if !live && log.partial { write(log, "\n") }
+    }
+    if job.output.truncated { note(log, "[output truncated at 16 KiB]\n") }
+    if job.compared > 0 { identical_report(log, job.compared) }
+}
+
+fn control_job(k: *Kernel, job: *Job, action: str) {
+    let log = &k.log
+    let p = find_pid(k, job.pid)
+    if p == null { panic(log, "Missing job process") }
+    if action == ":output" { show_output(log, job, false); return }
+    let foreground = action == ":fg"
+    if action == ":kill" && !p.exited { stop_process(p, 137, 9); collect(k) }
+    if foreground { show_output(log, job, !p.exited) }
+    let reported = job.compared != 0
+    wait_program(k, p, foreground)
+    if !p.exited {
+        if needs_keyboard(k, p) { note(log, "Job needs input. Use :fg PID.\n") }
+        else { note(log, "Stopped waiting. The job is still running.\n") }
+        return
+    }
+    if !foreground { show_output(log, job, false) }
+    else if job.compared != 0 && !reported { identical_report(log, job.compared) }
+    if log.partial { write(log, "\n") }
+    write(log, "PID ")
+    number(log, p.pid)
+    write(log, " exited with ")
+    number(log, p.status)
+    write(log, "\n")
+    p.pid = 0
+    job.pid = 0
+}
+
+fn job_command(k: *Kernel, name: str, arg: str) -> bool {
+    if name == ":bg" { start_job(k, arg); return true }
+    if name == ":jobs" {
+        if arg == "" { show_jobs(k) } else { problem(&k.log, "Use :jobs without arguments.\n") }
+        return true
+    }
+    if !commands.pid_command(name) { return false }
+    for i in 0..k.jobs.len {
+        let job = &k.jobs[i]
+        var buf = zeroed(IntBuffer)
+        if job.pid > 0 && arg == format_int_text(&buf, job.pid) {
+            control_job(k, job, name)
+            return true
+        }
+    }
+    problem(&k.log, "Choose a PID from :jobs.\n")
+    true
+}

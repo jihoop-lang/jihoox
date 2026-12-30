@@ -1,0 +1,92 @@
+// Each worker writes its own column across the same set of pages.
+// Compare :system before and after running this example.
+import std.arena { arena, alloc_slice, release }
+import std.atomic { exchange, load_acquire, store_release }
+import std.thread as thread
+import std.time as time
+
+const WORKERS = 8
+const PAGES = 64
+
+struct Team {
+    pages: [var][4096]u8
+    start: i64
+    lock: i64
+    mask: i64
+    count: i64
+}
+
+struct Worker { team: *Team, column: i64, ready: i64 }
+
+fn fill(w: *Worker) {
+    let team = w.team
+    let pages = team.pages
+    let column = w.column
+    if column < 0 || column >= WORKERS { return }
+    store_release(&w.ready, 1)
+    while load_acquire(&team.start) == 0 { asm { pause } }
+    if load_acquire(&team.start) < 0 { return }
+    for row in 0..pages.len {
+        if pages[row][column] != 0 { return }
+        pages[row][column] = (row + column + 1) as u8
+        let core = thread.current_cpu()
+        if core < 0 || core >= 63 { return }
+        // Keep only these two shared updates inside the lock.
+        while exchange(&team.lock, 1) != 0 { asm { pause } }
+        team.mask = team.mask | (1 << core)
+        team.count += 1
+        store_release(&team.lock, 0)
+        if row % 16 == 0 && time.sleep_ms(1) != 0 { return }
+    }
+}
+
+fn clocks() -> bool {
+    let wall = time.unix_ns()
+    let before = time.monotonic_ns()
+    if before < 0 || time.sleep_ms(10) != 0 || time.monotonic_ns() - before < 10000000 { return false }
+    // ENODATA means firmware could not supply a wall clock at boot.
+    if wall == -61 { println("No wall clock"); return true }
+    if wall < 0 || time.unix_ns() - wall < 10000000 { return false }
+    println("Clock advanced")
+    true
+}
+
+fn main() -> i64 {
+    if !clocks() { println("Clock check failed"); return 1 }
+    let cores = thread.cpu_count()
+    if cores < 1 { return 2 }
+    let memory = arena()
+    defer release(memory)
+    var team = zeroed(Team)
+    let pages = alloc_slice([4096]u8, memory, PAGES)
+    team.pages = pages
+    var handles = zeroed([WORKERS]thread.Thread)
+    var args = zeroed([WORKERS]Worker)
+    var complete = true
+    for i in 0..WORKERS {
+        args[i] = Worker { team: &team, column: i, ready: 0 }
+        let id = thread.spawn(&handles[i], &args[i], fill)
+        if id <= 0 { println("Cannot start worker", id); complete = false; break }
+    }
+    // Waiting for every worker also exercises preemption on one CPU.
+    let limit = time.millis() + 5000
+    for i in 0..WORKERS {
+        while complete && load_acquire(&args[i].ready) == 0 {
+            if time.millis() >= limit || time.sleep_ms(1) != 0 { complete = false }
+        }
+    }
+    store_release(&team.start, if complete { 1 } else { -1 })
+    for i in 0..WORKERS {
+        if thread.joinable(&handles[i]) && thread.join(&handles[i]) != 0 { complete = false }
+    }
+    if !complete || team.count != WORKERS * PAGES { println("Incomplete worker set"); return 3 }
+    for row in 0..pages.len {
+        for column in 0..WORKERS {
+            if pages[row][column] != (row + column + 1) as u8 { println("Page mismatch"); return 4 }
+        }
+    }
+    if cores > 1 && (team.mask & (team.mask - 1)) == 0 { println("Only one CPU ran workers"); return 5 }
+    let label = if cores == 1 { "CPU" } else { "CPUs" }
+    println(f"Parallel OK on {cores} {label}, mask {team.mask}, count {team.count}")
+    0
+}

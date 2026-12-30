@@ -1,0 +1,27 @@
+// Switch to one-key input and keep the settings local to this program.
+// Escape sequences from the arrow keys are printed one byte at a time.
+import std.terminal as terminal
+
+fn read_keys() -> i64 {
+    var byte: u8 = 0
+    println("Press keys to see their bytes. Press q to return.")
+    while true {
+        if terminal.wait_input(0, -1) != 1 { return 3 }
+        if terminal.read_input(0, &byte, 1) != 1 { return 4 }
+        if byte == 'q' { return 0 }
+        println("Key", byte as i64)
+    }
+    0
+}
+
+fn main() -> i64 {
+    var size = zeroed(terminal.Size)
+    if !terminal.is_terminal(0) || terminal.size(1, &size) != 0 { return 1 }
+    println(f"Terminal {size.cols} x {size.rows}")
+    var mode = zeroed(terminal.RawMode)
+    if terminal.raw(0, &mode) != 0 { return 2 }
+    let status = read_keys()
+    if terminal.restore(&mode) != 0 { return 5 }
+    println("Restored line input")
+    status
+}

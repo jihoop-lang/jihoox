@@ -1,0 +1,112 @@
+import std.testing { expect, expect_equal }
+import "../../src/kernel/schedule.jhp" as s
+import "../../src/kernel/timeout.jhp" as time
+
+// Two CPUs cannot claim one task and APs cannot claim the input worker.
+pub fn test_claim() {
+    var q = zeroed(s.Queue)
+    q.tasks[s.INPUT].state = s.Ready
+    q.tasks[s.INIT].state = s.Ready
+    s.start(&q.tasks[s.FIRST], 0, 10)
+    s.start(&q.tasks[s.FIRST + 1], 1, 11)
+    let a = s.take(&q, false)
+    let b = s.take(&q, false)
+    expect(a >= s.FIRST && b >= s.FIRST && a != b)
+    expect_equal(s.take(&q, false), s.IDLE)
+    expect_equal(s.take(&q, true), s.INPUT)
+    expect_equal(s.take(&q, true), s.INIT)
+    expect_equal(s.take(&q, true), s.IDLE)
+    if a >= s.FIRST && a < s.COUNT { q.tasks[a].active = false }
+    expect_equal(s.take(&q, true), a)
+}
+
+// A full queue refuses more threads until a slot is both empty and inactive.
+pub fn test_full() {
+    var q = zeroed(s.Queue)
+    for i in s.FIRST..s.COUNT {
+        expect_equal(s.vacant(&q), i)
+        s.start(&q.tasks[i], i, 500 + i)
+    }
+    expect_equal(s.vacant(&q), -1)
+    let t = &q.tasks[s.COUNT - 1]
+    t.active = true
+    t.state = s.Empty
+    expect_equal(s.vacant(&q), -1)
+    t.active = false
+    expect_equal(s.vacant(&q), s.COUNT - 1)
+    s.start(t, 7, 900)
+    expect(t.tid == 900 && t.process == 7 && t.resume == s.Complete)
+}
+
+// Matching futex addresses in other address spaces cannot wake each other.
+pub fn test_futex() {
+    var q = zeroed(s.Queue)
+    for i in 2..6 {
+        let t = &q.tasks[i]
+        s.start(t, if i == 5 { 2 } else { 1 }, i)
+        s.block(t, s.Futex, if i == 4 { 8 } else { 4 }, 10)
+    }
+    expect_equal(s.wake(&q, 1, s.Futex, 4, 0), 0)
+    expect_equal(s.wake(&q, 1, s.Futex, 4, 1), 1)
+    expect_equal(s.wake(&q, 1, s.Futex, 4, 8), 1)
+    s.tick(&q, 9)
+    expect(q.tasks[4].state == s.Futex && q.tasks[5].state == s.Futex)
+    s.tick(&q, 10)
+    expect(q.tasks[4].resume == s.FutexTimeout && q.tasks[5].resume == s.FutexTimeout)
+    expect(q.tasks[2].resume == s.Complete)
+    expect_equal(s.wake(&q, 2, s.Futex, 4, 1), 0)
+}
+
+// A console read cannot be woken by an elapsed sleep in the same process.
+pub fn test_waits() {
+    var q = zeroed(s.Queue)
+    for i in 2..6 { s.start(&q.tasks[i], 1, i) }
+    s.block(&q.tasks[2], s.Reading, 0, 0)
+    s.block(&q.tasks[3], s.Sleeping, 0, 5)
+    s.block(&q.tasks[4], s.Polling, 0, 6)
+    s.block(&q.tasks[5], s.Child, 42, 0)
+    s.tick(&q, 5)
+    expect_equal(s.take(&q, true), 3)
+    expect_equal(s.take(&q, true), s.IDLE)
+    expect_equal(s.wake(&q, 1, s.Child, 7, 1), 0)
+    expect_equal(s.wake(&q, 1, s.Child, 42, 1), 1)
+    expect(q.tasks[5].resume == s.Retry && q.tasks[3].resume == s.Complete)
+    s.tick(&q, 6)
+    expect(q.tasks[4].state == s.Ready && q.tasks[4].resume == s.Retry)
+    expect_equal(s.wake(&q, 1, s.Reading, 0, 1), 1)
+    expect(q.tasks[2].resume == s.Retry)
+}
+
+// Only a polling set that requests console input needs a foreground terminal.
+pub fn test_poll() {
+    var q = zeroed(s.Queue)
+    let t = &q.tasks[s.FIRST]
+    s.start(t, 1, 3)
+    s.block(t, s.Polling, 0, 5)
+    expect(!s.waits_for_input(t))
+    s.block(t, s.PollingInput, 0, 5)
+    expect(s.waits_for_input(t))
+    s.tick(&q, 5)
+    expect(!s.waits_for_input(t) && t.state == s.Ready && t.resume == s.Retry)
+}
+
+// Check fractional delays, invalid nanoseconds, saturation and the realtime epoch.
+pub fn test_time() {
+    expect_equal(time.deadline(8, 0, 0), 8)
+    expect_equal(time.deadline(8, 0, 1), 9)
+    expect_equal(time.deadline(8, 0, time.PERIOD), 9)
+    expect_equal(time.deadline(8, 0, time.PERIOD + 1), 10)
+    expect_equal(time.deadline(8, 1, 999999999), 208)
+    expect_equal(time.deadline(8, 1, 1000000000), -22)
+    expect_equal(time.deadline(8, -1, 0), -22)
+    expect_equal(time.deadline(8, 0x7fffffffffffffff, 0), 0x7fffffffffffffff)
+    expect_equal(time.deadline(0x7ffffffffffffffe, 0, 999999999), 0x7fffffffffffffff)
+    var ts = zeroed([2]i64)
+    expect_equal(time.clock(1, 999999999, 0, &ts[0]), 0)
+    expect_equal(ts[0], 1)
+    expect_equal(ts[1], time.PERIOD - 1)
+    expect_equal(time.clock(1, -1, 0, &ts[0]), -61)
+    expect_equal(time.clock(1, -1, 1, &ts[0]), 0)
+    expect_equal(ts[0], 0)
+    expect_equal(ts[1], time.PERIOD)
+}

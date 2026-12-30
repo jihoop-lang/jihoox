@@ -1,0 +1,67 @@
+// x86-64 terminal requests used by std.terminal. Each program keeps its
+// own saved settings. An interrupted program cannot leave init in raw mode.
+import std.bytes { copy_bytes, copy_into }
+import libjihoop.termios as term
+import "../drivers/keys.jhp" as keys
+
+const LINE_MODE: u32 = term.ICANON | term.ECHO | term.ISIG
+
+pub struct Mode { private settings: term.Termios, private valid: bool }
+
+pub fn raw(m: *Mode) -> bool { m.valid && (m.settings.c_lflag & term.ICANON) == 0 }
+
+pub fn signals(m: *Mode) -> bool { !m.valid || (m.settings.c_lflag & term.ISIG) != 0 }
+
+// The caller has checked the address and direction of the whole request.
+// The only supported input modes are the console line editor and the
+// one-byte noncanonical reads requested by std.terminal.raw.
+pub fn control(m: *Mode, op: i64, data: *u8, rows: i64, cols: i64) -> i64 {
+    if op == term.TIOCGWINSZ {
+        var win = zeroed(term.WinSize)
+        win.rows = if rows > 0 { rows as u16 } else { 24u16 }
+        win.cols = if cols > 0 { cols as u16 } else { 80u16 }
+        copy_bytes(data, &win as *u8, size_of(term.WinSize))
+        return 0
+    }
+    if op == term.TCGETS {
+        if !m.valid {
+            m.settings.c_iflag = term.ICRNL
+            m.settings.c_oflag = term.OPOST
+            m.settings.c_cflag = term.CS8
+            m.settings.c_lflag = LINE_MODE
+            m.settings.c_cc[term.VINTR] = 3
+            m.settings.c_cc[term.VERASE] = 127
+            m.settings.c_cc[term.VEOF] = 4
+            m.settings.c_cc[term.VMIN] = 1
+            m.valid = true
+        }
+        copy_bytes(data, &m.settings as *u8, size_of(term.Termios))
+        return 0
+    }
+    if op != term.TCSETS { return -25 }
+    var next = zeroed(term.Termios)
+    copy_bytes(&next as *u8, data, size_of(term.Termios))
+    let local = next.c_lflag & LINE_MODE
+    if local == 0 {
+        if next.c_cc[term.VTIME] != 0 || next.c_cc[term.VMIN] != 1 { return -22 }
+    } else if local != LINE_MODE { return -22 }
+    m.settings = next
+    m.valid = true
+    0
+}
+
+// Navigation keys have already been decoded from PS/2, USB or serial.
+// Return the same byte sequences to a raw reader on every input device.
+pub fn encode(ch: u8, out: [var]u8) -> i64 {
+    if ch == 0 || out.len == 0 { return 0 }
+    if ch < 128 {
+        out[0] = if ch == 10 { 13u8 } else { ch }
+        return 1
+    }
+    let sequences = ["\x1b[D", "\x1b[C", "\x1b[A", "\x1b[B", "\x1b[H", "\x1b[F", "\x1b[3~", "\x1b[5~", "\x1b[6~"]
+    let index = ch as i64 - keys.LEFT as i64
+    if index < 0 || index >= sequences.len { return 0 }
+    let bytes = str(sequences[index])
+    if !copy_into(out, bytes) { return 0 }
+    bytes.len
+}

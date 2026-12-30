@@ -1,6 +1,6 @@
 # Jihoox가 Jihoop을 실행하는 과정
 
-[English](../kernel.md) · [부팅](boot.md) · [메모리](memory.md) · [파일](files.md)
+[English](../kernel.md) · [부팅](boot.md) · [멀티코어](smp.md) · [메모리](memory.md) · [파일](files.md)
 
 `:kernel`을 입력하면 어떤 일이 일어나는지 따라가 봅시다. 호스트에서 `-O3`로
 빌드했다면 [init 스레드](../../src/kernel/init.jhp)가 다음 인수로 게스트
@@ -16,6 +16,11 @@
 init이 그 파일을 원본과 비교합니다. 현재 실행 중인 커널은 시스템이 종료될
 때까지 그대로 유지됩니다.
 
+`:bg :kernel`은 같은 검사를 백그라운드에서 실행하고 결과를
+`/background.efi`에 씁니다. `:jobs`로 PID를 찾은 다음 `:wait PID`로
+비교 결과를 볼 수 있습니다. [작업 관리자](../../src/kernel/jobs.jhp)는
+백그라운드 커널 빌드를 한 번에 하나씩 실행합니다.
+
 ## 프롬프트에서 프로세스까지
 
 [작업 공간](../../src/kernel/workspace.jhp)은 소스와 입력 기록을 커널 소유
@@ -24,6 +29,10 @@ init이 그 파일을 원본과 비교합니다. 현재 실행 중인 커널은 
 선언을 추가하고 3이면 `jihoop eval`로 식을 실행합니다. 오류가 있으면 기존
 세션이 남습니다. 컴파일러는 버퍼의 끝에서 EOF를 받습니다. 실행 파일을
 교체하면 표준 입력은 다시 [터미널](../../src/kernel/terminal.jhp)에 연결됩니다.
+
+Tab을 누르면 [명령 처리기](../../src/kernel/commands.jhp)가 호스트 REPL과
+같은 `std.repl` 스캐너로 현재 초안과 저장한 선언, 직접 가져온 모듈을
+살펴봅니다. 이름을 완성할 때는 컴파일러를 실행하거나 저장한 선언을 바꾸지 않습니다.
 
 ## EFI 진입부터 스케줄링까지
 
@@ -51,13 +60,23 @@ x2APIC 레지스터를 사용합니다. QEMU에서 이 경로를 시험하려면
 `[ok] Local APIC timer`가 표시되는지 확인하세요. 두 타이머 모두 인터럽트를
 전달하지 못하면 커널은 `No timer interrupt`를 출력하고 정지합니다.
 
-[라운드 로빈 스케줄러](../../src/kernel/schedule.jhp)는 init, 입력 스레드,
-포그라운드 프로그램 중 실행 가능한 작업을 차례로 고릅니다. init은 사용자
-프로그램이 끝날 때까지 쉽니다. 타이머가 울릴 때마다 입력 스레드가 자체
-스택에서 [xHCI 이벤트 링](usb.md)과 COM1을 읽고 실행권을 넘깁니다.
-PS/2 인터럽트도 변환한 문자를
-같은 큐에 넣습니다. 터미널 읽기가 커널 안에서 대기하는 동안에도 입력
-스레드가 동작합니다. 큐를 변경하는 동안 인터럽트는 꺼져 있습니다.
+[멀티코어 초기화 코드](smp.md)가 추가 CPU마다 독립 타이머를 설정합니다.
+모든 CPU가 하나의 [라운드 로빈 큐](../../src/kernel/schedule.jhp)에서
+사용자 스레드를 고릅니다. [실행 전환 코드](../../src/kernel/dispatch.jhp)가
+레지스터를 저장한 뒤에야 다른 CPU가 그 스레드를 맡을 수 있습니다. 사용자
+코드로 돌아가거나 유휴 상태로 들어가기 전에 커널 잠금을 풉니다. init과
+입력 스레드는 CPU 0에서만 실행합니다. CPU 0의 타이머가 울릴 때마다
+시간을 갱신하고 입력 스레드를 깨워 [xHCI 이벤트 링](usb.md)과 COM1을
+읽습니다. PS/2 인터럽트도 변환한 문자를 같은 큐에 넣습니다.
+
+프로세스 16개와 사용자 스레드 총 32개를 관리합니다. 읽기, 폴링, 자식
+종료 대기로 잠든 스레드는 레지스터 프레임과 대기 조건, 필요한 경우
+마감 시각을 보관합니다. 재개할 때 커널은 사용자 메모리를 다시 확인합니다.
+다른 CPU가 중간까지 실행한 커널 코드를 이어서 실행할 필요가 없습니다.
+키보드 입력은 포그라운드 작업만 받습니다. 백그라운드 작업은 자식들과
+함께 작업당 16KiB의 [출력 버퍼](../../src/process/output.jhp)를 씁니다.
+버퍼가 차면 이후 출력은 버리고 잘렸다고 표시합니다.
+[작업 관리](workspace.md#백그라운드에서-작업-실행하기)를 참고하세요.
 
 [어셈블리 진입 코드](../../src/arch/x86_64/trap.jhp)는 일반 레지스터와
 x87, SSE 상태를 저장한 뒤 Jihoop 함수를 호출합니다. 링 3에서 발생한
@@ -96,8 +115,11 @@ CR0 쓰기 보호와 실행 금지 비트를 사용합니다.
 
 ## 사용자 프로그램 ABI
 
-[ELF 로더](../../src/process/elf.jhp)는 Jihoop이 생성한 리틀 엔디언 x86-64
-정적 실행 파일을 지원합니다. [프로그램 헤더](https://gabi.xinuos.com/elf/07-pheader.html)를
+호스트에서 `jihoop build --offline --target jihoox program.jhp -o program`으로
+빌드할 수 있습니다. 게스트 컴파일러의 기본 대상은 `x86_64-jihoox`입니다.
+[ELF 로더](../../src/process/elf.jhp)는 호환되는 Linux 바이너리를 포함한
+리틀 엔디언 x86-64 정적 실행 파일을 지원합니다.
+[프로그램 헤더](https://gabi.xinuos.com/elf/07-pheader.html)를
 검사해 각 세그먼트가 서로 다른 페이지에 있고 읽을 수 있는지, 파일 오프셋과
 가상 주소의 페이지 내 위치가 같은지, 진입점이 실행 가능한 파일 내용에
 있는지 확인합니다. 스택 실행, 쓰기와 실행을 동시에 허용하는 세그먼트,
@@ -106,17 +128,31 @@ CR0 쓰기 보호와 실행 금지 비트를 사용합니다.
 `argc`, `argv`, `envp`, `AT_PAGESZ`, `AT_NULL`을 넣습니다. 인수와 환경 변수는
 각각 최대 64개이며 전체가 4KiB 한 페이지에 들어가야 합니다.
 
-[시스템 호출 처리기](../../src/process/user.jhp)는 RAX에서 Linux x86-64
-호출 번호를 읽고 RDI, RSI, RDX, R10, R8, R9에서 인수를 받습니다.
-[파일 연산](files.md), 종료, 프로세스 ID, 단조 시계, 읽고 쓸 수 있는
-전용 익명 `mmap`, `munmap`, `AT_EMPTY_PATH`와 파일 디스크립터를 사용하는
-`execveat`를 지원합니다. 지원하지 않는 호출은 `-ENOSYS`를 반환합니다.
+[시스템 호출 처리기](../../src/kernel/syscalls.jhp)는 RAX에서 호출 번호를
+읽고 RDI, RSI, RDX, R10, R8, R9에서 인수를 받습니다. 공통 호출은
+Linux x86-64와 같은 번호를 사용합니다. 지원하지 않는 호출은 `-ENOSYS`를 반환합니다.
+
+| 인터페이스 | 커널 동작 |
+| --- | --- |
+| `std.file`, `std.directory`, `std.terminal` | [RAM 파일, 콘솔 모드와 디스크립터 폴링](files.md)을 지원합니다. |
+| `std.time` | CPU 0이 단조 시계를 100Hz로 갱신합니다. 실제 시각은 부트 서비스 종료 전 [UEFI 시계](../../src/boot/clock.jhp)에서 읽습니다. 읽지 못했다면 `unix_ns()`가 `-61`을 반환합니다. 양수인 대기 시간은 타이머 주기 단위로 올림합니다. |
+| `std.thread` | `clone`은 표준 라이브러리의 스레드 공유 플래그 조합을 받습니다. 각 스레드에는 스택과 TID가 있습니다. `exit`는 TID를 0으로 바꾸고 futex 대기자를 깨웁니다. `exit_group`은 프로세스를 종료합니다. `getcpu`와 `sched_getaffinity`로 현재 CPU와 온라인 CPU 집합을 읽습니다. |
+| `std.process`, `std.task` | Jihoox의 `spawn` 호출(`0x4a580001`)은 실행 파일 경로, argv, envp, 작업 디렉터리, 디스크립터 3개와 플래그를 받습니다. `wait4`는 자식 PID와 선택 사항인 `WNOHANG`을 받습니다. `kill`로 자식을 조회하거나 종료합니다. |
+| `std.arena`와 스레드 스택 | 전용 익명 `mmap`, 접근 금지·읽기·읽기와 쓰기를 설정하는 `mprotect`, `munmap`을 지원합니다. 권한을 바꾸거나 페이지를 해제하기 전에 [다른 CPU가 해당 매핑의 사용을 멈춥니다](smp.md). |
+
+[자식 생성 코드](../../src/process/user.jhp)는 인수, 환경 변수, 파일, 실행
+이미지와 초기 스택을 확인한 뒤 PID를 공개합니다. 자식마다 주소 공간이
+있습니다. 한 프로세스 안의 스레드는 주소 공간과 열린 파일을 공유합니다.
+[정리 코드](../../src/kernel/lifecycle.jhp)는 부모가 종료될 때 남은 자손을
+종료하고 실행 중인 모든 스레드가 해당 페이지 테이블을 벗어날 때까지
+기다립니다. 자식의 종료 상태는 부모가 읽을 때까지 보관합니다.
 
 `jihoop run`과 `jihoop eval`은 메모리 파일에 ELF를 씁니다.
 [로더](../../src/process/loader.jhp)는 기존 프로그램이 넘긴 인수로 비활성
-주소 공간을 준비하고 검사가 끝난 뒤 실행 이미지를 교체합니다. 종료된
-프로그램을 정리하기 전에 커널 페이지 테이블로 전환합니다. init은 남은
-프레임 수가 실행 직전과 같은지 확인합니다. 복구할 수 없는 사용자 예외가
+주소 공간을 준비하고 검사가 끝난 뒤 `AT_EMPTY_PATH`를 지정한 `execveat`로
+실행 이미지를 교체합니다. 스레드가 여러 개인 프로세스에는 `-EBUSY`를
+반환합니다. 다른 프로그램이 없는 상태에서 시작한 포그라운드 프로그램이
+종료되면 init이 남은 프레임 수가 실행 직전과 같은지 확인합니다. 복구할 수 없는 사용자 예외가
 발생하면 해당 작업을 상태 코드 `128 + 벡터 번호`로 종료합니다. 커널 예외가
 발생하면 벡터와 명령 포인터를 출력하고 정지합니다.
 
@@ -124,20 +160,24 @@ CR0 쓰기 보호와 실행 금지 비트를 사용합니다.
 
 ```sh
 jihoop test --offline -O3 elf/reject regions/capacity input/round_robin
-jihoop test --offline -O3 guest/compiler
+jihoop test --offline -O3 scheduler terminal guest/compiler guest/smp
 jihoop test --offline -O0 guest/headless
-jihoop test --offline -O3 interactive/disk interactive/usb interactive/usb_serial
+jihoop test --offline -O3 interactive/jobs interactive/disk interactive/usb interactive/usb_serial
 ```
 
 [게스트 테스트](../../tests/cases/guest.jhp)는 일반 볼륨과 같은 커널로
-부팅합니다. 테스트 모드는 [페이지 예제](../../root/examples/memory.jhp)를
-실행한 뒤 링 3에서 의도적으로 잘못된 명령어를 실행합니다. 예외에서 복구한
+부팅합니다. 테스트 모드는 [요구 페이징](../../root/examples/memory.jhp),
+[작업 스레드](../../root/examples/parallel.jhp), [공유 페이지 재사용](../../root/examples/remap.jhp),
+[자식 프로세스](../../root/examples/processes.jhp)를 확인합니다.
+이어서 링 3에서 의도적으로 잘못된 명령어를 실행합니다. 예외에서 복구한
 뒤 식을 계산하고 다시 빌드한 EFI의 바이트를 비교합니다. 성공하면 QEMU
 디버그 종료 장치에 16을 쓰고 호스트는 종료 코드 33을 확인합니다.
-[대화형 테스트](../../tests/cases/interactive.jhp)는 독립 FAT 디스크로
-부팅해 COM1 출력을 읽습니다. PS/2와 USB 키보드로 입력 편집, 컴파일 오류 후
+[대화형 테스트](../../tests/cases/interactive.jhp)는 COM1 출력을 읽습니다.
+FAT 디스크 테스트는 PS/2와 USB 키보드로 입력 편집, 컴파일 오류 후
 복구와 표준 입력을 확인합니다. 키보드 없이 USB에서 부팅해 시리얼로 선언 유지와
-편집기도 검사합니다. 세 테스트 모두 `:shutdown`을 확인한 후 ACPI로 QEMU가
+편집기도 검사합니다. 작업 테스트는 재빌드 중 함수 자동완성, 입력 대기 작업의
+포그라운드 전환, 대기 취소, 원시 키 입력과 무한 루프 중단을 확인합니다.
+모든 대화형 테스트는 `:shutdown`을 확인한 후 ACPI로 QEMU가
 종료될 때까지 기다립니다.
 
 `:kernel` 결과에는 빌드 중 시스템 호출 횟수, 처음 접근할 때 할당한 누적

@@ -1,0 +1,45 @@
+// Sample firmware once before handoff. The kernel advances that sample
+// with its own timer and never borrows firmware state or code.
+import libjihoop.uefi as efi
+
+fn days_through(year: i64) -> i64 {
+    365 * year + year / 4 - year / 100 + year / 400
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    if month == 2 {
+        if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { return 29 }
+        return 28
+    }
+    if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
+}
+
+// UEFI 2.10 section 8.3 defines UTC = local time + TimeZone. A DST
+// adjustment is already reflected in those values. On machines without
+// a declared zone, Jihoox treats the hardware clock as UTC.
+pub fn unix_ns(t: efi.Time) -> i64 {
+    let year = t.year as i64
+    let month = t.month as i64
+    let day = t.day as i64
+    let zone = if t.timezone == efi.UNSPECIFIED_TIMEZONE { 0 } else { t.timezone as i64 }
+    if year < 1900 || year > 9999 || month < 1 || month > 12 || day < 1 ||
+        day > days_in_month(year, month) || t.hour > 23 || t.minute > 59 || t.second > 59 ||
+        t.nanosecond >= 1000000000 || zone < -1440 || zone > 1440 ||
+        t.daylight > (efi.TIME_ADJUST_DAYLIGHT | efi.TIME_IN_DAYLIGHT) { return -1 }
+    var days = days_through(year - 1) - days_through(1969) + day - 1
+    for m in 1..month { days += days_in_month(year, m) }
+    let minutes = (days * 24 + t.hour as i64) * 60 + t.minute as i64 + zone
+    let seconds = minutes * 60 + t.second as i64
+    let fraction = t.nanosecond as i64
+    if seconds < 0 || seconds > (0x7fffffffffffffff - fraction) / 1000000000 { return -1 }
+    seconds * 1000000000 + fraction
+}
+
+pub fn now(system: *efi.SystemTable) -> i64 {
+    if system == null || system.header.signature != efi.SYSTEM_TABLE_SIGNATURE { return -1 }
+    let runtime = system.runtime_services
+    if runtime == null || runtime.get_time == null { return -1 }
+    var value = zeroed(efi.Time)
+    if runtime.get_time(&value, null) != efi.SUCCESS { return -1 }
+    unix_ns(value)
+}

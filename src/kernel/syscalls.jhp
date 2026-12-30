@@ -1,0 +1,189 @@
+// Process and thread calls are serialized with task publication and wakeups.
+// A frame in a sleeping slot contains the syscall arguments or the final
+// return value, according to Task.resume.
+fn spawn_process(k: *Kernel, parent: *user.Process, f: *trap.Frame) -> i64 {
+    if f.r9 != 0 && f.r9 != SPAWN_GROUP { return -22 }
+    let slot = vacant_process(k)
+    let index = sched.vacant(&k.queue)
+    if slot < 0 || index < sched.FIRST || index >= COUNT || k.next_pid >= 0x7fffffff { return -11 }
+    let p = process_at(k, slot)
+    let top = k.frames[index] as i64 + size_of(trap.Frame)
+    let pid = user.spawn(p, parent, k.next_pid + 1, f, top, f.r9 == SPAWN_GROUP)
+    if pid <= 0 { return pid }
+    k.next_pid = pid
+    sched.start(&k.queue.tasks[index], slot, pid)
+    pid
+}
+
+fn wait_child(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame) -> i64 {
+    if f.r10 != 0 || (f.rdx != 0 && f.rdx != 1) { return -22 }
+    let child = find_pid(k, f.rdi)
+    if child == null || child.parent != p.pid { return -10 }
+    if f.rsi != 0 && !paging.access(&p.space, f.rsi, 4, true) { return -14 }
+    if !child.exited {
+        if f.rdx == 0 { sched.block(t, sched.Child, child.pid, 0) }
+        return 0
+    }
+    if f.rsi != 0 {
+        let status = if child.signal != 0 { child.signal } else { child.status << 8 }
+        *(f.rsi as *i32) = status as i32
+    }
+    child.pid = 0
+    f.rdi
+}
+
+fn signal_child(k: *Kernel, p: *user.Process, target: i64, signal: i64) -> i64 {
+    if signal != 9 && signal != 15 && signal != 0 { return -22 }
+    if target < -0x7fffffff || target == 0 { return -3 }
+    let child = find_pid(k, if target < 0 { -target } else { target })
+    if child == null || child.exited { return -3 }
+    if child.parent != p.pid { return -1 }
+    if target < 0 && child.group != -target { return -3 }
+    if signal != 0 {
+        stop_process(child, 128 + signal, signal)
+        collect(k)
+    }
+    0
+}
+
+// std.thread supplies an aligned stack, a parent TID location and a
+// clear-on-exit word. The worker resumes just after SYSCALL with RAX=0.
+fn clone_thread(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame) -> i64 {
+    if f.rdi != THREAD_FLAGS || f.r8 != 0 || f.rsi < 16 || (f.rsi & 15) != 0 ||
+        (f.rdx & 3) != 0 || (f.r10 & 3) != 0 { return -22 }
+    let index = sched.vacant(&k.queue)
+    if index < sched.FIRST || index >= COUNT || k.next_pid >= 0x7fffffff { return -11 }
+    if !paging.access(&p.space, f.rsi - 16, 16, true) ||
+        !paging.access(&p.space, f.rdx, 4, true) || !paging.access(&p.space, f.r10, 4, true) { return -14 }
+    k.next_pid += 1
+    let tid = k.next_pid
+    let child = k.frames[index]
+    *child = *f
+    child.rsp = f.rsi
+    child.rax = 0
+    *(f.rdx as *i32) = tid as i32
+    let task = &k.queue.tasks[index]
+    sched.start(task, t.process, tid)
+    task.clear_tid = f.r10
+    p.threads += 1
+    tid
+}
+
+fn exit_thread(k: *Kernel, p: *user.Process, t: *sched.Task, status: i64) {
+    let addr = t.clear_tid
+    if addr != 0 && paging.access(&p.space, addr, 4, true) {
+        *(addr as *i32) = 0
+        sched.wake(&k.queue, t.process, sched.Futex, addr, 1);
+    }
+    p.threads -= 1
+    t.state = sched.Empty
+    if p.threads == 0 { stop_process(p, status & 255, 0) }
+}
+
+fn deadline(k: *Kernel, p: *user.Process, address: i64) -> i64 {
+    if address == 0 { return 0 }
+    if !paging.access(&p.space, address, 16, false) { return -14 }
+    let ts = address as *i64
+    time.deadline(k.ticks, ts[0], ts[1])
+}
+
+fn futex(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame) -> i64 {
+    let addr = f.rdi
+    if (addr & 3) != 0 { return -22 }
+    if !paging.access(&p.space, addr, 4, false) { return -14 }
+    let op = f.rsi & (-1 ^ 128)
+    if op == 1 {
+        if f.rdx < 0 || f.rdx > 0x7fffffff { return -22 }
+        return sched.wake(&k.queue, t.process, sched.Futex, addr, f.rdx)
+    }
+    if op != 0 { return -38 }
+    let until = deadline(k, p, f.r10)
+    if until < 0 { return until }
+    if *(addr as *u32) != f.rdx as u32 { return -11 }
+    if f.r10 != 0 && until <= k.ticks { return -110 }
+    sched.block(t, sched.Futex, addr, until)
+    0
+}
+
+fn poll(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, retry: bool) -> i64 {
+    if f.r10 != 0 || f.rsi < 0 || f.rsi > 64 { return -22 }
+    let until = if retry { t.deadline } else { deadline(k, p, f.rdx) }
+    if until < 0 { return until }
+    let n = f.rsi
+    var state = sched.Sleeping
+    if n > 0 {
+        if !paging.access(&p.space, f.rdi, n * size_of(PollEntry), true) { return -14 }
+        let result = fs.poll(&p.files, f.rdi as *PollEntry, n, user.readable(p))
+        if result.ready != 0 { return result.ready }
+        state = if result.console { sched.PollingInput } else { sched.Polling }
+    }
+    if f.rdx != 0 && until <= k.ticks { return 0 }
+    sched.block(t, state, 0, until)
+    if sched.waits_for_input(t) && k.waiting != 0 && k.foreground == 0 {
+        k.queue.tasks[sched.INIT].state = sched.Ready
+    }
+    0
+}
+
+fn processor_info(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, core: i64) -> i64 {
+    if f.rax == linux.LINUX_NR_GETCPU {
+        if f.rdi != 0 && !paging.access(&p.space, f.rdi, 4, true) { return -14 }
+        if f.rsi != 0 && !paging.access(&p.space, f.rsi, 4, true) { return -14 }
+        if f.rdi != 0 { *(f.rdi as *u32) = core as u32 }
+        if f.rsi != 0 { *(f.rsi as *u32) = 0 }
+        return 0
+    }
+    if f.rdi != 0 && f.rdi != t.tid && f.rdi != p.pid { return -3 }
+    if f.rsi < 8 || (f.rsi & 7) != 0 { return -22 }
+    if !paging.access(&p.space, f.rdx, 8, true) { return -14 }
+    *(f.rdx as *i64) = (1 << k.machine.count) - 1
+    8
+}
+
+// A non-running thread has no cached user translations. Stop all running
+// peers at kernel entry before freeing or restricting a mapping. They
+// publish in_kernel before taking the lock and reload CR3 after acquiring
+// it, so a timer interrupt suffices even for a CPU-bound peer.
+fn quiesce(k: *Kernel, slot: i64, core: i64) {
+    for i in 0..k.cores.len {
+        if i == core { continue }
+        let peer = &k.cores[i]
+        let index = peer.current
+        if index < sched.FIRST || index >= COUNT || k.queue.tasks[index].process != slot { continue }
+        while cpu.load_acquire(&peer.in_kernel) == 0 { cpu.pause() }
+        peer.flush = true
+    }
+}
+
+fn service(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, core: i64, retry: bool) -> i64 {
+    let nr = f.rax
+    if nr == linux.LINUX_NR_EXIT_GROUP { stop_process(p, f.rdi & 255, 0); return 0 }
+    if nr == linux.LINUX_NR_EXIT { exit_thread(k, p, t, f.rdi); return 0 }
+    if nr == linux.LINUX_NR_GETTID { return t.tid }
+    if nr == linux.LINUX_NR_GETCPU || nr == linux.LINUX_NR_SCHED_GETAFFINITY {
+        return processor_info(k, p, t, f, core)
+    }
+    if nr == NR_SPAWN { return spawn_process(k, p, f) }
+    if nr == linux.LINUX_NR_WAIT4 { return wait_child(k, p, t, f) }
+    if nr == linux.LINUX_NR_KILL { return signal_child(k, p, f.rdi, f.rsi) }
+    if nr == linux.LINUX_NR_CLONE { return clone_thread(k, p, t, f) }
+    if nr == linux.LINUX_NR_FUTEX { return futex(k, p, t, f) }
+    if nr == linux.LINUX_NR_PPOLL { return poll(k, p, t, f, retry) }
+    if p.threads > 1 && (nr == linux.LINUX_NR_MUNMAP || nr == linux.LINUX_NR_MPROTECT) {
+        quiesce(k, t.process, core)
+    }
+    let result = user.service(p, f, k.ticks, k.unix_start)
+    if nr == linux.LINUX_NR_READ && result == -11 {
+        sched.block(t, sched.Reading, 0, 0)
+        if k.waiting != 0 && k.foreground == 0 { k.queue.tasks[sched.INIT].state = sched.Ready }
+    }
+    result
+}
+
+fn syscall_entry(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, core: i64) {
+    let retry = t.resume == sched.Retry
+    if !retry { p.calls += 1 }
+    t.resume = sched.Complete
+    let value = service(k, p, t, f, core, retry)
+    if t.resume != sched.Retry { f.rax = value }
+}

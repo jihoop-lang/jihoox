@@ -33,7 +33,7 @@ fn memfd(p: *Process, address: i64, flags: i64) -> i64 {
             return -22
         }
         let options = if flags == 1 { O_RDWR | O_CLOEXEC } else { O_RDWR }
-        p.handles[fd] = Handle { node: retain(n), flags: options, pos: 0 }
+        p.handles[fd] = Handle { node: retain(n), flags: options, pos: 0, shared: null }
         return fd
     }
     -24
@@ -62,7 +62,7 @@ fn open(p: *Process, dirfd: i64, path: i64, flags: i64, mode: i64) -> i64 {
             if n == null { return -28 }
         }
         if (flags & O_TRUNC) != 0 && (flags & O_PATH) == 0 { truncate(p.volume, n) }
-        p.handles[fd] = Handle { node: retain(n), flags, pos: 0 }
+        p.handles[fd] = Handle { node: retain(n), flags, pos: 0, shared: null }
         return fd
     }
     -24
@@ -70,14 +70,23 @@ fn open(p: *Process, dirfd: i64, path: i64, flags: i64, mode: i64) -> i64 {
 
 fn close(p: *Process, h: *Handle) -> i64 {
     if h == null { return -9 }
+    if h.shared != null {
+        h.shared.refs -= 1
+        if h.shared.refs == 0 { heap.free(p.volume.mem, h.shared as *u8); }
+    }
     release(p.volume, h.node)
     *h = zeroed(Handle)
     0
 }
 
+fn cursor(h: *Handle) -> *i64 {
+    if h.shared != null { return &h.shared.pos }
+    &h.pos
+}
+
 fn read(p: *Process, h: *Handle, address: i64, count: i64, offset: i64, advance: bool) -> i64 {
     if h == null || (h.flags & O_ACCMODE) == O_WRONLY { return -9 }
-    let pos = if advance { h.pos } else { offset }
+    let pos = if advance { *cursor(h) } else { offset }
     if count < 0 || pos < 0 { return -22 }
     if directory(h.node) { return -21 }
     if count == 0 { return 0 }
@@ -92,7 +101,7 @@ fn read(p: *Process, h: *Handle, address: i64, count: i64, offset: i64, advance:
     let bytes = if count < available { count } else { available }
     if !allowed(p, address, bytes, true) { return -14 }
     copy_bytes(address as *u8, h.node.data + pos, bytes)
-    if advance { h.pos += bytes }
+    if advance { *cursor(h) = pos + bytes }
     bytes
 }
 
@@ -121,14 +130,14 @@ fn write(p: *Process, h: *Handle, fd: i64, address: i64, count: i64) -> i64 {
         if !allowed(p, address, count, false) || address == 0 { return -14 }
         return p.output(p.context, fd, slice_from(address as *u8, count))
     }
-    let at = if (h.flags & O_APPEND) != 0 { n.len } else { h.pos }
+    let at = if (h.flags & O_APPEND) != 0 { n.len } else { *cursor(h) }
     let end = bounded_end(at, count, FILE_MAX)
     if end < 0 { return -27 }
     if !allowed(p, address, count, false) { return -14 }
     if !reserve(p.volume, n, end) { return -28 }
     copy_bytes(n.data + at, address as *u8, count)
-    h.pos = end
-    if h.pos > n.len { n.len = h.pos }
+    *cursor(h) = end
+    if end > n.len { n.len = end }
     count
 }
 
@@ -136,9 +145,44 @@ fn seek(p: *Process, h: *Handle, offset: i64, origin: i64) -> i64 {
     if h == null { return -9 }
     if h.node == &p.volume.console { return -29 }
     if origin < 0 || origin > 2 { return -22 }
-    let base = if origin == 1 { h.pos } else if origin == 2 { h.node.len } else { 0 }
+    let base = if origin == 1 { *cursor(h) } else if origin == 2 { h.node.len } else { 0 }
     if offset < -base { return -22 }
     if offset > FILE_MAX - base { return -27 }
-    h.pos = base + offset
-    h.pos
+    *cursor(h) = base + offset
+    base + offset
+}
+
+// The destination must be vacant. Console streams have no seek offset.
+fn duplicate(v: *Volume, h: *Handle, dest: *Handle, cloexec: bool) -> i64 {
+    if h.node != &v.console && h.shared == null {
+        let shared = heap.alloc(v.mem, size_of(Cursor)) as *Cursor
+        if shared == null { return -28 }
+        shared.pos = h.pos
+        shared.refs = 1
+        h.shared = shared
+    }
+    if h.shared != null { h.shared.refs += 1 }
+    let flags = if cloexec { h.flags | O_CLOEXEC } else { h.flags & (-1 ^ O_CLOEXEC) }
+    *dest = Handle { node: retain(h.node), flags, pos: 0, shared: h.shared }
+    0
+}
+
+fn fcntl(p: *Process, h: *Handle, command: i64, arg: i64) -> i64 {
+    if h == null { return -9 }
+    if command == 1 { return ((h.flags & O_CLOEXEC) != 0) as i64 } // F_GETFD
+    if command == 2 {
+        if (arg & 1) == 0 { h.flags = h.flags & (-1 ^ O_CLOEXEC) }
+        else { h.flags = h.flags | O_CLOEXEC }
+        return 0
+    }
+    if command == 3 { return h.flags & (O_ACCMODE | O_APPEND | O_NONBLOCK | O_PATH) }
+    if command != 0 && command != 1030 { return -22 }
+    if arg < 0 || arg >= p.handles.len { return -22 }
+    for fd in 0..p.handles.len {
+        if fd < arg || p.handles[fd].node != null { continue }
+        let status = duplicate(p.volume, h, &p.handles[fd], command == 1030)
+        if status < 0 { return status }
+        return fd
+    }
+    -24
 }

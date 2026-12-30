@@ -11,15 +11,21 @@ Jihoox에서 커널을 다시 빌드해 바이트 단위로 비교할 수 있도
 볼륨에 두세요. 펌웨어가 EFI 이미지를 불러오면 Jihoox가 나중에 컴파일러를
 사용자 프로세스로 실행합니다.
 
-[빌드 준비 단계](../../tools/stage.jhp)에서는 별도 디렉터리에 파일 두 개를
-먼저 만듭니다. 두 파일이 준비되면 빌드가 관리하는 `out/esp` 디렉터리를
-교체합니다. 다시 빌드해도 유지할 게스트 파일은 `root/`에 두세요.
+[빌드 준비 단계](../../tools/stage.jhp)에서는 커널 소스와 호스트 라이브러리를
+별도 디렉터리에 복사한 뒤 EFI 이미지를 컴파일합니다. [패커](../../tools/pack.jhp)도
+기본적으로 같은 복사본을 사용합니다. 컴파일 직후 원본을 편집해도
+`:kernel`에서 읽을 소스가 바뀌지 않습니다. 부팅 파일 두 개가 준비되면
+`out/esp` 디렉터리를 교체합니다. 다시 빌드해도 유지할 게스트 파일은 `root/`에 두세요.
 이미지 타깃은 32MiB FAT 디스크까지 준비한 뒤 결과물을 교체합니다.
 
-게스트에는 기본적으로 빌드를 실행한 컴파일러와 그 옆의 라이브러리 또는
-`JIHOOP_LIB`로 지정한 라이브러리가 들어갑니다. 다른 조합을 시험하려면
-`JIHOOX_COMPILER`와 `JIHOOX_LIB`를 설정합니다. 재빌드 결과가 바이트 단위로
-같으려면 호스트와 게스트의 컴파일러와 라이브러리 버전을 맞추세요.
+[빌드 도구](../../tools/media.jhp)는 기본적으로 `compiler/main.jhp`를
+`x86_64-jihoox` 대상으로 `-O3` 옵션을 써서 교차 컴파일합니다. 호스트
+컴파일러가 쓰는 라이브러리 옆에서 소스를 찾고 같은 라이브러리를 게스트에
+넣습니다. `JIHOOP_LIB`로 라이브러리 경로를 지정할 수 있습니다.
+소스가 없는 환경에서는 Jihoox용으로 빌드한 컴파일러 경로를
+`JIHOOX_COMPILER`로 지정하세요. 게스트 라이브러리는 `JIHOOX_LIB`로
+바꿀 수 있습니다. 커널 재빌드 결과가 바이트 단위로 같으려면 호스트와
+게스트의 도구를 같은 리비전으로 맞추세요.
 
 ## 부팅해 보기
 
@@ -34,7 +40,8 @@ jihoop build --offline -O3
 jihoop build boot --offline -O3 -- -display none
 ```
 
-두 번째 명령은 부팅 파일을 준비하고 QEMU에서 x86-64 CPU 하나로 부팅합니다.
+두 번째 명령은 부팅 파일을 준비하고 QEMU에서 x86-64 CPU 두 개로 부팅합니다.
+`--` 뒤에 `-smp 1`이나 `-smp 4`를 추가해 [CPU 수](smp.md)를 바꿀 수 있습니다.
 부팅 볼륨은 읽기 전용입니다. 에뮬레이터는 변수 저장소의 임시 사본을 씁니다.
 프레임버퍼를 창으로 보려면 `-- -display none`을 빼세요.
 `--` 뒤에 `-vga none`도 추가하면 그래픽 장치 없이 시리얼만으로 부팅할 수 있습니다.
@@ -66,7 +73,9 @@ QEMU와 OVMF에서 서명 없는 EFI 이미지를 테스트합니다.
    펌웨어에 10ms 지연을 요청하고 전후로 타임스탬프 카운터를 읽어
    [타이머 보정](kernel.md)에 씁니다. ACPI 루트 포인터가 있으면 기록합니다.
    ACPI 2.0 이상 테이블을 먼저 찾고 없으면 ACPI 1.0을 찾습니다.
-   커널은 페이지 테이블을 교체하기 전에 [ACPI 종료 정보](usb.md#전원-끄기)를 검사합니다.
+   ACPI가 있으면 [다른 CPU를 가동](smp.md)하기 위해 640 KiB 아래에 한 페이지를
+   요청합니다. 커널은 페이지 테이블을 교체하기 전에 CPU ID와
+   [ACPI 종료 정보](usb.md#전원-끄기)를 검사합니다.
 3. [메모리 맵과 현재 키](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html)를
    얻습니다. 맵과 아카이브는 `AllocateMaxAddress`로 할당하며 마지막 바이트의
    최대 주소를 `0xffffffff`로 지정합니다. 두 영역은 16 MiB 이상 4 GiB 미만에,
@@ -119,5 +128,5 @@ QEMU와 OVMF에서 서명 없는 EFI 이미지를 테스트합니다.
 
 ```sh
 jihoop test boot/handoff boot/map_error
-jihoop test --offline -O3 boot framebuffer
+jihoop test --offline -O3 boot framebuffer media/snapshot
 ```

@@ -1,26 +1,25 @@
 # Jihoox
 
-[한국어](README.ko.md) · [Workspace](docs/workspace.md) · [Boot](docs/boot.md) · [USB](docs/usb.md) · [Kernel](docs/kernel.md) · [Memory](docs/memory.md) · [Files](docs/files.md)
+[한국어](README.ko.md) · [Workspace](docs/workspace.md) · [Multicore](docs/smp.md) · [Boot](docs/boot.md) · [USB](docs/usb.md) · [Kernel](docs/kernel.md) · [Memory](docs/memory.md) · [Files](docs/files.md)
 
 Jihoox is an experimental x86-64 kernel written in Jihoop. Boot into a
 Jihoop prompt, define functions and edit programs on the RAM disk. Run
-`:kernel` to rebuild the running kernel and compare every byte with the
-original EFI image.
+`:bg :kernel` to rebuild the kernel in the background while you work.
+Jihoox compares every byte with the original EFI image.
 
-![A Jihoox session with declarations, a directory listing and an interactive program](docs/boot.png)
+![Jihoox in QEMU completing twice, running eight workers on four CPUs and comparing a background kernel build](docs/boot.png)
 
 The firmware starts a single EFI application. After `ExitBootServices`,
-Jihoox owns the processor, page tables, console and RAM filesystem. It
-loads the ordinary static x86-64 Linux build of Jihoop as a ring 3
-process and implements the subset of system calls that the compiler uses.
-All kernel code, including the small inline assembly blocks for x86-64,
-builds with the Jihoop toolchain.
+Jihoox manages the CPUs, page tables, console and RAM filesystem. It runs
+the Jihoop compiler and your programs in ring 3. User threads can run in
+parallel on up to eight logical CPUs. The kernel, its x86-64 assembly
+and the guest compiler all build with Jihoop.
 
 ## Boot from the workspace
 
 Use an x86-64 Linux host with adjacent `jihoop` and `jihoox` checkouts.
-The kernel uses Jihoop’s x86-64 I/O instructions, `std.repl` and the
-UEFI `Stall` binding. Build the matching compiler from the workspace root.
+This version uses [Jihoop 0.28.0](https://github.com/jihoop-lang/jihoop/tree/v0.28.0)
+to build the kernel and guest compiler. From the workspace root, run
 
 ```sh
 ./jihoop/bootstrap/stage1
@@ -29,8 +28,10 @@ cd jihoox
 jihoop build --offline -O3
 ```
 
-This creates `out/esp/EFI/BOOT/BOOTX64.EFI` and `JIHOOX.FS`. Keep the
-two together. To run them, install QEMU for x86-64 and OVMF. The default
+The [media builder](docs/boot.md) targets `x86_64-uefi` for the kernel
+and cross-compiles the guest compiler with `--target jihoox`. Guest programs
+default to `x86_64-jihoox`. Keep `out/esp/EFI/BOOT/BOOTX64.EFI` and
+`JIHOOX.FS` together. To run them, install QEMU for x86-64 and OVMF. The default
 firmware files are `/usr/share/OVMF/OVMF_CODE_4M.fd` and
 `/usr/share/OVMF/OVMF_VARS_4M.fd`. Set `OVMF_CODE`, `OVMF_VARS` or
 `QEMU_SYSTEM_X86_64` to override those paths. The emulator uses a
@@ -40,8 +41,9 @@ temporary variable store and a read-only boot volume.
 jihoop build boot --offline -O3
 ```
 
-For a terminal-only host, append `-- -display none`. Add `-vga none` to
-boot without a framebuffer. QEMU uses one virtual CPU, 512 MiB and TCG.
+QEMU uses two virtual CPUs, 512 MiB and TCG by default. For a four-CPU
+serial session, run `jihoop build boot --offline -O3 -- -smp 4 -display none`.
+Add `-vga none` to boot without a framebuffer.
 To create a standalone 32 MiB FAT disk with mtools, run
 `jihoop build image --offline -O3`. This publishes `out/jihoox.img`.
 
@@ -60,15 +62,26 @@ Use a directly attached USB HID boot keyboard on xHCI, PS/2 or COM1.
 Type these lines at `jihoox>`, pressing Enter after each one.
 
 ```text
-let x = 6
-x * 7
+:bg :kernel
 fn twice(n) = n + n
-twice(x)
 ```
 
-The two expressions print `42` and `12`. Up and Down recall earlier input.
-Tab completes commands and paths. Run `:help` for the [command guide](docs/workspace.md)
-and `:log` for the startup checks.
+Type `twi`, press **Tab**, then type `(21)` and press **Enter** to see
+`42`. Press **Tab** just after `(` to see the signature. Use **Ctrl+R**
+to search history and **Right** to accept a suggestion. Tab also completes
+module members, fields, commands and paths.
+
+Run `:jobs`. Type `:wait` followed by a space and **Tab** to fill in
+the job's PID. Press **Enter** to see the kernel comparison and exit
+status. `:system` shows a switch count for each CPU. See the
+[workspace guide](docs/workspace.md) for job control and editing.
+
+| Try at the prompt | What to look for |
+| --- | --- |
+| `:run /examples/parallel.jhp` | Eight workers update 512 bytes. The CPU mask shows where they ran. |
+| `:run /examples/processes.jhp` | A child receives input, another returns 42 and a timed child is stopped. |
+| `:bg /examples/counter.jhp` | Read progress with `:output PID`, then use `:kill PID` or `:wait PID`. |
+| `:run /examples/keys.jhp` | Inspect raw navigation keys. Press **q** to restore line input. |
 
 Open `:edit /examples/greet.jhp` and press **Ctrl+R**. Enter your name at
 `Name>` and keep editing. **Ctrl+S** saves to RAM and **Esc** returns to
@@ -83,26 +96,30 @@ cancels. `:system` reports ACPI support. All edits are lost on shutdown.
 jihoop test --groups
 jihoop test --offline -O3 elf/image regions/holes input/scancodes
 jihoop test --offline -O3 workspace editor framebuffer acpi
-jihoop test --offline -O3 guest/compiler
+jihoop test --offline -O3 guest/compiler guest/smp
 jihoop test --offline -O0 guest/headless
-jihoop test --offline -O3 interactive/disk interactive/usb interactive/usb_serial
+jihoop test --offline -O3 interactive/jobs interactive/disk interactive/usb interactive/usb_serial
 ```
 
-The two guest tests require QEMU and OVMF. They exercise page reuse,
-timer preemption, recovery from a ring 3 exception and the kernel rebuild.
-The headless machine uses 256 MiB. The interactive tests also use mtools
-and exercise PS/2, USB keyboards and serial input. For independent
+The guest tests require QEMU and OVMF. They exercise page reuse, timer
+preemption, threads, child processes, ring 3 fault recovery and the kernel
+rebuild. They cover one CPU with 256 MiB, two CPUs with graphics and four
+CPUs with the PIT disabled. The FAT disk tests also use mtools. For independent
 proof replay, build `jproof` with `jihoop -C ../jihoop build jproof --offline`
 and run `jihoop ci proofs --offline`. See the [proof scope](docs/memory.md)
 and the [job list](ci.jhp).
 
 ## Current limits
 
-Jihoox is tested with QEMU and OVMF. The EFI image is unsigned.
-There is one foreground user process. The ELF loader and syscall interface
-support the static Jihoop toolchain and compatible programs. Dynamic linking, process
-creation from user space, networking and persistent disk writes are
-outside this release. Rebooting restores the original files. Use trusted
+Jihoox is tested with QEMU and OVMF. The EFI image is unsigned. The
+[scheduler](docs/smp.md) has 32 user thread slots across 16 process
+slots. Kernel operations share one lock. The workspace keeps up to eight
+background jobs and up to 16 KiB of detached output per job.
+
+The [user ABI](docs/kernel.md) supports static Jihoox ELF programs and
+compatible static Linux binaries. Use `std.thread`, `std.process` and
+`std.task` for concurrency. Dynamic linking, `fork`, pipes, networking and
+persistent disk writes are unavailable. Rebooting restores the original files. Use trusted
 guest programs. An earlier USB build booted on a physical PC. Automatic
 checks cover QEMU. See the [hardware limits](docs/usb.md) before testing
 a different keyboard or relying on ACPI shutdown.

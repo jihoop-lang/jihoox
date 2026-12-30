@@ -3,7 +3,101 @@ import libjihoop.uefi as efi
 import libjihoop.platform { os_map, os_unmap }
 import "../../src/boot/info.jhp" { BootInfo, count, descriptor }
 import "../../src/boot/uefi.jhp" { handoff, screen_for }
+import "../../src/boot/clock.jhp" as clock
 import "../../src/fs/archive.jhp" { MAX_IMAGE }
+
+fn epoch() -> efi.Time {
+    var date = zeroed(efi.Time)
+    date.year = 1970
+    date.month = 1
+    date.day = 1
+    date
+}
+
+fn valid_time(time: *efi.Time, caps: *efi.TimeCapabilities) -> u64 {
+    expect(caps == null)
+    *time = epoch()
+    time.hour = 9
+    time.timezone = -540
+    time.nanosecond = 42
+    efi.SUCCESS
+}
+
+fn unavailable_time(time: *efi.Time, caps: *efi.TimeCapabilities) -> u64 {
+    *time = epoch()
+    efi.UNSUPPORTED
+}
+
+// Keep a firmware reading only after a successful GetTime call.
+pub fn test_clock() {
+    var system = zeroed(efi.SystemTable)
+    var runtime = zeroed(efi.RuntimeServices)
+    expect(clock.now(null) < 0)
+    system.header.signature = efi.SYSTEM_TABLE_SIGNATURE
+    expect(clock.now(&system) < 0)
+    system.runtime_services = &runtime
+    expect(clock.now(&system) < 0)
+    runtime.get_time = c_callback(unavailable_time)
+    expect(clock.now(&system) < 0)
+    runtime.get_time = c_callback(valid_time)
+    expect_equal(clock.now(&system), 42)
+    system.header.signature = 0
+    expect(clock.now(&system) < 0)
+}
+
+// Respect signed timezone offsets, Gregorian leap years and the full i64 range.
+pub fn test_calendar() {
+    var t = epoch()
+    t.timezone = efi.UNSPECIFIED_TIMEZONE
+    expect_equal(clock.unix_ns(t), 0)
+    t.timezone = 480
+    t.daylight = efi.TIME_IN_DAYLIGHT | efi.TIME_ADJUST_DAYLIGHT
+    expect_equal(clock.unix_ns(t), 28800000000000)
+    t.timezone = -1
+    expect(clock.unix_ns(t) < 0)
+    t = epoch()
+    t.year = 2000
+    t.month = 2
+    t.day = 29
+    expect_equal(clock.unix_ns(t), 951782400000000000)
+    t.year = 2100
+    expect(clock.unix_ns(t) < 0)
+    t.month = 3
+    t.day = 1
+    expect_equal(clock.unix_ns(t), 4107542400000000000)
+    t.year = 2262
+    t.month = 4
+    t.day = 11
+    t.hour = 23
+    t.minute = 47
+    t.second = 16
+    t.nanosecond = 854775807
+    expect_equal(clock.unix_ns(t), 0x7fffffffffffffff)
+    t.nanosecond += 1
+    expect(clock.unix_ns(t) < 0)
+}
+
+// Reject malformed dates and reserved flags instead of normalizing them.
+pub fn test_invalid_time() {
+    var t = epoch()
+    t.month = 13
+    expect(clock.unix_ns(t) < 0)
+    t.month = 4
+    t.day = 31
+    expect(clock.unix_ns(t) < 0)
+    t = epoch()
+    t.daylight = 4
+    expect(clock.unix_ns(t) < 0)
+    t = epoch()
+    t.nanosecond = 1000000000
+    expect(clock.unix_ns(t) < 0)
+    t = epoch()
+    t.timezone = 1441
+    expect(clock.unix_ns(t) < 0)
+    t = epoch()
+    t.second = 60
+    expect(clock.unix_ns(t) < 0)
+}
 
 // Accept 32-bit linear pixels and complete scan lines, even across 4 GiB.
 pub fn test_display() {
@@ -148,6 +242,22 @@ fn allocate(how: u32, kind: u32, pages: u64, address: *u64) -> u64 {
     efi.SUCCESS
 }
 
+fn startup_allocate(how: u32, kind: u32, pages: u64, address: *u64) -> u64 {
+    if *address == 0x9ffff {
+        expect_equal(how, efi.ALLOCATE_MAX_ADDRESS)
+        expect_equal(kind, efi.LOADER_DATA)
+        expect_equal(pages, 1u64)
+        *address = 0x9f000
+        return efi.SUCCESS
+    }
+    allocate(how, kind, pages, address)
+}
+
+fn startup_unavailable(how: u32, kind: u32, pages: u64, address: *u64) -> u64 {
+    if *address == 0x9ffff { return efi.OUT_OF_RESOURCES }
+    allocate(how, kind, pages, address)
+}
+
 fn release(address: u64, pages: u64) -> u64 {
     expect(pages > 0 && pages <= 4)
     os_unmap(address as i64 as *u8, pages as i64 * 4096)
@@ -268,6 +378,26 @@ pub fn test_handoff() {
     expect(info.screen.base == null)
     expect_equal(release(info.map as i64 as u64, 4), efi.SUCCESS)
     expect_equal(release(info.fs as i64 as u64, 1), efi.SUCCESS)
+}
+
+// Reserve one low page when ACPI is present. Missing low memory leaves
+// an ordinary single-CPU handoff, including the firmware map retry.
+pub fn test_startup() {
+    for available in [true, false] {
+        var image = zeroed(Image)
+        firmware(&image)
+        var config = efi.ConfigurationTable { guid: efi.ACPI_TABLE_GUID, table: 0x10000 as *u8 }
+        image.system.configuration_table = &config as *u8
+        image.system.table_count = 1
+        if available { image.boot.allocate_pages = c_callback(startup_allocate) }
+        else { image.boot.allocate_pages = c_callback(startup_unavailable) }
+        var info = zeroed(BootInfo)
+        expect_equal(handoff((&image) as *u8, &image.system, &info), efi.SUCCESS)
+        expect_equal(image.exits, 2u64)
+        expect_equal(info.startup, if available { 0x9f000 } else { 0 })
+        expect_equal(release(info.map as i64 as u64, 4), efi.SUCCESS)
+        expect_equal(release(info.fs as i64 as u64, 1), efi.SUCCESS)
+    }
 }
 
 fn failed_stall(microseconds: u64) -> u64 {

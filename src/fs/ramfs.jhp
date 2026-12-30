@@ -1,6 +1,7 @@
 // One mount persists across programs. Each process holds its own directory,
 // open file positions and console callbacks. The kernel serializes calls.
 import libjihoop.numbers as linux
+import libjihoop.poll { PollEntry, POLLIN, POLLOUT, POLLNVAL }
 import libjihoop.file { OS_REGULAR, OS_DIRECTORY }
 import std.bytes { copy_bytes, copy_into, ascii_digit }
 import "../memory/heap.jhp" as heap
@@ -31,7 +32,10 @@ pub struct Volume {
     private console: Node
 }
 
-struct Handle { node: *Node, flags: i64, pos: i64 }
+// An ordinary open owns its cursor inline. Passing the descriptor to a
+// child promotes the cursor to one shared open-file description.
+struct Cursor { refs: i64, pos: i64 }
+struct Handle { node: *Node, flags: i64, pos: i64, shared: *Cursor }
 
 pub struct Process {
     context: *u8
@@ -90,7 +94,9 @@ pub fn init(p: *Process, volume: *Volume, exe: str) {
 }
 
 pub fn finish(p: *Process) {
-    for i in 0..p.handles.len { release(p.volume, p.handles[i].node) }
+    for i in 0..p.handles.len {
+        if p.handles[i].node != null { close(p, &p.handles[i]); }
+    }
     release(p.volume, p.cwd)
     release(p.volume, p.exe)
     *p = zeroed(Process)
@@ -124,6 +130,54 @@ fn allowed(p: *Process, address: i64, count: i64, write: bool) -> bool {
 include "paths.jhp"
 include "io.jhp"
 include "metadata.jhp"
+
+// Guest tools expect an empty scratch directory even on a fresh volume.
+pub fn prepare_tmp(v: *Volume) -> bool {
+    if v == null { return false }
+    let existing = child(&v.root, "tmp")
+    if existing != null { return directory(existing) }
+    create(v, &v.root, "tmp", OS_DIRECTORY | 0o755) != null
+}
+
+// The child inherits only the specified standard descriptors. The caller
+// has already copied all three numbers out of the parent's address space.
+// In particular a CLOEXEC memfd used for capture must survive here.
+pub fn inherit(p: *Process, parent: *Process, program: i64, cwd: i64, stdio: [3]i64) -> i64 {
+    let v = parent.volume
+    var dir = parent.cwd
+    if cwd != 0 {
+        let at = locate(parent, AT_FDCWD, cwd)
+        if at.error != 0 { return at.error }
+        if at.node == null { return -2 }
+        if !directory(at.node) { return -20 }
+        dir = at.node
+    }
+    var path: str = ""
+    let status = pathname(parent, program, &path)
+    if status != 0 { return status }
+    if path.len <= 0 { return -2 }
+    let exe = walk(if path[0] == '/' { &v.root } else { dir }, path, null)
+    if exe.error != 0 { return exe.error }
+    if exe.node == null { return -2 }
+    if !regular_node(exe.node) || (exe.node.mode & 0o111) == 0 { return -13 }
+    for fd in stdio {
+        let h = handle(parent, fd)
+        if h == null || (h.flags & O_PATH) != 0 { return -9 }
+    }
+    *p = zeroed(Process)
+    p.volume = v
+    p.cwd = retain(dir)
+    p.exe = retain(exe.node)
+    for i, fd in stdio {
+        let h = handle(parent, fd)
+        if h == null { finish(p); return -9 }
+        let result = duplicate(v, h, &p.handles[i], false)
+        if result != 0 { finish(p); return result }
+    }
+    0
+}
+
+pub fn program_bytes(p: *Process) -> []u8 { contents(p.exe) }
 
 // Console paths start at the root, just like file(). The caller holds
 // the volume exclusively while composing a listing or publishing a save.
@@ -240,6 +294,7 @@ pub fn call(p: *Process, nr: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64
     }
     var h = handle(p, a)
     if nr == linux.LINUX_NR_CLOSE { return close(p, h) }
+    if nr == linux.LINUX_NR_FCNTL { return fcntl(p, h, b, c) }
     if nr == linux.LINUX_NR_FSTAT {
         if h == null { return -9 }
         return stat(p, h.node, b)
@@ -257,4 +312,34 @@ pub fn call(p: *Process, nr: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64
     }
     if nr == linux.LINUX_NR_IOCTL { return if h == null { -9 } else { -25 } }
     -38
+}
+
+pub struct PollResult { ready: i64, console: bool }
+
+// The caller has validated the complete writable vector. Determine
+// whether to wake on input from the same sample that sets revents.
+pub fn poll(p: *Process, entries: *PollEntry, count: i64, input_ready: bool) -> PollResult {
+    var result = zeroed(PollResult)
+    for i in 0..count {
+        let fd = entries[i].fd as i64
+        let h = handle(p, fd)
+        let requested = entries[i].events as i64
+        var events = 0
+        if fd >= 0 {
+            if h == null || (h.flags & O_PATH) != 0 { events = POLLNVAL }
+            else {
+                if h.node == &p.volume.console && (requested & POLLIN) != 0 { result.console = true }
+                if h.node != &p.volume.console || input_ready { events = requested & POLLIN }
+                events = events | (requested & POLLOUT)
+            }
+        }
+        if events != 0 { result.ready += 1 }
+        entries[i].revents = events as u16
+    }
+    result
+}
+
+pub fn is_console(p: *Process, fd: i64) -> bool {
+    let h = handle(p, fd)
+    h != null && h.node == &p.volume.console
 }

@@ -1,0 +1,17 @@
+pub import std.atomic { load_acquire, store_release }
+import std.atomic { exchange }
+
+pub fn pause() { asm { pause } }
+
+// A zero-initialized, naturally aligned word protects the kernel's shared
+// state. Enter and leave with interrupts masked on this processor. Spin
+// on ordinary loads, reserving XCHG for an apparently available lock.
+pub fn try_lock(word: *i64) -> bool { exchange(word, 1) == 0 }
+
+pub fn lock(word: *i64) {
+    while !try_lock(word) {
+        while load_acquire(word) != 0 { pause() }
+    }
+}
+
+pub fn unlock(word: *i64) { store_release(word, 0) }

@@ -1,0 +1,172 @@
+// Kernel work is serialized under one lock. Init and the input worker
+// keep it across their switches, always on CPU 0. A CPU releases it only
+// to run user code or halt on its private idle stack.
+fn idle_loop(context: *u8) -> never {
+    while true { cpu.wait(); cpu.disable() }
+}
+
+fn wake_readers(k: *Kernel) {
+    for i in sched.FIRST..COUNT {
+        let t = &k.queue.tasks[i]
+        if !sched.waits_for_input(t) { continue }
+        let p = process_at(k, t.process)
+        if t.state == sched.Reading && user.attached(p) { t.state = sched.Ready }
+        if t.state == sched.PollingInput && user.readable(p) { t.state = sched.Ready }
+    }
+}
+
+fn keyboard_signals(k: *Kernel) -> bool {
+    for i in 0..k.processes.len {
+        let p = &k.processes[i]
+        if p.pid != 0 && !p.exited && user.attached(p) && !user.signals(p) { return false }
+    }
+    true
+}
+
+fn handle_keys(k: *Kernel) {
+    if !keys.pending(&k.input) { return }
+    let initial = &k.queue.tasks[sched.INIT]
+    if initial.state == sched.Reading { initial.state = sched.Ready; return }
+    if k.waiting != 0 && keyboard_signals(k) && keys.interrupted(&k.input) {
+        let p = find_pid(k, k.foreground)
+        if p != null { stop_process(p, 130, 2); collect(k) }
+        else { k.waiting = 0; initial.state = sched.Ready }
+        return
+    }
+    wake_readers(k)
+}
+
+fn poll_input(context: *u8) -> never {
+    let k = context as *Kernel
+    while true {
+        xhci.poll(k.usb, &k.input)
+        for i in 0..64 {
+            let byte = serial.read()
+            if byte == 0 { break }
+            keys.serial(&k.input, byte)
+        }
+        keys.serial_tick(&k.input)
+        handle_keys(k)
+        k.polls += 1
+        k.queue.tasks[sched.INPUT].state = sched.Sleeping
+        cpu.schedule()
+    }
+}
+
+fn leave_kernel(k: *Kernel, c: *Core, frame: *trap.Frame) -> *trap.Frame {
+    cpu.store_release(&c.in_kernel, 0)
+    cpu.unlock(&k.lock)
+    frame
+}
+
+fn save_context(k: *Kernel, c: *Core, f: *trap.Frame, core: i64) {
+    let from = c.current
+    if from == sched.IDLE { c.idle = f; return }
+    if from < 0 || from >= COUNT { panic(&k.log, "Invalid running thread") }
+    let t = &k.queue.tasks[from]
+    t.active = false
+    if from < sched.FIRST {
+        k.frames[from] = f
+        if from == sched.INIT && k.online && t.state == sched.Ready && !keys.pending(&k.input) {
+            t.state = sched.Reading
+        }
+        return
+    }
+    let p = process_at(k, t.process)
+    if t.state != sched.Empty && !p.stopping { *k.frames[from] = *f }
+    cpu.activate(paging.root_for(&k.kernel, core))
+    if p.stopping { collect(k) }
+}
+
+// Kernel threads resume on their own stacks. User threads resume from
+// their saved frame with the same address space and this CPU's local page.
+fn select_thread(k: *Kernel, c: *Core, core: i64) -> *trap.Frame {
+    while true {
+        let next = sched.take(&k.queue, core == 0)
+        c.current = next
+        if next == sched.IDLE {
+            if c.idle == null { panic(&k.log, "Missing idle frame") }
+            return leave_kernel(k, c, c.idle)
+        }
+        if next < 0 || next >= COUNT || k.frames[next] == null { panic(&k.log, "Missing saved frame") }
+        let frame = k.frames[next]
+        if next < sched.FIRST { return frame }
+        let t = &k.queue.tasks[next]
+        let p = process_at(k, t.process)
+        let root = paging.root_for(&p.space, core)
+        if p.stopping || root == 0 { panic(&k.log, "Invalid runnable process") }
+        cpu.activate(root)
+        if t.resume == sched.Retry { syscall_entry(k, p, t, frame, core) }
+        else if t.resume == sched.FutexTimeout {
+            frame.rax = -110
+            t.resume = sched.Complete
+        }
+        if t.state == sched.Ready && !p.stopping {
+            c.switches += 1
+            p.last_cpu = core
+            p.cpus = p.cpus | (1 << core)
+            return leave_kernel(k, c, frame)
+        }
+        save_context(k, c, frame, core)
+    }
+}
+
+fn interrupt(k: *Kernel, core: i64, vector: i64) {
+    if core < 0 || core >= k.machine.cpus.len { panic(&k.log, "Invalid CPU") }
+    if vector == 32 && core == 0 {
+        k.ticks += 1
+        sched.tick(&k.queue, k.ticks)
+        k.queue.tasks[sched.INPUT].state = sched.Ready
+    }
+    if vector == 33 && core == 0 { keyboard.interrupt(&k.input) }
+    pic.acknowledge(&k.machine.cpus[core].timer, vector)
+}
+
+fn exception(k: *Kernel, f: *trap.Frame) {
+    write(&k.log, "Exception ")
+    number(&k.log, f.vector)
+    write(&k.log, " RIP ")
+    hex(&k.log, f.rip)
+    write(&k.log, " error ")
+    hex(&k.log, f.error)
+    if f.vector == 14 { write(&k.log, " CR2 "); hex(&k.log, cpu.fault_address()) }
+    write(&k.log, "\n")
+}
+
+fn dispatch(f: *trap.Frame, context: *u8) -> *trap.Frame {
+    let k = context as *Kernel
+    let core = trap.index()
+    if core < 0 || core >= k.cores.len { panic(&k.log, "Bad CPU index") }
+    let c = &k.cores[core]
+    let from = c.current
+    let user_mode = f.cs == trap.USER_CODE
+    if user_mode || from == sched.IDLE {
+        cpu.store_release(&c.in_kernel, 1)
+        cpu.lock(&k.lock)
+    }
+    let irq = f.vector >= 32 && f.vector < 48
+    if irq { interrupt(k, core, f.vector) }
+    if user_mode {
+        if from < sched.FIRST || from >= COUNT { panic(&k.log, "Unknown user thread") }
+        let t = &k.queue.tasks[from]
+        let p = process_at(k, t.process)
+        // An unmap on another CPU may have changed shared mappings while
+        // this CPU waited for the lock. Flush before touching user memory.
+        if c.flush { cpu.activate(paging.root_for(&p.space, core)); c.flush = false }
+        if !p.stopping && !irq {
+            if f.vector == trap.SYSCALL {
+                syscall_entry(k, p, t, f, core)
+            } else if f.vector != 14 || !paging.user_fault(&p.space, cpu.fault_address(), f.error) {
+                if user.attached(p) { exception(k, f) }
+                else { user.emit(p, "User exception\n") }
+                stop_process(p, 128 + f.vector, if f.vector == 6 { 4 } else { 11 })
+            }
+        }
+        if f.vector != 32 && !p.stopping && t.state == sched.Ready { return leave_kernel(k, c, f) }
+    } else if !irq && f.vector != trap.YIELD {
+        exception(k, f)
+        panic(&k.log, "Unhandled kernel exception")
+    }
+    save_context(k, c, f, core)
+    select_thread(k, c, core)
+}

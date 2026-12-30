@@ -1,26 +1,17 @@
 import std.build { Context, cd, entries, files, jihoop, mkdir, read, set_env, write }
-import std.path as path
 import std.slice { clone }
-import std.string { from_c, to_c }
 import std.text { contains }
 import std.testing { AnyOutput, expect, expect_equal, expect_command, expect_image, includes }
 import std.vec as vec
 import "../../src/fs/archive.jhp" as archive
 import "../../tools/media.jhp" as media
-
-fn stage(ctx: *Context, dest: str, source: str) {
-    let file = format(ctx.mem, f"{dest}/{source}")
-    mkdir(ctx, str(from_c(path.dir(ctx.mem, to_c(ctx.mem, file)))))
-    write(ctx, file, read(ctx, source))
-}
+import "../../tools/pack.jhp" as pack
 
 fn fixture(ctx: *Context) {
     let project = format(ctx.mem, f"{ctx.tmp}/Jihoox test project")
-    stage(ctx, project, "project.jhp")
-    stage(ctx, project, "build.jhp")
-    for dir in ["src", "tools", "root"] {
-        for file in files(ctx, str(dir)) { stage(ctx, project, file) }
-    }
+    mkdir(ctx, project)
+    for file in ["project.jhp", "build.jhp"] { write(ctx, format(ctx.mem, f"{project}/{file}"), read(ctx, file)) }
+    for dir in ["src", "tools", "root"] { pack.snapshot(ctx, str(dir), format(ctx.mem, f"{project}/{dir}")) }
     cd(ctx, project)
     set_env(ctx, "JIHOOX_COMPILER", ctx.compiler)
 }
@@ -82,6 +73,33 @@ pub fn test_modes(ctx: *Context) {
     expect(volume(ctx, "out/hardware", efi, "hardware") == expected)
     media.prepare(ctx, "out/check", media.Verify)
     expect(volume(ctx, "out/check", efi, "verify") == expected)
+}
+
+// An edit between EFI compilation and packing cannot change the source seen by :kernel.
+pub fn test_snapshot(ctx: *Context) {
+    fixture(ctx)
+    let original = read(ctx, "src/main.jhp")
+    write(ctx, "save.jhp", `import std.task { context, jihoop, replace_file }
+import std.arena { release }
+fn main(argc: i64, argv: **u8) {
+    let ctx = context(argc, argv)
+    defer release(ctx.mem)
+    jihoop(ctx, ctx.args)
+    replace_file(ctx, "src/main.jhp", "edited after compilation")
+}`)
+    jihoop(ctx, ["build", "--offline", "save.jhp", "-o", "save"])
+    var stage = *ctx
+    stage.compiler = "./save"
+    set_env(&stage, "JIHOOP", ctx.compiler)
+    set_env(&stage, "JIHOOP_LIB", media.toolchain_lib(ctx))
+    media.prepare(&stage, "out/check", media.Verify)
+    expect_equal(read(ctx, "src/main.jhp"), "edited after compilation")
+    let efi = read(ctx, "out/check/EFI/BOOT/BOOTX64.EFI")
+    var matched = false
+    for item in volume(ctx, "out/check", efi, "verify") {
+        if item.name == "/src/main.jhp" { matched = item.contents == original }
+    }
+    expect(matched)
 }
 
 // A direct hardware staging request requires a fresh directory immediately below out.

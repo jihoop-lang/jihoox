@@ -46,3 +46,50 @@ pub fn test_capacity() {
     expect_equal(unreserve(&m, mid, 1), 0)
     expect(!anonymous(&m, mid))
 }
+
+// A guard still occupies its address range. Restoring access can bridge
+// an old guard, and a request spanning a hole changes neither neighbor.
+pub fn test_guards() {
+    var m = zeroed(Map)
+    expect_equal(reserve(&m, 8 * PAGE), ANON)
+    let first = ANON + PAGE
+    expect_equal(protect(&m, first, PAGE + 1, NONE), 0)
+    expect_equal(permission(&m, first - 1), RW)
+    expect_equal(permission(&m, first), NONE)
+    expect_equal(permission(&m, first + 2 * PAGE - 1), NONE)
+    expect_equal(permission(&m, first + 2 * PAGE), RW)
+    expect_equal(protect(&m, first, PAGE, READ), 0)
+    expect_equal(permission(&m, first), READ)
+    expect_equal(unreserve(&m, ANON, PAGE), 0)
+    expect_equal(reserve(&m, PAGE), ANON)
+    expect_equal(permission(&m, first), READ)
+    expect_equal(unreserve(&m, first + 2 * PAGE, PAGE), 0)
+    expect_equal(protect(&m, ANON, 8 * PAGE, RW), -12)
+    expect_equal(permission(&m, first), READ)
+    expect_equal(permission(&m, first + PAGE), NONE)
+    expect_equal(reserve(&m, 2 * PAGE), ANON + 8 * PAGE)
+    expect_equal(reserve(&m, PAGE), first + 2 * PAGE)
+    expect_equal(permission(&m, first + PAGE), NONE)
+    expect_equal(protect(&m, ANON, 10 * PAGE, RW), 0)
+    expect_equal(permission(&m, first + PAGE), RW)
+    expect_equal(protect(&m, ANON, 0, NONE), 0)
+    for arg in [[ANON + 1, 1, NONE], [ANON, -1, RW], [ANON, PAGE, 7], [STACK, PAGE, NONE],
+        [END, PAGE, READ], [ANON, 0x7fffffffffffffff, READ]] {
+        expect_equal(protect(&m, arg[0], arg[1], arg[2]), -22)
+    }
+    expect(anonymous(&m, ANON))
+}
+
+// An interval split that would overflow the descriptor table rolls back exactly.
+pub fn test_guard_limit() {
+    var m = zeroed(Map)
+    expect_equal(reserve(&m, 130 * PAGE), ANON)
+    for i in 0..64 { expect_equal(protect(&m, ANON + 2 * i * PAGE, PAGE, NONE), 0) }
+    let last = ANON + 128 * PAGE
+    expect_equal(protect(&m, last, PAGE, NONE), -12)
+    expect_equal(permission(&m, last), RW)
+    expect_equal(permission(&m, last - 2 * PAGE), NONE)
+    expect_equal(protect(&m, ANON, 130 * PAGE, RW), 0)
+    expect_equal(protect(&m, last, PAGE, NONE), 0)
+    expect_equal(permission(&m, last), NONE)
+}

@@ -4,7 +4,7 @@
 // from the shared supervisor tables when a process exits.
 import "physical.jhp" as phys
 import "regions.jhp" as region
-import "layout.jhp" { LOCAL_ADDRESS, MMIO_BASE, VIDEO_BASE }
+import "layout.jhp" { LOCAL_ADDRESS, MMIO_BASE, VIDEO_BASE, MAX_CPUS }
 import "video.jhp" as display
 import "../arch/x86_64/tlb.jhp" { invalidate }
 import "../arch/x86_64/timer.jhp" { APIC_BASE }
@@ -19,10 +19,12 @@ const NX: i64 = -9223372036854775808
 const MASK: i64 = 0x000ffffffffff000
 const HUGE: i64 = 0x200000
 const DIRECT_END: i64 = phys.IDENTITY_END
+const STARTUP_PAGES = 4
 
 pub struct Space {
     pages: *phys.Allocator
     root: i64
+    private roots: [MAX_CPUS]i64
     video: *u32
     private mmio_bytes: i64
     anonymous: region.Map
@@ -33,6 +35,77 @@ pub struct Space {
 
 fn table(entry: i64) -> *i64 { (entry & MASK) as *i64 }
 
+pub fn root_for(s: *Space, index: i64) -> i64 {
+    if index == 0 { return s.root }
+    if index > 0 && index < s.roots.len { return s.roots[index] }
+    0
+}
+
+fn copy_table(target: *i64, source: *i64) {
+    for i in 0..512 { target[i] = source[i] }
+}
+
+// A secondary CPU begins in real mode. Its temporary root maps the
+// read-only startup page below 640 KiB without changing any normal root.
+// Keep the entire low half of the first 2 MiB otherwise unmapped.
+pub fn startup_root(kernel: *Space, base: i64) -> i64 {
+    if kernel.root == 0 || base < region.PAGE || base > 0x9f000 || (base & 4095) != 0 { return 0 }
+    let source = table(kernel.root)
+    if (source[0] & (P | USER)) != P { return 0 }
+    let pdp = table(source[0])
+    if (pdp[0] & (P | USER | LARGE)) != P { return 0 }
+    let low = table(pdp[0])
+    if low[0] != 0 { return 0 }
+    let root = phys.alloc(kernel.pages, STARTUP_PAGES)
+    if root == 0 { return 0 }
+    let target = table(root)
+    let next = table(root + region.PAGE)
+    let dir = table(root + 2 * region.PAGE)
+    let entries = table(root + 3 * region.PAGE)
+    copy_table(target, source)
+    copy_table(next, pdp)
+    copy_table(dir, low)
+    target[0] = (next as i64) | P | RW
+    next[0] = (dir as i64) | P | RW
+    dir[0] = (entries as i64) | P | RW
+    entries[base >> 12] = base | P
+    root
+}
+
+pub fn release_startup(kernel: *Space, root: i64) -> bool {
+    phys.free(kernel.pages, root, STARTUP_PAGES)
+}
+
+// Clone only the path to the fixed supervisor page used by syscall and
+// interrupt entry. Kernel code, devices and the direct map stay shared.
+// This happens after the last device mapping and before the first process.
+pub fn processor_root(kernel: *Space) -> i64 {
+    if kernel.root == 0 || (table(kernel.root)[0] & USER) != 0 { return 0 }
+    let source = table(kernel.root)
+    if (source[511] & (P | USER)) != P { return 0 }
+    let root = phys.alloc(kernel.pages, 5)
+    if root == 0 { return 0 }
+    let target = table(root)
+    let next = table(root + region.PAGE)
+    let dir = table(root + 2 * region.PAGE)
+    let entries = table(root + 3 * region.PAGE)
+    copy_table(target, source)
+    copy_table(next, table(source[511]))
+    target[511] = (next as i64) | P | RW
+    next[511] = (dir as i64) | P | RW
+    dir[511] = (entries as i64) | P | RW
+    entries[511] = (root + 4 * region.PAGE) | P | RW | NX
+    root
+}
+
+// Publish the processor's private entry mapping only after it has proved
+// that it can receive timer interrupts and enter the scheduler.
+pub fn online(kernel: *Space, index: i64, root: i64) -> bool {
+    if index < 1 || index >= kernel.roots.len || root == 0 || kernel.roots[index] != 0 { return false }
+    kernel.roots[index] = root
+    true
+}
+
 fn descend(s: *Space, parent: *i64, index: i64, flags: i64, create: bool) -> *i64 {
     let entry = parent[index]
     if (entry & LARGE) != 0 { return null }
@@ -40,7 +113,8 @@ fn descend(s: *Space, parent: *i64, index: i64, flags: i64, create: bool) -> *i6
         if (entry & USER) != (flags & USER) { return null }
         return table(entry)
     }
-    if !create { return null }
+    // Only a completely empty slot may acquire a new user subtree.
+    if !create || entry != 0 { return null }
     let page = phys.alloc(s.pages, 1)
     if page == 0 { return null }
     parent[index] = page | RW | P | flags
@@ -203,7 +277,13 @@ fn release(pages: *phys.Allocator, frame: i64, level: i64) -> bool {
 // Switch away before tearing down a process. Shared kernel trees are borrowed.
 pub fn destroy(s: *Space) -> bool {
     if s.root == 0 { return true }
-    let ok = release(s.pages, s.root, 4)
+    // Only the first root owns the shared user subtrees.
+    var ok = true
+    for i in 1..s.roots.len {
+        if s.roots[i] != 0 && !phys.free(s.pages, s.roots[i], 1) { ok = false }
+        s.roots[i] = 0
+    }
+    if !release(s.pages, s.root, 4) { ok = false }
     s.root = 0
     ok
 }
@@ -225,6 +305,19 @@ pub fn user(s: *Space, kernel: *Space) -> bool {
     for i in 1..(region.ANON >> 30) { pdp[i] = shared[i] }
     let low = table(shared[0])
     for i in 8..512 { dir[i] = low[i] }
+    for i in 1..kernel.roots.len {
+        if kernel.roots[i] == 0 { continue }
+        // PML4[0] already covers the ELF and anonymous ranges. Allocate
+        // the stack slot now so that later faults update shared tables.
+        if descend(s, target, region.STACK >> 39, USER, true) == null { destroy(s); return false }
+        let root = phys.alloc(s.pages, 1)
+        if root == 0 { destroy(s); return false }
+        let replica = table(root)
+        replica[0] = target[0]
+        replica[region.STACK >> 39] = target[region.STACK >> 39]
+        replica[511] = table(kernel.roots[i])[511]
+        s.roots[i] = root
+    }
     true
 }
 
@@ -241,10 +334,28 @@ pub fn allocate(s: *Space, address: i64, write: bool, exec: bool) -> *u8 {
     page as *u8
 }
 
-pub fn fault(s: *Space, address: i64) -> bool {
-    if !region.anonymous(&s.anonymous, address) { return false }
-    if allocate(s, address & -4096, true, false) == null { return false }
+fn first_touch(s: *Space, address: i64, write: bool) -> bool {
+    let prot = region.permission(&s.anonymous, address)
+    if prot == region.NONE || (write && prot != region.RW) { return false }
+    if allocate(s, address & -region.PAGE, prot == region.RW, false) == null { return false }
     s.faults += 1
+    invalidate(address)
+    true
+}
+
+// Another CPU may have mapped, protected or unmapped the page while this
+// fault waited for the lock. Retry a user data fault only if the current
+// permissions allow the access. A protection fault must never allocate.
+pub fn user_fault(s: *Space, address: i64, error: i64) -> bool {
+    if error != USER && error != (USER | RW) && error != (P | USER | RW) { return false }
+    let write = (error & RW) != 0
+    let pte = leaf(s, address, USER, false)
+    if pte == null || (*pte & P) == 0 {
+        return (error & P) == 0 && first_touch(s, address, write)
+    }
+    if (*pte & USER) == 0 || (write && (*pte & RW) == 0) { return false }
+    let prot = region.permission(&s.anonymous, address)
+    if prot == region.NONE || (write && prot != region.RW) { return false }
     invalidate(address)
     true
 }
@@ -258,28 +369,53 @@ pub fn access(s: *Space, address: i64, bytes: i64, write: bool) -> bool {
     while at < address + bytes {
         let pte = leaf(s, at, USER, false)
         if pte == null || (*pte & P) == 0 {
-            if !fault(s, at) { return false }
+            if !first_touch(s, at, write) { return false }
         } else if (*pte & USER) == 0 || (write && (*pte & RW) == 0) { return false }
         at += region.PAGE
     }
     true
 }
 
-pub fn unmap(s: *Space, start: i64, bytes: i64) -> i64 {
-    let result = region.unreserve(&s.anonymous, start, bytes)
-    if result != 0 { return result }
+// Peers are quiescent while the caller holds the kernel lock. Skip empty
+// 1 GiB and 2 MiB subtrees so a sparse reservation does not stall all CPUs.
+// Zero flags remove the mapping. All protection modes retain USER ownership.
+fn update_resident(s: *Space, start: i64, bytes: i64, flags: i64) -> i64 {
     let end = start + region.round(bytes)
     var at = start
     while at < end {
-        let pte = leaf(s, at, USER, false)
-        if pte != null && (*pte & USER) != 0 {
-            let page = *pte & MASK
-            *pte = 0
-            invalidate(at)
-            if !phys.free(s.pages, page, 1) { return -5 }
-            s.resident -= 1
+        let dir = directory(s, at, USER, false)
+        if dir == null { at = (at & -0x40000000) + 0x40000000; continue }
+        let next = (at & -HUGE) + HUGE
+        let entries = descend(s, dir, (at >> 21) & 511, USER, false)
+        if entries == null { at = next; continue }
+        while at < next && at < end {
+            let pte = entries + ((at >> 12) & 511)
+            if (*pte & USER) != 0 {
+                let page = *pte & MASK
+                *pte = if flags == 0 { 0 } else { page | flags }
+                invalidate(at)
+                if flags == 0 {
+                    if !phys.free(s.pages, page, 1) { return -5 }
+                    s.resident -= 1
+                }
+            }
+            at += region.PAGE
         }
-        at += region.PAGE
     }
     0
+}
+
+// PROT_NONE clears the present bit but retains the frame, so restoring
+// access recovers its contents and unmap or exit still frees it.
+pub fn protect(s: *Space, start: i64, bytes: i64, prot: i64) -> i64 {
+    let result = region.protect(&s.anonymous, start, bytes, prot)
+    if result != 0 || bytes == 0 { return result }
+    let flags = USER | NX | (if prot == region.NONE { 0 } else { P }) | (if prot == region.RW { RW } else { 0 })
+    update_resident(s, start, bytes, flags)
+}
+
+pub fn unmap(s: *Space, start: i64, bytes: i64) -> i64 {
+    let result = region.unreserve(&s.anonymous, start, bytes)
+    if result != 0 { return result }
+    update_resident(s, start, bytes, 0)
 }

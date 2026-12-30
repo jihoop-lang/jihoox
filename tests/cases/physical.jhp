@@ -5,7 +5,7 @@ import "../../src/boot/info.jhp" { BootInfo }
 import "../../src/memory/physical.jhp" as physical
 import "../../src/memory/paging.jhp" as paging
 import "../../src/memory/regions.jhp" as region
-import "../../src/memory/layout.jhp" { MMIO_BASE, VIDEO_BASE }
+import "../../src/memory/layout.jhp" { MMIO_BASE, VIDEO_BASE, LOCAL_ADDRESS, MAX_CPUS }
 
 const P: i64 = physical.PAGE_SIZE
 
@@ -118,6 +118,231 @@ fn mapped_image(base: i64) {
 pub fn test_high_image() {
     mapped_image(physical.IDENTITY_END - 2 * P)
     mapped_image(region.ANON - 4 * P)
+}
+
+// Build a kernel with realistic device and image mappings in host memory.
+fn setup_kernel(kernel: *paging.Space, pages: *physical.Allocator, memory: i64, count: i64) {
+    var entry = ram(memory, count)
+    var info = boot(&entry, 1)
+    expect(physical.init_range(pages, &info, memory, memory + count * P))
+    let image = physical.alloc(pages, 4) as *u8
+    expect(image != null)
+    image_headers(image)
+    info.map = 0x4000000 as *u8
+    info.fs = 0x8000000 as *u8
+    info.fs_size = 4096
+    info.image_base = 0x5000000
+    info.image_size = (4 * P) as u64
+    expect(paging.kernel_from(kernel, pages, &info, image))
+}
+
+fn user_entry(root: i64, address: i64) -> i64 {
+    var entries = root as *i64
+    for shift in [39, 30, 21] {
+        let entry = entries[(address >> shift) & 511]
+        expect_equal(entry & 0x87, 7)
+        entries = (entry & 0x000ffffffffff000) as *i64
+    }
+    entries[(address >> 12) & 511]
+}
+
+// The temporary root exposes just one low page, supervisor-only and RX.
+pub fn test_startup_root() {
+    let memory = os_map(64 * P)
+    expect(memory > 0)
+    defer os_unmap(memory as *u8, 64 * P)
+    var kernel = zeroed(paging.Space)
+    var pages = zeroed(physical.Allocator)
+    setup_kernel(&kernel, &pages, memory, 64)
+    let free = pages.available
+    for bad in [0, 1, 4095, 4097, 0xa0000, 0x100000] { expect_equal(paging.startup_root(&kernel, bad), 0) }
+    expect_equal(pages.available, free)
+    var booting = zeroed(paging.Space)
+    booting.root = paging.startup_root(&kernel, 0x90000)
+    expect(booting.root != 0)
+    expect_equal(supervisor_entry(&booting, 0x90000), 0x90001u64)
+    expect_equal(supervisor_entry(&booting, 0x8f000), 0u64)
+    expect_equal(supervisor_entry(&booting, 0x91000), 0u64)
+    expect_equal(supervisor_entry(&booting, 0x5001000), supervisor_entry(&kernel, 0x5001000))
+    let pdp = ((kernel.root as *i64)[0] & -4096) as *i64
+    let low = (pdp[0] & -4096) as *i64
+    expect_equal(low[0], 0)
+    expect(paging.release_startup(&kernel, booting.root))
+    expect_equal(pages.available, free)
+}
+
+// CPU entry pages differ by CPU. Anonymous and stack faults are shared
+// by all CPUs of one process and released exactly once on exit.
+pub fn test_cpu_roots() {
+    let memory = os_map(96 * P)
+    expect(memory > 0)
+    defer os_unmap(memory as *u8, 96 * P)
+    var kernel = zeroed(paging.Space)
+    var pages = zeroed(physical.Allocator)
+    setup_kernel(&kernel, &pages, memory, 96)
+    let bar = paging.mmio(&kernel, 0x1000000000, P) as i64
+    expect_equal(bar, MMIO_BASE)
+    let root = paging.processor_root(&kernel)
+    expect(root != 0)
+    for invalid in [-1, 0, MAX_CPUS] { expect(!paging.online(&kernel, invalid, root)) }
+    expect(paging.online(&kernel, 1, root))
+    expect(!paging.online(&kernel, 1, root))
+    let free = pages.available
+    var user = zeroed(paging.Space)
+    expect(paging.user(&user, &kernel))
+    expect_equal(paging.root_for(&user, 0), user.root)
+    expect_equal(paging.root_for(&user, -1), 0)
+    expect_equal(paging.root_for(&user, 2), 0)
+    expect_equal(paging.root_for(&user, MAX_CPUS), 0)
+    var second = zeroed(paging.Space)
+    second.root = paging.root_for(&user, 1)
+    expect(second.root != 0 && second.root != root && second.root != user.root)
+    var ap = zeroed(paging.Space)
+    ap.root = paging.root_for(&kernel, 1)
+    let boot = supervisor_entry(&kernel, LOCAL_ADDRESS)
+    let other = supervisor_entry(&ap, LOCAL_ADDRESS)
+    expect(boot != other && (other & 0x8000000000000007) == 0x8000000000000003)
+    expect_equal(supervisor_entry(&user, LOCAL_ADDRESS), boot)
+    expect_equal(supervisor_entry(&second, LOCAL_ADDRESS), other)
+    expect_equal(supervisor_entry(&ap, bar), supervisor_entry(&kernel, bar))
+    expect_equal(supervisor_entry(&second, bar), supervisor_entry(&kernel, bar))
+    expect_equal(region.reserve(&user.anonymous, P), region.ANON)
+    for page in [region.ANON, region.TOP - P] {
+        expect(paging.user_fault(&user, page, 6))
+        let entry = user_entry(user.root, page)
+        expect_equal(entry & 7, 7)
+        expect_equal(user_entry(second.root, page), entry)
+        expect(paging.user_fault(&user, page, 6))
+    }
+    expect_equal(user.faults, 2)
+    expect(paging.destroy(&user))
+    expect_equal(paging.root_for(&user, 1), 0)
+    expect_equal(pages.available, free)
+    // A failure after creating some shared tables has the same ownership rule.
+    expect(physical.alloc(&pages, free - 4) != 0)
+    expect(!paging.user(&user, &kernel))
+    expect_equal(pages.available, 4)
+}
+
+// A guard denies access before and after a first fault. Restoring the
+// permissions recovers existing data. Unmapping an inaccessible page frees it.
+pub fn test_protection() {
+    let memory = os_map(64 * P)
+    expect(memory > 0)
+    defer os_unmap(memory as *u8, 64 * P)
+    var kernel = zeroed(paging.Space)
+    var pages = zeroed(physical.Allocator)
+    setup_kernel(&kernel, &pages, memory, 64)
+    let free = pages.available
+    var user = zeroed(paging.Space)
+    expect(paging.user(&user, &kernel))
+    let start = region.reserve(&user.anonymous, 3 * P)
+    expect_equal(start, region.ANON)
+    let data = paging.allocate(&user, start + P, true, false)
+    expect(data != null)
+    data[7] = 42
+    expect_equal(paging.protect(&user, start, P + 1, region.NONE), 0)
+    expect(!paging.user_fault(&user, start, 4))
+    expect(!paging.access(&user, start + P, 1, false))
+    expect_equal(paging.protect(&user, start, 2 * P, region.READ), 0)
+    expect(!paging.access(&user, start, 1, true))
+    expect(paging.access(&user, start, 2 * P, false))
+    expect(!paging.user_fault(&user, start + P, 6))
+    expect(!paging.user_fault(&user, start + P, 7))
+    expect(!paging.access(&user, start + 2 * P - 1, 2, true))
+    expect_equal(paging.protect(&user, start + P, P, region.RW), 0)
+    // While a write fault waited, a peer made the resident page writable.
+    expect(paging.user_fault(&user, start + P, 7))
+    expect(!paging.user_fault(&user, start + 2 * P, 7))
+    for error in [0, 1, 2, 3, 5, 12, 14, 20, 21, 36, 38, 68] {
+        expect(!paging.user_fault(&user, start + P, error))
+    }
+    expect(paging.access(&user, start + P, 2 * P, true))
+    expect_equal(data[7], 42u8)
+    expect_equal(paging.protect(&user, start, 3 * P, region.NONE), 0)
+    let before = pages.available
+    expect_equal(paging.unmap(&user, start + P, P), 0)
+    for error in [4, 6, 7] { expect(!paging.user_fault(&user, start + P, error)) }
+    expect_equal(pages.available, before + 1)
+    expect_equal(paging.protect(&user, start, 3 * P, region.RW), -12)
+    expect(!paging.access(&user, start, 1, false))
+    expect(paging.destroy(&user))
+    expect_equal(pages.available, free)
+}
+
+// Updating the full anonymous window skips empty page tables and preserves
+// every resident page on both sides of a 2 MiB or 1 GiB boundary.
+pub fn test_sparse() {
+    let memory = os_map(64 * P)
+    expect(memory > 0)
+    defer os_unmap(memory as *u8, 64 * P)
+    var kernel = zeroed(paging.Space)
+    var pages = zeroed(physical.Allocator)
+    setup_kernel(&kernel, &pages, memory, 64)
+    let free = pages.available
+    var user = zeroed(paging.Space)
+    expect(paging.user(&user, &kernel))
+    let n = region.END - region.ANON
+    let start = region.reserve(&user.anonymous, n)
+    expect_equal(start, region.ANON)
+    let offsets = [0, 0x200000 - P, 0x200000, 0x40000000 - P, 0x40000000, n - P]
+    for offset in offsets { expect(paging.user_fault(&user, start + offset, 6)) }
+    let before = pages.available
+    expect_equal(paging.protect(&user, start + P, n - 2 * P, region.READ), 0)
+    for offset in offsets {
+        let writable = offset == 0 || offset == n - P
+        expect_equal(paging.access(&user, start + offset, 1, true), writable)
+    }
+    expect_equal(paging.protect(&user, start, n, region.NONE), 0)
+    for offset in offsets { expect_equal(user_entry(user.root, start + offset) & 7, 4) }
+    expect_equal(paging.protect(&user, start, n, region.RW), 0)
+    for offset in offsets { expect_equal(user_entry(user.root, start + offset) & 7, 7) }
+    expect_equal(pages.available, before)
+    expect_equal(paging.unmap(&user, start, n), 0)
+    for offset in offsets { expect_equal(user_entry(user.root, start + offset), 0) }
+    expect_equal(pages.available, before + offsets.len)
+    expect(paging.destroy(&user))
+    expect_equal(pages.available, free)
+}
+
+// An entry belonging to the supervisor at any level stops user walks,
+// even if a reservation claims the same address.
+pub fn test_supervisor() {
+    let memory = os_map(64 * P)
+    expect(memory > 0)
+    defer os_unmap(memory as *u8, 64 * P)
+    var kernel = zeroed(paging.Space)
+    var pages = zeroed(physical.Allocator)
+    setup_kernel(&kernel, &pages, memory, 64)
+    let free = pages.available
+    var user = zeroed(paging.Space)
+    expect(paging.user(&user, &kernel))
+    let address = region.ANON
+    expect(paging.allocate(&user, address, true, false) != null)
+    let original = user_entry(user.root, address)
+    let before = pages.available
+    var entries = user.root as *i64
+    for shift in [39, 30, 21, 12] {
+        let entry = entries + ((address >> shift) & 511)
+        let value = *entry
+        for clear in [4, 5] { // supervisor-only, with and without the present bit
+            let saved = value & (-1 ^ clear)
+            *entry = saved
+            expect_equal(region.reserve(&user.anonymous, P), address)
+            expect(!paging.access(&user, address, 1, false))
+            for error in [4, 6, 7] { expect(!paging.user_fault(&user, address, error)) }
+            expect_equal(paging.protect(&user, address, P, region.READ), 0)
+            expect_equal(paging.protect(&user, address, P, region.RW), 0)
+            expect_equal(paging.unmap(&user, address, P), 0)
+            expect_equal(*entry, saved)
+            *entry = value
+            expect_equal(user_entry(user.root, address), original)
+            expect_equal(pages.available, before)
+        }
+        entries = (value & 0x000ffffffffff000) as *i64
+    }
+    expect(paging.destroy(&user))
+    expect_equal(pages.available, free)
 }
 
 // Both address spaces preserve the full device address and deny user access.

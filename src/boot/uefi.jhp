@@ -77,6 +77,19 @@ fn release(boot: *efi.BootServices, data: *u8, bytes: u64) {
     boot.free_pages(data as i64 as u64, pages(bytes));
 }
 
+// SIPI encodes a physical page number in one byte. Stay below the VGA
+// aperture and leave the interrupt vector and BIOS data areas alone.
+// No suitable page simply leaves the boot processor running on its own.
+fn startup_page(boot: *efi.BootServices) -> i64 {
+    var address = 0x9ffffu64
+    if boot.allocate_pages(efi.ALLOCATE_MAX_ADDRESS, efi.LOADER_DATA, 1, &address) != efi.SUCCESS { return 0 }
+    if address < PAGE || address > 0x9f000 || address % PAGE != 0 {
+        boot.free_pages(address, 1);
+        return 0
+    }
+    address as i64
+}
+
 fn read_archive(boot: *efi.BootServices, file: *efi.File, info: *BootInfo) -> u64 {
     if file.get_position == null || file.set_position == null || file.read == null {
         return efi.UNSUPPORTED
@@ -221,8 +234,10 @@ pub fn handoff(image: *u8, system: *efi.SystemTable, info: *BootInfo) -> u64 {
     info.tsc_per_tick = measure(boot)
     info.rsdp = efi.configuration(system, efi.ACPI_TABLE_GUID)
     if info.rsdp == null { info.rsdp = efi.configuration(system, efi.ACPI_10_TABLE_GUID) }
+    if info.rsdp != null { info.startup = startup_page(boot) }
     let status = leave(image, boot, info)
     if status != efi.SUCCESS {
+        if info.startup != 0 { boot.free_pages(info.startup as u64, 1); info.startup = 0 }
         release(boot, info.fs, info.fs_size)
         info.fs = null
         info.fs_size = 0

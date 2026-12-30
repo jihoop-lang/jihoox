@@ -27,6 +27,18 @@ pub struct Local {
     common: *u8 // [-4080]
     dispatch: cfn(*Frame, *u8) -> *Frame // [-4072]
     context: *u8 // [-4064]
+    index: i64 // Logical CPU number. The boot processor owns zero.
+}
+
+pub fn index() -> i64 { (LOCAL_ADDRESS as *Local).index }
+
+// During boot an AP acknowledges its own test timer ticks before it can
+// enter the scheduler. Switch callbacks only with interrupts masked.
+pub fn route(number: i64, context: *u8, callback: cfn(*Frame, *u8) -> *Frame) {
+    let local = LOCAL_ADDRESS as *Local
+    local.index = number
+    local.context = context
+    local.dispatch = callback
 }
 
 pub struct Gate {
@@ -204,8 +216,7 @@ pub fn install(t: *Tables, top: i64, emergency_top: i64,
         offset_of(Local, context) != 32 { return false }
     let local = LOCAL_ADDRESS as *Local
     local.common = common_entry()
-    local.dispatch = callback
-    local.context = context
+    route(0, context, callback)
     set_stack(t, top)
     for n in 0..t.idt.len {
         let target = handler(n) as i64

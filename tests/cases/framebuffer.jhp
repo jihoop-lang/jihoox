@@ -330,3 +330,26 @@ pub fn test_overlay() {
     expect(pixels == live)
     expect_equal(fb.lines(&c), 2)
 }
+
+// The dim suffix never becomes part of the transcript. Committed input keeps its styles.
+pub fn test_suggestion() {
+    var pixels = zeroed([1056]u32)
+    var info = zeroed(BootInfo)
+    attach(&info, &pixels[0], 48, 22, 48)
+    var c = zeroed(fb.Console)
+    fb.init(&c, &info)
+    fb.colored_draft(&c, "A", 1, [fb.RUN], "A")
+    fb.hide(&c)
+    let preview = pixels
+    expect(preview[1] != preview[7])
+    fb.colored_draft(&c, "A", 0, [fb.RUN], "A")
+    fb.hide(&c)
+    expect_equal(pixels[1], preview[1])
+    expect(pixels[7] != preview[7])
+    fb.colored_draft(&c, "A", 1, [fb.RUN], "A")
+    fb.colored_finish(&c, "A", [fb.RUN])
+    let submitted = pixels
+    fb.init(&c, &info)
+    fb.styled(&c, "A\n", fb.RUN)
+    expect(submitted == pixels)
+}

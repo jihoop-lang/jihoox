@@ -1,16 +1,21 @@
 import "layout.jhp" as layout
+import libjihoop.jihoox { IMAGE_START }
 
 // User ELF addresses occupy the gap below the kernel's identity mapping.
 // Anonymous regions are private, zero-filled and non-executable.
 pub const PAGE: i64 = layout.PAGE_SIZE
-pub const IMAGE: i64 = 0x00400000
+pub const IMAGE: i64 = IMAGE_START
 pub const LIMIT: i64 = layout.IDENTITY_START
 pub const ANON: i64 = 0x1000000000
 pub const END: i64 = ANON + 0x400000000
 pub const TOP: i64 = 0x7fffff000000
 pub const STACK: i64 = TOP - 0x1000000
 
-struct Region { start: i64, end: i64 }
+pub const NONE: i64 = 0
+pub const READ: i64 = 1
+pub const RW: i64 = 3
+
+struct Region { start: i64, end: i64, prot: i64 }
 pub struct Map { private ranges: [128]Region, private len: i64 }
 
 pub fn round(n: i64) -> i64 {
@@ -42,16 +47,19 @@ pub verified fn window(base: i64, n: i64) -> bool
     fits(base, n, IMAGE, LIMIT) || fits(base, n, ANON, END) || fits(base, n, STACK, TOP)
 }
 
-pub fn anonymous(m: *Map, addr: i64) -> bool {
-    if addr >= STACK && addr < TOP { return true }
-    if addr < ANON || addr >= END { return false }
+// Permission also applies to future first touches of a reserved page.
+pub fn permission(m: *Map, addr: i64) -> i64 {
+    if addr >= STACK && addr < TOP { return RW }
+    if addr < ANON || addr >= END { return NONE }
     for i in 0..m.ranges.len {
         if i >= m.len { break }
-        if addr < m.ranges[i].start { return false }
-        if addr < m.ranges[i].end { return true }
+        if addr < m.ranges[i].start { return NONE }
+        if addr < m.ranges[i].end { return m.ranges[i].prot }
     }
-    false
+    NONE
 }
+
+pub fn anonymous(m: *Map, addr: i64) -> bool { permission(m, addr) != NONE }
 
 fn remove(m: *Map, index: i64) {
     m.len -= 1
@@ -86,15 +94,15 @@ pub fn reserve(m: *Map, bytes: i64) -> i64 {
     if n > END - start { return -12 }
     let end = start + n
     if i < 0 || i > m.ranges.len { return -12 }
-    let next = i < m.len && i < m.ranges.len && m.ranges[i].start == end
-    if i > 0 && i <= m.ranges.len {
+    let next = i < m.len && i < m.ranges.len && m.ranges[i].start == end && m.ranges[i].prot == RW
+    if i > 0 && i <= m.ranges.len && m.ranges[i - 1].prot == RW {
         m.ranges[i - 1].end = end
         if next && i < m.ranges.len {
             m.ranges[i - 1].end = m.ranges[i].end
             remove(m, i)
         }
     } else if next && i < m.ranges.len { m.ranges[i].start = start }
-    else if !insert(m, i, Region { start, end }) { return -12 }
+    else if !insert(m, i, Region { start, end, prot: RW }) { return -12 }
     start
 }
 
@@ -110,7 +118,7 @@ pub fn unreserve(m: *Map, start: i64, bytes: i64) -> i64 {
         if r.start >= end { break }
         if r.end <= start { i += 1; continue }
         if r.start < start {
-            if r.end > end && !insert(m, i + 1, Region { start: end, end: r.end }) { return -12 }
+            if r.end > end && !insert(m, i + 1, Region { start: end, end: r.end, prot: r.prot }) { return -12 }
             m.ranges[i].end = start
             i += 1
         } else if r.end > end {
@@ -118,5 +126,43 @@ pub fn unreserve(m: *Map, start: i64, bytes: i64) -> i64 {
             break
         } else { remove(m, i) }
     }
+    0
+}
+
+fn append(m: *Map, start: i64, end: i64, prot: i64) -> bool {
+    let last = m.len - 1
+    if last >= 0 && last < m.ranges.len && m.ranges[last].end == start && m.ranges[last].prot == prot {
+        m.ranges[last].end = end
+        return true
+    }
+    insert(m, m.len, Region { start, end, prot })
+}
+
+// Stage splits and merges in a fresh interval map. A hole or exhausted
+// descriptor table must leave the original permissions unchanged.
+pub fn protect(m: *Map, start: i64, bytes: i64, prot: i64) -> i64 {
+    if (start & (PAGE - 1)) != 0 || (prot != NONE && prot != READ && prot != RW) { return -22 }
+    if bytes == 0 { return 0 }
+    let n = round(bytes)
+    if n == 0 || start < ANON || start > END - n { return -22 }
+    let end = start + n
+    var next = zeroed(Map)
+    var cursor = start
+    for i in 0..m.ranges.len {
+        if i >= m.len { break }
+        let r = m.ranges[i]
+        if r.end <= start || r.start >= end {
+            if !append(&next, r.start, r.end, r.prot) { return -12 }
+            continue
+        }
+        if r.start > cursor { return -12 }
+        if r.start < start && !append(&next, r.start, start, r.prot) { return -12 }
+        let limit = if r.end < end { r.end } else { end }
+        if !append(&next, cursor, limit, prot) { return -12 }
+        cursor = limit
+        if r.end > end && !append(&next, end, r.end, r.prot) { return -12 }
+    }
+    if cursor != end { return -12 }
+    *m = next
     0
 }

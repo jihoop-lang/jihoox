@@ -4,7 +4,7 @@ import std.bytes { ascii_space, copy_into }
 import std.repl as repl
 
 const SOURCE = 65536
-const JOINED = 131080
+const JOINED = 131592 // Saved source, pending lines, a 512-byte draft and separators.
 
 pub struct Session {
     private declarations: [SOURCE]u8
@@ -65,6 +65,15 @@ pub fn begin(s: *Session) { s.block = true }
 pub fn editing(s: *Session) -> bool { s.block || s.used != 0 }
 pub fn more(s: *Session) -> bool { s.block || repl.more(&s.lines) }
 pub fn commands(s: *Session) -> bool { repl.commands(&s.lines) }
+pub fn scanner(s: *Session) -> repl.Lines { s.lines }
+
+// Reuse the check buffer only between submissions. A Tab request must
+// never turn a draft into a pending declaration or disturb an undo point.
+pub fn preview(s: *Session, line: str) -> str {
+    let used = s.used
+    if s.pending.len > 0 || used < 0 || used > s.draft.len { return "" }
+    repl.preview(s.joined[..], saved(s), str(s.draft[..used]), line)
+}
 
 pub fn local_var(s: *Session, code: str) -> bool {
     !s.block && !s.type_only && !repl.compound(&s.lines) && code.len > 3 &&

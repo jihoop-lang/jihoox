@@ -1,8 +1,10 @@
-// Read ACPI before switching away from the UEFI identity map. The only
-// state kept after discovery is the fixed hardware interface for S5.
+// Read ACPI before switching away from the UEFI identity map. Retain
+// the fixed hardware interface for S5 and numeric local APIC IDs.
 import libjihoop.uefi as efi
 import "../boot/info.jhp" as boot
 import "acpi/aml.jhp" as aml
+import "../memory/layout.jhp" { MAX_CPUS }
+import "../arch/x86_64/timer.jhp" { APIC_BASE }
 
 pub struct Power {
     pm1a: i64, pm1b: i64
@@ -157,6 +159,64 @@ pub fn discover(info: *boot.BootInfo) -> Power {
         return result
     }
     none
+}
+
+pub struct Processors {
+    ids: [MAX_CPUS]i64
+    count: i64
+}
+
+// ACPI 6.5 section 5.2.12. Ignore disabled and hot-pluggable processors
+// until a runtime enumeration mechanism exists. Check the whole table,
+// including entries past the kernel's CPU limit, before trusting any ID.
+fn processors(madt: []u8) -> Processors {
+    let none = zeroed(Processors)
+    if madt.len < 44 { return none }
+    var address = little(madt, 36, 4)
+    var changed = false
+    var result = zeroed(Processors)
+    var at = 44
+    while at < madt.len {
+        let kind = little(madt, at, 1)
+        let n = little(madt, at + 1, 1)
+        if n < 2 || n > madt.len - at { return none }
+        if kind == 5 { // Local APIC Address Override
+            if n != 12 || changed { return none }
+            address = little(madt, at + 4, 8)
+            changed = true
+        } else if kind == 0 || kind == 9 {
+            let x2 = kind == 9
+            if n != (if x2 { 16 } else { 8 }) { return none }
+            let flags = little(madt, at + (if x2 { 8 } else { 4 }), 4)
+            if (flags & 1) != 0 {
+                let id = if x2 { little(madt, at + 4, 4) } else { little(madt, at + 3, 1) }
+                if id == (if x2 { 0xffffffff } else { 0xff }) { return none }
+                for i in 0..result.ids.len {
+                    if i < result.count && result.ids[i] == id { return none }
+                }
+                let i = result.count
+                if i >= 0 && i < result.ids.len {
+                    result.ids[i] = id
+                    result.count += 1
+                }
+            }
+        }
+        at += n
+    }
+    if address != APIC_BASE { return none }
+    result
+}
+
+pub fn topology(info: *boot.BootInfo) -> Processors {
+    if info == null || info.rsdp == null || info.version != 1 { return zeroed(Processors) }
+    let r = root(info)
+    var offset = 0
+    while offset < r.entries.len {
+        let madt = table(info, little(r.entries, offset, r.width), "APIC")
+        if madt.len != 0 { return processors(madt) }
+        offset += r.width
+    }
+    zeroed(Processors)
 }
 
 pub const SLP_EN = 1 << 13

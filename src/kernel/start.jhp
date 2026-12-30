@@ -1,4 +1,14 @@
 import libjihoop.uefi as efi
+import libjihoop.numbers as linux
+import libjihoop.poll { PollEntry }
+import libjihoop.clone { THREAD_FLAGS }
+import libjihoop.jihoox { NR_SPAWN, SPAWN_GROUP }
+import "../boot/clock.jhp" as wallclock
+import "../arch/x86_64/smp.jhp" as smp
+import "../arch/x86_64/smp.jhp" { MAX_CPUS }
+import "../process/output.jhp" as capture
+import "timeout.jhp" as time
+import "schedule.jhp" { COUNT }
 import "../boot/uefi.jhp" { handoff }
 import "../boot/info.jhp" { BootInfo }
 import "../drivers/framebuffer.jhp" as fb
@@ -20,31 +30,58 @@ import "terminal.jhp" as terminal
 import "line.jhp" as line
 import "session.jhp" as session
 import "commands.jhp" as commands
+import "commands.jhp" { JOB_SLOTS }
 import "editor.jhp" as editor
 import "syntax.jhp" as syntax
 import std.bytes { IntBuffer, format_int_text, copy_into }
 import std.repl as repl
 import "log.jhp" { Log, write, styled, transcript, number, hex, panic, emergency }
 
+struct Core {
+    current: i64
+    in_kernel: i64
+    flush: bool
+    idle: *trap.Frame
+    switches: i64
+}
+
+struct Report {
+    calls: i64, faults: i64, peak: i64, cpus: i64, replaced: bool
+}
+
+struct Job {
+    pid: i64
+    name: line.Line
+    rebuild: bool
+    compared: i64
+    output: capture.Output
+}
+
 struct Kernel {
     info: BootInfo
     pages: phys.Allocator
     kernel: paging.Space
-    tables: trap.Tables
+    machine: smp.Machine
+    cores: [MAX_CPUS]Core
+    lock: i64
+    unix_start: i64
+    online: bool
     log: Log
     boot_log: [8192]u8
     power: acpi.Power
     disk: *fs.Volume
     ticks: i64
-    timer: pic.Timer
     input: keys.Keys
     usb: *xhci.Controller
     polls: i64
     queue: sched.Queue
-    frames: [sched.COUNT]*trap.Frame
-    program: user.Process
-    top: i64
+    frames: [COUNT]*trap.Frame
+    processes: [16]user.Process
     next_pid: i64
+    waiting: i64
+    foreground: i64
+    last: Report
+    jobs: [JOB_SLOTS]Job
 }
 
 fn frame_pages(k: *Kernel, count: i64) -> i64 {
@@ -53,86 +90,11 @@ fn frame_pages(k: *Kernel, count: i64) -> i64 {
     p
 }
 
-// The timer wakes this thread even when a busy process never reads stdin.
-fn poll_input(context: *u8) -> never {
-    let k = context as *Kernel
-    while true {
-        cpu.disable()
-        xhci.poll(k.usb, &k.input)
-        for i in 0..64 {
-            let byte = serial.read()
-            if byte == 0 { break }
-            keys.serial(&k.input, byte)
-        }
-        keys.serial_tick(&k.input)
-        k.polls += 1
-        k.queue.ready[sched.INPUT] = false
-        cpu.schedule()
-    }
-}
-
-fn switch(k: *Kernel, f: *trap.Frame) -> *trap.Frame {
-    let from = k.queue.current
-    let to = sched.next(&k.queue)
-    if from < 0 || from >= sched.COUNT || to < 0 || to >= sched.COUNT {
-        panic(&k.log, "No runnable thread")
-    }
-    k.frames[from] = f
-    let next = k.frames[to]
-    if next == null { panic(&k.log, "Missing saved context") }
-    if from != to {
-        if to == sched.PROGRAM { cpu.activate(k.program.space.root) }
-        else if from == sched.PROGRAM { cpu.activate(k.kernel.root) }
-    }
-    next
-}
-
-fn finish(k: *Kernel, f: *trap.Frame, status: i64) -> *trap.Frame {
-    k.program.status = status
-    k.program.exited = true
-    k.queue.ready[sched.PROGRAM] = false
-    k.queue.ready[sched.INIT] = true
-    switch(k, f)
-}
-
-fn dispatch(f: *trap.Frame, context: *u8) -> *trap.Frame {
-    let k = context as *Kernel
-    let user_mode = f.cs == trap.USER_CODE && k.queue.current == sched.PROGRAM
-    if f.vector >= 32 && f.vector < 48 {
-        if f.vector == 32 {
-            k.ticks += 1
-            k.queue.ready[sched.INPUT] = true
-        }
-        if f.vector == 33 { keyboard.interrupt(&k.input) }
-        pic.acknowledge(&k.timer, f.vector)
-        if user_mode && keys.interrupted(&k.input) { return finish(k, f, 130) }
-        if f.vector == 32 { return switch(k, f) }
-        return f
-    }
-    if f.vector == trap.YIELD { return switch(k, f) }
-    if user_mode && f.vector == trap.SYSCALL {
-        user.handle(&k.program, f, k.ticks)
-        if !k.program.exited { return f }
-        return finish(k, f, k.program.status)
-    }
-    if user_mode && f.vector == 14 && (f.error & 0x1d) == 4 &&
-        paging.fault(&k.program.space, cpu.fault_address()) { return f }
-    write(&k.log, "Exception ")
-    number(&k.log, f.vector)
-    write(&k.log, " RIP ")
-    hex(&k.log, f.rip)
-    write(&k.log, " error ")
-    hex(&k.log, f.error)
-    if f.vector == 14 {
-        write(&k.log, " CR2 ")
-        hex(&k.log, cpu.fault_address())
-    }
-    write(&k.log, "\n")
-    if user_mode { return finish(k, f, 128 + f.vector) }
-    panic(&k.log, "Unhandled exception")
-}
-
+include "lifecycle.jhp"
+include "syscalls.jhp"
+include "dispatch.jhp"
 include "init.jhp"
+include "jobs.jhp"
 include "workspace.jhp"
 include "source.jhp"
 
@@ -152,19 +114,38 @@ fn kernel_main(context: *u8) -> never {
     number(log, k.pages.total >> 8)
     write(log, " MiB available at handoff\n")
     if !paging.kernel(&k.kernel, &k.pages, &k.info) { panic(log, "Cannot map the boot image") }
+    smp.prepare(&k.machine, &k.kernel, &k.info)
     cpu.prepare()
     cpu.activate(k.kernel.root)
     fb.remap(&log.console, k.kernel.video)
     write(log, "[ok] Kernel page tables active\n")
     let top = frame_pages(k, 64) + 64 * phys.PAGE_SIZE
-    k.top = top
+    let boot = &k.machine.cpus[0]
+    boot.top = top
+    for i in 0..k.cores.len { k.cores[i].current = sched.IDLE }
+    k.cores[0].current = sched.INIT
+    k.cores[0].in_kernel = 1
+    cpu.lock(&k.lock)
     let emergency = frame_pages(k, 16) + 16 * phys.PAGE_SIZE
-    if !trap.install(&k.tables, top, emergency, context, c_callback(dispatch)) {
+    if !trap.install(&boot.tables, top, emergency, context, c_callback(dispatch)) {
         panic(log, "Invalid interrupt frame layout")
     }
-    k.queue.ready[sched.INIT] = true
+    let initial = &k.queue.tasks[sched.INIT]
+    initial.state = sched.Ready
+    initial.active = true
     cpu.schedule()
     write(log, "[ok] GDT, IDT and interrupt return\n")
+    let idle_stack = frame_pages(k, 16) + 16 * phys.PAGE_SIZE
+    let idle = trap.new_frame(idle_stack - 48, c_callback(idle_loop) as *u8 as i64, idle_stack - 40, false)
+    idle.rcx = context as i64
+    idle.flags = 2
+    k.cores[0].idle = idle
+    // User traps run to completion on a per-CPU stack. Only the aligned
+    // saved register image needs to follow a thread between CPUs.
+    let storage = frame_pages(k, (COUNT * size_of(trap.Frame) + 4095) / 4096)
+    for i in sched.FIRST..k.frames.len {
+        k.frames[i] = (storage + i * size_of(trap.Frame)) as *trap.Frame
+    }
     let worker = frame_pages(k, 16) + 16 * phys.PAGE_SIZE
     let pc = c_callback(poll_input) as *u8 as i64
     let frame = trap.new_frame(worker - 48, pc, worker - 40, false)
@@ -172,18 +153,23 @@ fn kernel_main(context: *u8) -> never {
     frame.flags = 2
     k.frames[sched.INPUT] = frame
     let ps2 = keyboard.init()
-    if !pic.init(&k.timer, &k.ticks, k.info.tsc_per_tick) || k.polls == 0 {
+    if !pic.init(&boot.timer, &k.ticks, k.info.tsc_per_tick) || k.polls == 0 {
         panic(log, "No timer interrupt")
     }
-    if k.timer.local { write(log, "[ok] Local APIC timer\n") }
+    if boot.timer.local { write(log, "[ok] Local APIC timer\n") }
     write(log, "[ok] Timer and input thread\n")
     fb.styled(&log.console, "Connecting keyboards...\n", fb.MUTED)
     k.usb = xhci.init(&k.kernel, k.info.tsc_per_tick, log)
     let scratch = frame_pages(k, 4096)
     k.disk = fs.mount(k.info.fs, k.info.fs_size as i64, scratch as *u8, 4096 * phys.PAGE_SIZE)
-    if k.disk == null { panic(log, "Cannot mount the boot archive") }
+    if k.disk == null || !fs.prepare_tmp(k.disk) { panic(log, "Cannot mount the boot archive") }
     log.testing = str(fs.file(k.disk, "/boot/mode")) == "verify"
     write(log, "[ok] Mounted Jihoox RAM disk\n")
+    let count = smp.start(&k.machine, &k.kernel, &k.info, context, c_callback(dispatch), c_callback(idle_loop))
+    write(log, "[ok] Online CPUs   ")
+    number(log, count)
+    write(log, "\n")
+    k.online = true
     init(k, ps2)
 }
 
@@ -193,6 +179,7 @@ fn early_failure(info: *BootInfo, message: str) -> never {
 }
 
 pub fn boot(image: *u8, system: *efi.SystemTable) -> u64 {
+    let epoch = wallclock.now(system)
     var info = zeroed(BootInfo)
     let status = handoff(image, system, &info)
     if status != efi.SUCCESS { return status }
@@ -206,6 +193,7 @@ pub fn boot(image: *u8, system: *efi.SystemTable) -> u64 {
     if addr == 0 || stack == 0 { early_failure(&info, "No space for the kernel stack") }
     let k = addr as *Kernel
     k.info = info
+    k.unix_start = epoch
     k.pages = pages
     cpu.start(stack + 128 * phys.PAGE_SIZE, k as *u8, c_callback(kernel_main))
 }

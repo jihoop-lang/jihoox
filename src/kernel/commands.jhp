@@ -1,7 +1,9 @@
 // Commands begin with a colon. Leave the rest of a path intact, including
 // interior spaces. Completion never feeds untrusted names to a shell.
-import std.bytes { ascii_space }
+import std.bytes { ascii_space, copy_into, IntBuffer, format_int_text }
+import std.repl as repl
 import "session.jhp" { left, trim }
+import "session.jhp" as session
 import "line.jhp" as line
 import "../fs/ramfs.jhp" as fs
 
@@ -24,9 +26,23 @@ pub fn file_arg(name: str) -> bool {
     name == ":edit" || name == ":run" || name == ":load" || name == ":save" || name == ":ls" || name == ":cat"
 }
 
+pub fn pid_command(name: str) -> bool {
+    name == ":fg" || name == ":kill" || name == ":wait" || name == ":output"
+}
+
+fn takes_argument(name: str) -> bool {
+    file_arg(name) || name == ":type" || name == ":bg" || pid_command(name)
+}
+
+pub const JOB_SLOTS = 8
+
 pub struct Matches {
     items: [128]fs.Entry
     count: i64
+    hint: str
+    truncated: bool
+    jobs: [JOB_SLOTS]i64
+    private labels: [JOB_SLOTS]IntBuffer
 }
 
 fn starts(text: str, prefix: str) -> bool {
@@ -38,9 +54,9 @@ fn candidates(disk: *fs.Volume, m: *Matches, text: str) -> str {
     let cmd = parse(input)
     m.count = 0
     if cmd.name.len == input.len {
-        let names = [":begin", ":cancel", ":cat", ":clear", ":edit", ":end", ":files", ":hello",
-            ":help", ":kernel", ":load", ":log", ":ls", ":reset", ":run", ":save", ":show",
-            ":shutdown", ":system", ":type", ":undo", ":version"]
+        let names = [":begin", ":bg", ":cancel", ":cat", ":clear", ":edit", ":end", ":fg", ":files",
+            ":hello", ":help", ":jobs", ":kernel", ":kill", ":load", ":log", ":ls", ":output",
+            ":reset", ":run", ":save", ":show", ":shutdown", ":system", ":type", ":undo", ":version", ":wait"]
         for name in names {
             let i = m.count
             if i >= 0 && i < m.items.len && starts(name, input) {
@@ -50,8 +66,29 @@ fn candidates(disk: *fs.Volume, m: *Matches, text: str) -> str {
         }
         return input
     }
-    if !file_arg(cmd.name) { return "" }
     let arg = cmd.arg
+    if pid_command(cmd.name) {
+        for i, pid in m.jobs {
+            if pid <= 0 { continue }
+            let label = format_int_text(&m.labels[i], pid)
+            let at = m.count
+            if at >= 0 && at < m.items.len && starts(label, arg) {
+                m.items[at] = fs.Entry { name: label, directory: false }
+                m.count += 1
+            }
+        }
+        return arg
+    }
+    if !file_arg(cmd.name) && cmd.name != ":bg" { return "" }
+    if cmd.name == ":bg" && arg.len > 0 && arg[0] == ':' && starts(":kernel", arg) {
+        m.items[0] = fs.Entry { name: ":kernel", directory: false }
+        m.count = 1
+        return arg
+    }
+    paths(disk, m, arg)
+}
+
+fn paths(disk: *fs.Volume, m: *Matches, arg: str) -> str {
     var path: str = "/"
     var base = arg
     for i, ch in arg {
@@ -72,31 +109,105 @@ fn candidates(disk: *fs.Volume, m: *Matches, text: str) -> str {
 
 // Insert the longest common prefix. If nothing can be added, leave the
 // candidates for the caller to display without committing a history entry.
-pub fn complete(disk: *fs.Volume, l: *line.Line, m: *Matches) {
-    m.count = 0
+fn complete_command(disk: *fs.Volume, l: *line.Line, m: *Matches) {
     let input = line.text(l)
     let code = left(input)
-    if code.len == 0 || code[0] != ':' {
-        let spaces: str = "    "
-        line.insert(l, spaces[..4 - (l.cursor & 3)]);
-        return
-    }
     if l.cursor != input.len { return }
     let prefix = candidates(disk, m, input)
     if m.count <= 0 { return }
     var suffix = m.items[0].name
     for i in 1..m.count {
         if i >= m.items.len { return }
-        let name = m.items[i].name
-        var j = 0
-        while j >= 0 && j < name.len && j < suffix.len && name[j] == suffix[j] { j += 1 }
-        if j < 0 || j > suffix.len { return }
-        suffix = suffix[..j]
+        suffix = repl.common(suffix, m.items[i].name)
     }
     if m.count > 1 && suffix.len == prefix.len { return }
     if prefix.len <= suffix.len && line.insert(l, suffix[prefix.len..]) && m.count == 1 {
         if m.items[0].directory { line.insert(l, "/"); }
-        else if code == prefix && (file_arg(suffix) || suffix == ":type") { line.insert(l, " "); }
+        else if code == prefix && takes_argument(suffix) { line.insert(l, " "); }
     }
     m.count = 0
+}
+
+fn module_text(disk: *fs.Volume, path: str, name: str) -> str {
+    if name.len == 0 { return "" }
+    var parent: str = ""
+    var leaf = name
+    if name[0] == '@' {
+        parent = "/lib/"
+        leaf = name[1..]
+    } else if name[0] != '/' {
+        for i, ch in path { if ch == '/' { parent = path[..i + 1] } }
+    }
+    var file = zeroed([4096]u8)
+    let n = parent.len + leaf.len
+    if n < parent.len || n > file.len || !copy_into(file[..], parent) { return "" }
+    if parent.len > file.len || !copy_into(file[parent.len..], leaf) { return "" }
+    let data = fs.file(disk, str(file[..n]))
+    if data.len > 1048576 { return "" }
+    str(data)
+}
+
+fn library(disk: *fs.Volume, m: *Matches, root: str, names: [var]str) -> i64 {
+    var file = zeroed([256]u8)
+    let end = 5 + root.len
+    if end < 5 || end > file.len { return -1 }
+    copy_into(file[..], "/lib/");
+    copy_into(file[5..], root);
+    let n = fs.list(disk, str(file[..end]), m.items[..])
+    if n < 0 || n > m.items.len { return -1 }
+    var count = 0
+    for i in 0..n {
+        if m.items[i].directory { continue }
+        if count < 0 || count >= names.len { return names.len + 1 }
+        names[count] = m.items[i].name
+        count += 1
+    }
+    count
+}
+
+// Code completion and file editing share module resolution. The caller
+// consumes every borrowed string before the next wait for keyboard input.
+pub fn code(disk: *fs.Volume, path: str, source: str, cursor: i64, m: *Matches) -> repl.Completion {
+    var names = zeroed([128]str)
+    let result = repl.complete(source, cursor, names[..], "jihoox",
+        fn name => module_text(disk, path, name), fn(root, dest) => library(disk, m, root, dest))
+    m.hint = result.hint
+    m.truncated = result.truncated
+    m.count = 0
+    if result.insert.len == 0 && result.skip == 0 {
+        for i, name in result.names {
+            if i >= m.items.len { break }
+            m.items[i] = fs.Entry { name, directory: false }
+            m.count += 1
+        }
+    }
+    var edit = result
+    edit.names = zeroed([]str)
+    edit
+}
+
+pub fn complete(disk: *fs.Volume, s: *session.Session, l: *line.Line, m: *Matches) {
+    m.count = 0
+    m.hint = ""
+    m.truncated = false
+    let input = line.text(l)
+    let start = left(input)
+    var part = input
+    if start.len != 0 && start[0] == ':' && session.commands(s) {
+        if start.len < 6 || !starts(start, ":type ") { complete_command(disk, l, m); return }
+        part = start[6..]
+    }
+    let source = session.preview(s, part)
+    let cursor = source.len - input.len + l.cursor
+    let edit = code(disk, "", source, cursor, m)
+    if edit.indent {
+        let spaces: str = "    "
+        line.insert(l, spaces[..4 - (l.cursor & 3)]);
+        return
+    }
+    for ch in edit.insert {
+        if ch < 32 || ch > 126 { m.hint = "Only ASCII can be entered here."; return }
+    }
+    if !line.insert(l, edit.insert) { m.hint = "Line full."; return }
+    l.cursor += edit.skip
 }

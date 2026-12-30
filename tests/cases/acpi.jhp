@@ -243,3 +243,69 @@ pub fn test_control() {
         expect_equal(value | acpi.SLP_EN, 0x2003 | (i << 10))
     }
 }
+
+// Reuse the FADT storage to put a checksummed MADT at the second XSDT entry.
+fn topology(t: *Tables, records: []u8) -> acpi.Processors {
+    let n = 44 + records.len
+    let bytes = t.fadt
+    if n < 44 || n > bytes.len { expect(false); return zeroed(acpi.Processors) }
+    let data = bytes[..n]
+    put(data, 36, 4, 0xfee00000)
+    put(data, 40, 4, 1)
+    expect(copy_into(data[44..], records))
+    header(data, "APIC")
+    acpi.topology(&t.info)
+}
+
+// Include enabled, non-contiguous xAPIC and x2APIC IDs and skip disabled CPUs.
+pub fn test_processors() {
+    var t = zeroed(Tables)
+    setup(&t)
+    expect_equal(acpi.topology(&t.info).count, 0)
+    var entries = zeroed([44]u8)
+    expect(copy_into(entries[..], "\0\x08\0\x03\x01\0\0\0\0\x08\x01\x02\x02\0\0\0"))
+    put(entries[..], 16, 2, 0x1009)
+    put(entries[..], 20, 4, 0x103)
+    put(entries[..], 24, 4, 1)
+    put(entries[..], 32, 2, 0x0c05)
+    put(entries[..], 36, 8, 0xfee00000)
+    let processors = topology(&t, entries[..])
+    expect_equal(processors.count, 2)
+    expect_equal(processors.ids[0], 3)
+    expect_equal(processors.ids[1], 0x103)
+    let madt = t.fadt
+    if madt.len < 10 { return expect(false) }
+    madt[9] = madt[9] ^ 1
+    expect_equal(acpi.topology(&t.info).count, 0)
+    put(entries[..], 36, 8, 0x1fee00000)
+    expect_equal(topology(&t, entries[..]).count, 0)
+    put(entries[..], 20, 4, 3)
+    expect_equal(topology(&t, entries[..32]).count, 0)
+    put(entries[..], 20, 4, 0xffffffff)
+    expect_equal(topology(&t, entries[..32]).count, 0)
+}
+
+// Reject malformed tails, duplicate and broadcast destinations even near the CPU limit.
+pub fn test_madt_bounds() {
+    var t = zeroed(Tables)
+    setup(&t)
+    var data = zeroed([82]u8)
+    for i in 0..10 {
+        put(data[..], i * 8, 8, 0x100000800 | (i << 24))
+    }
+    let result = topology(&t, data[..80])
+    expect_equal(result.count, result.ids.len)
+    for i, id in result.ids { expect_equal(id, i) }
+    expect_equal(topology(&t, data[..81]).count, 0)
+    for size in [0, 1, 2, 4, 255] {
+        data[81] = size as u8
+        expect_equal(topology(&t, data[..]).count, 0)
+    }
+    data[80] = 0x7f
+    data[81] = 2
+    expect_equal(topology(&t, data[..]).count, result.count)
+    for id in [0, 255] {
+        data[11] = id as u8
+        expect_equal(topology(&t, data[..16]).count, 0)
+    }
+}

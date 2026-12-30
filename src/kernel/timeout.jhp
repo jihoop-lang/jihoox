@@ -1,0 +1,26 @@
+import "../arch/x86_64/timer.jhp" { HZ }
+
+pub const PERIOD: i64 = 1000000000 / HZ
+const MAX: i64 = 0x7fffffffffffffff
+
+// Round a fractional tick up. A positive wait never becomes an immediate
+// return and an unrepresentable deadline saturates without wrapping.
+pub fn deadline(ticks: i64, seconds: i64, nanos: i64) -> i64 {
+    if ticks < 0 || seconds < 0 || nanos < 0 || nanos >= 1000000000 { return -22 }
+    if seconds > (MAX - ticks) / HZ { return MAX }
+    let whole = ticks + seconds * HZ
+    let part = (nanos + PERIOD - 1) / PERIOD
+    if part > MAX - whole { return MAX }
+    whole + part
+}
+
+pub fn clock(ticks: i64, unix_start: i64, kind: i64, dest: *i64) -> i64 {
+    if kind != 0 && kind != 1 { return -22 }
+    let base = if kind == 1 { 0 } else { unix_start }
+    if base < 0 { return -61 }
+    if ticks < 0 || ticks > (MAX - base) / PERIOD { return -75 }
+    let ns = base + ticks * PERIOD
+    dest[0] = ns / 1000000000
+    dest[1] = ns % 1000000000
+    0
+}

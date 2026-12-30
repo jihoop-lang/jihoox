@@ -4,6 +4,7 @@ import std.bytes { copy_into }
 import std.slice { clone }
 import std.testing { expect, expect_equal, expect_command, exact, fail }
 import libjihoop.numbers as linux
+import libjihoop.poll { poll_fd, poll_events, POLLIN, POLLOUT, POLLNVAL }
 import "../../src/fs/archive.jhp" as archive
 import "../../src/fs/bounds.jhp" { bounded_end }
 import "../../src/fs/ramfs.jhp" as fs
@@ -466,4 +467,95 @@ pub fn test_handles(ctx: *Context) {
     expect_equal(write_fd(g, 0, "new"), 3)
     expect_equal(str(fs.file(g.vol, "new")), "new")
     fs.finish(&g.p)
+}
+
+// A child's stdout and stderr can share a CLOEXEC scratch file with the
+// parent. All three descriptors must observe one position across exec.
+pub fn test_inherit(ctx: *Context) {
+    let g = guest(ctx)
+    defer fs.finish(&g.p)
+    expect(fs.prepare_tmp(g.vol) && fs.prepare_tmp(g.vol))
+    let fd = fs.call(&g.p, linux.LINUX_NR_MEMFD_CREATE, path(g, "output"), 1, 0, 0, 0)
+    expect_equal(fd, 3)
+    expect_equal(write_fd(g, fd, "a"), 1)
+    var child = zeroed(fs.Process)
+    let exe = path(g, "/bin/jihoop")
+    let cwd = put(g, 64, "/tmp")
+    expect_equal(fs.inherit(&child, &g.p, exe, cwd, [0, fd, fd]), 0)
+    defer fs.finish(&child)
+    child.context = g as *u8
+    child.access = access
+    expect_equal(str(fs.program_bytes(&child)), "Jihoop\0x64")
+    expect_equal(fs.call(&child, linux.LINUX_NR_GETCWD, g.out, 64, 0, 0, 0), 5)
+    expect_equal(str(g.mem[4096..4101]), "/tmp\0")
+    expect_equal(fs.call(&child, linux.LINUX_NR_WRITE, 1, path(g, "b"), 1, 0, 0), 1)
+    expect_equal(fs.call(&child, linux.LINUX_NR_WRITE, 2, path(g, "c"), 1, 0, 0), 1)
+    expect_equal(fs.call(&g.p, linux.LINUX_NR_LSEEK, fd, 0, 1, 0, 0), 3)
+    expect_equal(fs.call(&g.p, linux.LINUX_NR_LSEEK, fd, 0, 0, 0, 0), 0)
+    close(g, fd)
+    expect_equal(fs.call(&child, linux.LINUX_NR_READ, 1, g.out, 7, 0, 0), 3)
+    expect_equal(str(g.mem[4096..4099]), "abc")
+}
+
+// Validate every inherited descriptor and both paths before publishing a child.
+pub fn test_inherit_failure(ctx: *Context) {
+    let g = guest(ctx)
+    defer fs.finish(&g.p)
+    var child = zeroed(fs.Process)
+    let exe = path(g, "/bin/jihoop")
+    let cwd = put(g, 64, "/examples")
+    let bad = put(g, 128, "/absent")
+    let dir = put(g, 192, "/bin")
+    let stdio = [0, 1, 2]
+    expect_equal(fs.inherit(&child, &g.p, 0, cwd, stdio), -14)
+    expect_equal(fs.inherit(&child, &g.p, exe, g.out + 4096, stdio), -14)
+    expect_equal(fs.inherit(&child, &g.p, bad, cwd, stdio), -2)
+    expect_equal(fs.inherit(&child, &g.p, dir, cwd, stdio), -13)
+    expect_equal(fs.inherit(&child, &g.p, exe, exe, stdio), -20)
+    expect_equal(fs.inherit(&child, &g.p, exe, bad, stdio), -2)
+    expect_equal(fs.inherit(&child, &g.p, exe, cwd, [0, 1, 64]), -9)
+    expect_equal(fs.inherit(&child, &g.p, path(g, "jihoop"), dir, stdio), 0)
+    fs.finish(&child)
+}
+
+// F_DUPFD_CLOEXEC honors the minimum slot and keeps descriptor flags independent.
+pub fn test_duplicate(ctx: *Context) {
+    let g = guest(ctx)
+    defer fs.finish(&g.p)
+    let fcntl = linux.LINUX_NR_FCNTL
+    let file = open(g, "example", 0x42)
+    expect_equal(file, 3)
+    let second = fs.call(&g.p, fcntl, file, 1030, 10, 0, 0)
+    expect_equal(second, 10)
+    expect_equal(fs.call(&g.p, fcntl, second, 1, 0, 0, 0), 1)
+    expect_equal(fs.call(&g.p, fcntl, file, 1, 0, 0, 0), 0)
+    expect_equal(fs.call(&g.p, fcntl, second, 2, 0, 0, 0), 0)
+    expect_equal(fs.call(&g.p, fcntl, second, 1, 0, 0, 0), 0)
+    expect_equal(fs.call(&g.p, fcntl, second, 3, 0, 0, 0), 2)
+    expect_equal(write_fd(g, second, "a"), 1)
+    expect_equal(write_fd(g, file, "b"), 1)
+    expect_equal(str(fs.file(g.vol, "example")), "ab")
+    expect_equal(fs.call(&g.p, fcntl, file, 1030, -1, 0, 0), -22)
+    expect_equal(fs.call(&g.p, fcntl, file, 1030, 64, 0, 0), -22)
+    close(g, file)
+    expect_equal(fs.call(&g.p, fcntl, file, 1, 0, 0, 0), -9)
+    expect_equal(fs.call(&g.p, fcntl, second, 0, 3, 0, 0), 3)
+}
+
+// Negative slots are ignored. A bad descriptor reports POLLNVAL even with no requested events.
+pub fn test_poll(ctx: *Context) {
+    let g = guest(ctx)
+    defer fs.finish(&g.p)
+    var fds = [poll_fd(0, POLLIN), poll_fd(1, POLLOUT), poll_fd(42, 0), poll_fd(-1, POLLIN)]
+    fds[3].entry.revents = 63
+    let waiting = fs.poll(&g.p, &fds[0].entry, fds.len, false)
+    expect(waiting.console)
+    expect_equal(waiting.ready, 2)
+    expect_equal(poll_events(fds[0]), 0)
+    expect_equal(poll_events(fds[1]), POLLOUT)
+    expect_equal(poll_events(fds[2]), POLLNVAL)
+    expect_equal(poll_events(fds[3]), 0)
+    expect_equal(fs.poll(&g.p, &fds[0].entry, fds.len, true).ready, 3)
+    expect_equal(poll_events(fds[0]), POLLIN)
+    expect(!fs.poll(&g.p, &fds[1].entry, 3, false).console)
 }

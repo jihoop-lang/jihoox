@@ -1,21 +1,13 @@
 // Display policy for Jihoop source. The compiler's prompt scanner owns
 // quoting, nested comments and line continuations.
 import std.repl as repl
-import std.bytes { ascii_digit }
 import "../drivers/framebuffer.jhp" as fb
 import "editor.jhp" { advance }
 
 fn word(token: str) -> u8 {
-    if token.len == 0 { return fb.PLAIN }
-    if ascii_digit(token[0]) { return fb.VALUE }
-    for name in ["fn", "let", "var", "const", "pub", "private", "type", "struct", "import", "as",
-        "include", "match", "if", "else", "while", "for", "in", "break", "continue", "return",
-        "defer", "verified", "requires", "ensures", "comptime", "asm"] {
-        if token == name { return fb.RUN }
-    }
-    for name in ["true", "false", "null", "bool", "str", "u8", "u16", "u32", "u64", "i64", "f64"] {
-        if token == name { return fb.VALUE }
-    }
+    let style = repl.word_style(token)
+    if style == repl.Keyword || style == repl.Builtin { return fb.RUN }
+    if style == repl.Value { return fb.VALUE }
     fb.PLAIN
 }
 
