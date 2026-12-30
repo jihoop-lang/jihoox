@@ -1,0 +1,68 @@
+import std.build { Context, cd, entries, mkdir, read, write }
+import std.testing { AnyOutput, expect, expect_command, expect_equal, includes }
+import std.text { contains, count }
+import "../../site/build.jhp" as site
+
+// Both project directory links land on local sections in the chosen language.
+pub fn test_pages(ctx: *Context) {
+    site.build(ctx, ctx.tmp)
+    for ko in [false, true] {
+        let lang = if ko { "ko" } else { "en" }
+        let path = if ko { "ko/" } else { "" }
+        let root = if ko { "../" } else { "./" }
+        let html = read(ctx, format(ctx.mem, f"{ctx.tmp}/{path}index.html"))
+        expect(!contains(html, "{{"))
+        expect(contains(html, format(ctx.mem, f"<html lang=\"{lang}\">")))
+        expect(contains(html, format(ctx.mem, f"rel=\"canonical\" href=\"https://jihoop-lang.github.io/jihoox/{path}\"")))
+        expect(contains(html, if ko { `href="../" lang="en"` } else { `href="ko/" lang="ko"` }))
+        for section in ["boot", "workspace"] {
+            expect_equal(count(html, format(ctx.mem, f"id=\"{section}\"")), 1)
+            expect(contains(html, format(ctx.mem, f"href=\"#{section}\"")))
+        }
+        for name in ["site.css", "site.js", "mark.svg", "wordmark.svg", "boot.png", "editor.png", "night.webp"] {
+            expect(contains(html, format(ctx.mem, f"\"{root}assets/{name}\"")))
+            expect(read(ctx, format(ctx.mem, f"{ctx.tmp}/assets/{name}")).len > 0)
+        }
+        for name in ["workspace", "editor", "boot", "kernel", "smp", "nvme", "usb"] {
+            let doc = format(ctx.mem, f"docs/{path}{name}.md")
+            expect(contains(html, format(ctx.mem, f"https://github.com/jihoop-lang/jihoox/blob/main/{doc}\"")))
+            expect(read(ctx, doc).len > 0)
+        }
+        expect(contains(html, "jihoop build boot --offline -O3"))
+        expect(contains(html, "let build = kernel.rebuild()\nbuild.status()\nbuild.wait().code"))
+    }
+}
+
+// The static site ships the manual's screenshots, local fonts and their license.
+pub fn test_assets(ctx: *Context) {
+    site.build(ctx, ctx.tmp)
+    expect_equal(read(ctx, format(ctx.mem, f"{ctx.tmp}/.nojekyll")), "")
+    for name in entries(ctx, "site/assets") {
+        let dest = format(ctx.mem, f"{ctx.tmp}/assets/{name}")
+        expect(read(ctx, dest) == read(ctx, format(ctx.mem, f"site/assets/{name}")))
+    }
+    for name in ["boot.png", "editor.png"] {
+        let dest = format(ctx.mem, f"{ctx.tmp}/assets/{name}")
+        expect(read(ctx, dest) == read(ctx, format(ctx.mem, f"docs/{name}")))
+    }
+    expect(read(ctx, format(ctx.mem, f"{ctx.tmp}/assets/OFL.txt")).len > 0)
+}
+
+// Quotes, markup and placeholder-like text in translations stay literal.
+pub fn test_escape(ctx: *Context) {
+    let copy: str = `{"sample":"\"<&> {{lang}} 한글"}`
+    expect_equal(site.render(ctx, "{{sample}}", "ko", copy), "&quot;&lt;&amp;&gt; {{lang}} 한글")
+}
+
+// A missing translation fails with the file and field before publishing.
+pub fn test_missing(ctx: *Context) {
+    let builder = format(ctx.mem, f"{ctx.root}/site/build.jhp")
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "out/stage")
+    mkdir(ctx, "site")
+    write(ctx, "site/index.html", "{{title}}")
+    write(ctx, "site/en.json", `{"title":"Jihoox"}`)
+    write(ctx, "site/ko.json", "{}")
+    expect_command(ctx, [ctx.compiler, builder, "out/stage"], 1, AnyOutput,
+        includes("missing text for title in site/ko.json"))
+}

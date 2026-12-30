@@ -35,3 +35,4 @@ pub import "cases/text.jhp" as text
 pub import "cases/diagnostic.jhp" as diagnostic
 pub import "cases/completion.jhp" as completion
 pub import "cases/channel.jhp" as channel
+pub import "cases/site.jhp" as site

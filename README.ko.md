@@ -1,6 +1,6 @@
 # Jihoox
 
-[English](README.md) · [작업 공간](docs/ko/workspace.md) · [멀티코어](docs/ko/smp.md) · [부팅](docs/ko/boot.md) · [USB](docs/ko/usb.md) · [커널](docs/ko/kernel.md) · [메모리](docs/ko/memory.md) · [파일](docs/ko/files.md)
+[English](README.md) · [웹사이트](https://jihoop-lang.github.io/jihoox/ko/) · [작업 공간](docs/ko/workspace.md) · [멀티코어](docs/ko/smp.md) · [부팅](docs/ko/boot.md) · [USB](docs/ko/usb.md) · [커널](docs/ko/kernel.md) · [메모리](docs/ko/memory.md) · [파일](docs/ko/files.md)
 
 Jihoox는 Jihoop으로 만든 실험용 x86-64 운영체제입니다.
 부팅하면 바로 Jihoop 프롬프트에서 [JX64 프로그램](docs/ko/jx.md)을 살펴보고
@@ -138,6 +138,17 @@ CPU 2개와 그래픽 장치, PIT를 끈 CPU 4개 구성을 확인합니다. FAT
 `jihoop -C ../jihoop build jproof --offline`으로 `jproof`를 빌드하고
 `jihoop ci proofs --offline`을 실행합니다. [증명 범위](docs/ko/memory.md)와
 [CI 작업 목록](ci.jhp)도 참고하세요.
+
+## 웹사이트
+
+`jihoop build site --offline`으로 [웹사이트](site/)의 한국어판과 영어판을
+`out/site/`에 만듭니다. `folio serve out/site`로 미리 볼 수 있습니다.
+[Pages 워크플로](.github/workflows/pages.yml)는 `jihoop ci site --offline`을
+실행해 QEMU 없이 두 언어의 페이지를 검사하고 빌드합니다.
+
+화면 사진은 [안내 문서](docs/ko/)에서 가져왔고 호숫가 그림은 ImageGen으로
+만들었습니다. [Jihoop 고리와 고리 모노](https://github.com/jihoop-lang/fonts)는
+[SIL Open Font License](site/assets/OFL.txt)를 따릅니다.
 
 ## 현재 범위
 

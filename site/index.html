@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="{{lang}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Jihoox · {{title}}</title>
+  <meta name="description" content="{{intro}}">
+  <meta name="theme-color" content="#071222">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Jihoox · {{title}}">
+  <meta property="og:description" content="{{intro}}">
+  <meta property="og:url" content="https://jihoop-lang.github.io/jihoox/{{loc}}">
+  <meta property="og:image" content="https://jihoop-lang.github.io/jihoox/assets/night.webp">
+  <meta property="og:image:alt" content="{{scene}}">
+  <link rel="canonical" href="https://jihoop-lang.github.io/jihoox/{{loc}}">
+  <link rel="alternate" hreflang="en" href="https://jihoop-lang.github.io/jihoox/">
+  <link rel="alternate" hreflang="ko" href="https://jihoop-lang.github.io/jihoox/ko/">
+  <link rel="alternate" hreflang="x-default" href="https://jihoop-lang.github.io/jihoox/">
+  <link rel="icon" href="{{root}}assets/mark.svg">
+  <link rel="preload" href="{{root}}assets/night.webp" as="image">
+  <link rel="stylesheet" href="{{root}}assets/site.css">
+  <script defer src="{{root}}assets/site.js"></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">{{skip}}</a>
+  <svg class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4.5" ry="10"/><path d="M2 12h20"/></symbol>
+    <symbol id="github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .7A11.5 11.5 0 0 0 8.37 23.1c.58.1.8-.25.8-.56v-2.16c-3.22.69-3.9-1.37-3.9-1.37-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.78 1.2 1.78 1.2 1.03 1.77 2.7 1.26 3.36.96.1-.74.4-1.26.73-1.55-2.57-.29-5.26-1.37-5.26-5.69 0-1.26.44-2.29 1.19-3.1-.12-.29-.51-1.47.11-3.06 0 0 .97-.31 3.18 1.18a11.16 11.16 0 0 1 5.78 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.77.12 3.06.74.81 1.18 1.84 1.18 3.1 0 4.42-2.7 5.4-5.27 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .7Z"/></symbol>
+    <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 5 7 7-7 7m9 0h8"/></symbol>
+    <symbol id="book" viewBox="0 0 24 24"><path d="M12 6C8 4 5 4 2 5v14c3-1 6-1 10 1 4-2 7-2 10-1V5c-3-1-6-1-10 1Zm0 0v14"/></symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="pencil" viewBox="0 0 24 24"><path d="m4 15-1 6 6-1L21 8l-5-5Zm9-9 5 5"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><path d="M8 8h12v13H8zM15 5V3H3v13h2"/></symbol>
+  </svg>
+  <header>
+    <nav class="wrap" aria-label="{{navigation}}">
+      <a class="brand" href="#top"><img src="{{root}}assets/mark.svg" width="34" height="28" alt="">Jihoox</a>
+      <a href="#workspace">{{workspace}}</a>
+      <a href="#boot">{{start}}</a>
+      <a class="repo" href="https://github.com/jihoop-lang/jihoox" aria-label="GitHub">
+        <svg aria-hidden="true"><use href="#github"/></svg><span>GitHub</span>
+      </a>
+      <a class="locale" href="{{otherUrl}}" lang="{{other}}" hreflang="{{other}}">
+        <svg aria-hidden="true"><use href="#globe"/></svg>{{switch}}
+      </a>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="hero" aria-labelledby="name">
+      <div class="wrap">
+        <h1 id="name"><img src="{{root}}assets/wordmark.svg" width="590" height="120" alt="Jihoox"></h1>
+        <p>{{intro}}</p>
+        <div class="actions">
+          <a href="#boot"><svg aria-hidden="true"><use href="#terminal"/></svg>{{boot}}</a>
+          <a href="https://github.com/jihoop-lang/jihoox/blob/main/{{readme}}"><svg aria-hidden="true"><use href="#book"/></svg>{{docs}}</a>
+        </div>
+      </div>
+    </section>
+    <section id="workspace" class="wrap section" aria-labelledby="workspace-title">
+      <div>
+        <h2 id="workspace-title">{{workspace}}</h2>
+        <div class="views" role="radiogroup" aria-labelledby="workspace-title">
+          <label><input type="radio" name="view" value="prompt" checked><svg aria-hidden="true"><use href="#terminal"/></svg>{{prompt}}</label>
+          <label><input type="radio" name="view" value="editor"><svg aria-hidden="true"><use href="#pencil"/></svg>{{editor}}</label>
+        </div>
+        <div class="prompt">
+          <p>{{rebuild}}</p>
+          <pre><code>let build = kernel.rebuild()
+build.status()
+build.wait().code</code></pre>
+          <p>{{match}}</p>
+          <a class="guide" href="https://github.com/jihoop-lang/jihoox/blob/main/docs/{{loc}}workspace.md">{{promptGuide}} <svg aria-hidden="true"><use href="#external"/></svg></a>
+        </div>
+        <div class="editor">
+          <p>{{edit}}</p>
+          <pre><code>:edit /examples/greet.jhp</code></pre>
+          <p class="keys"><kbd>Ctrl+R</kbd> {{run}}<br><kbd>Esc</kbd> {{back}}</p>
+          <a class="guide" href="https://github.com/jihoop-lang/jihoox/blob/main/docs/{{loc}}editor.md">{{editorGuide}} <svg aria-hidden="true"><use href="#external"/></svg></a>
+        </div>
+      </div>
+      <a class="capture prompt" href="{{root}}assets/boot.png" title="{{expand}}">
+        <img src="{{root}}assets/boot.png" width="1280" height="800" alt="{{promptImage}}">
+        <svg aria-hidden="true"><use href="#expand"/></svg>
+      </a>
+      <a class="capture editor" href="{{root}}assets/editor.png" title="{{expand}}">
+        <img src="{{root}}assets/editor.png" width="1280" height="800" alt="{{editorImage}}">
+        <svg aria-hidden="true"><use href="#expand"/></svg>
+      </a>
+    </section>
+    <section id="boot" aria-labelledby="boot-title">
+      <div class="wrap section">
+        <div>
+          <h2 id="boot-title">{{boot}}</h2>
+          <p>{{setup}}</p>
+          <p>{{ram}}</p>
+          <a class="guide" href="https://github.com/jihoop-lang/jihoox/blob/main/docs/{{loc}}boot.md">{{bootGuide}} <svg aria-hidden="true"><use href="#external"/></svg></a>
+        </div>
+        <div class="commands">
+          <div class="bar">
+            <svg aria-hidden="true"><use href="#terminal"/></svg>{{terminal}}
+            <button hidden data-copied="{{copied}}" data-manual="{{manual}}">
+              <svg aria-hidden="true"><use href="#copy"/></svg><span aria-live="polite">{{copy}}</span>
+            </button>
+          </div>
+          <pre tabindex="0"><code>git clone https://github.com/jihoop-lang/jihoop.git
+git clone https://github.com/jihoop-lang/jihoox.git
+./jihoop/bootstrap/stage1
+export PATH="$PWD/jihoop/out:$PATH"
+cd jihoox
+jihoop build boot --offline -O3</code></pre>
+          <p role="status"></p>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <div class="wrap">
+      <a href="https://jihoop-lang.github.io/{{loc}}#projects">{{project}} <svg aria-hidden="true"><use href="#external"/></svg></a>
+      <a href="https://github.com/jihoop-lang/jihoox/blob/main/docs/{{loc}}kernel.md">{{kernel}}</a>
+      <a href="https://github.com/jihoop-lang/jihoox/blob/main/docs/{{loc}}smp.md">{{smp}}</a>
+      <a href="https://github.com/jihoop-lang/jihoox/blob/main/docs/{{loc}}nvme.md">{{disk}}</a>
+      <a href="https://github.com/jihoop-lang/jihoox/blob/main/docs/{{loc}}usb.md">{{usb}}</a>
+      <a href="https://github.com/jihoop-lang/jihoox/blob/main/LICENSE">Apache-2.0</a>
+    </div>
+  </footer>
+</body>
+</html>

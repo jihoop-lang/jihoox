@@ -7,6 +7,12 @@ pub fn ci(ctx: *Context) {
     jihoop(ctx, ["build", "--offline", "-O3"])
 }
 
+// Validate both languages and publish the static Pages artifact.
+pub fn site(ctx: *Context) {
+    jihoop(ctx, ["test", "--offline", "site"])
+    jihoop(ctx, ["build", "site", "--offline"])
+}
+
 // Boot with and without graphics, then exercise PS/2, USB and serial input.
 pub fn guest(ctx: *Context) {
     jihoop(ctx, ["test", "--offline", ctx.opt, "guest", "interactive"])

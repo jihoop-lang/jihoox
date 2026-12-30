@@ -11,6 +11,11 @@ pub fn build(ctx: *Context) {
     println("Ready in out/esp/EFI/BOOT")
 }
 
+// Publish the project website separately from the boot media.
+pub fn site(ctx: *Context) {
+    publish(ctx, "out", ["site"], [ctx.compiler, "site/build.jhp"])
+}
+
 // Prepare the two removable-media files for a hardware boot with an automatic rebuild.
 pub fn hardware(ctx: *Context) {
     publish(ctx, "out", ["hardware"], [ctx.compiler, "tools/stage.jhp", "hardware", ctx.opt])

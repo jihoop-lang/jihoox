@@ -1,6 +1,6 @@
 # Jihoox
 
-[한국어](README.ko.md) · [Workspace](docs/workspace.md) · [Multicore](docs/smp.md) · [Boot](docs/boot.md) · [USB](docs/usb.md) · [Kernel](docs/kernel.md) · [Memory](docs/memory.md) · [Files](docs/files.md)
+[한국어](README.ko.md) · [Website](https://jihoop-lang.github.io/jihoox/) · [Workspace](docs/workspace.md) · [Multicore](docs/smp.md) · [Boot](docs/boot.md) · [USB](docs/usb.md) · [Kernel](docs/kernel.md) · [Memory](docs/memory.md) · [Files](docs/files.md)
 
 Jihoox is an experimental x86-64 operating system written in Jihoop.
 Boot into a Jihoop prompt, inspect a [JX64 program](docs/jx.md) and
@@ -137,6 +137,17 @@ CPUs with the PIT disabled. The FAT disk tests also use mtools. For independent
 proof replay, build `jproof` with `jihoop -C ../jihoop build jproof --offline`
 and run `jihoop ci proofs --offline`. See the [proof scope](docs/memory.md)
 and the [job list](ci.jhp).
+
+## Website
+
+`jihoop build site --offline` renders the English and Korean [website](site/)
+in `out/site/`. Preview it with `folio serve out/site`. The
+[Pages workflow](.github/workflows/pages.yml) runs `jihoop ci site --offline`
+to check both editions and build the site without QEMU.
+
+The screenshots come from [the guides](docs/). The lake illustration was
+generated with ImageGen. [Jihoop Gori and Gori Mono](https://github.com/jihoop-lang/fonts)
+are bundled under the [SIL Open Font License](site/assets/OFL.txt).
 
 ## Current limits
 

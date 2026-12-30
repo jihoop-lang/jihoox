@@ -1,0 +1,67 @@
+import std.arena { buffer, release }
+import std.build { Context, context, entries, fresh_directory, mkdir, publish_file, read }
+import std.io { fatal }
+import std.json
+import std.option { value_or }
+import std.string { append, to_c, view }
+import std.text { contains, index_of, replace, split }
+
+// Insert plain text once. Both editions share the markup and shell commands.
+pub fn render(ctx: *Context, template: str, lang: str, copy: str) -> str {
+    let mem = ctx.mem
+    let data = json.decode(mem, copy)
+    let ko = lang == "ko"
+    let out = buffer(mem)
+    for i, part in split(template, "{{") {
+        if i == 0 { append(out, part); continue }
+        let end = index_of(part, "}}") |> value_or(-1)
+        if end <= 0 || end > part.len { fatal("invalid website placeholder") }
+        let key = str(part[..end])
+        let tail = part[end..]
+        if tail.len < 2 { fatal("incomplete website placeholder") }
+        if key == "lang" { append(out, lang) }
+        else if key == "root" { append(out, if ko { "../" } else { "./" }) }
+        else if key == "loc" { if ko { append(out, "ko/") } }
+        else {
+            let field = json.pointer(data, format(mem, f"/{key}"))
+            let value = json.as_string(field) |> value_or(str(""))
+            if value.len == 0 || contains(value, "\0") {
+                fatal(to_c(mem, format(mem, f"missing text for {key} in site/{lang}.json")))
+            }
+            let text = replace(mem, value, "&", "&amp;")
+            let escaped = replace(mem, replace(mem, text, "<", "&lt;"), ">", "&gt;")
+            append(out, replace(mem, escaped, "\"", "&quot;"))
+        }
+        append(out, tail[2..])
+    }
+    str(view(out))
+}
+
+pub fn build(ctx: *Context, dir: str) {
+    let mem = ctx.mem
+    mkdir(ctx, format(mem, f"{dir}/ko"))
+    mkdir(ctx, format(mem, f"{dir}/assets"))
+    let template = read(ctx, "site/index.html")
+    for lang in ["en", "ko"] {
+        let copy = read(ctx, format(mem, f"site/{lang}.json"))
+        let page = render(ctx, template, str(lang), copy)
+        let path = if str(lang) == "ko" { "ko/" } else { "" }
+        publish_file(ctx, format(mem, f"{dir}/{path}index.html"), page)
+    }
+    for name in entries(ctx, "site/assets") {
+        publish_file(ctx, format(mem, f"{dir}/assets/{name}"), read(ctx, format(mem, f"site/assets/{name}")))
+    }
+    for name in ["boot.png", "editor.png"] {
+        publish_file(ctx, format(mem, f"{dir}/assets/{name}"), read(ctx, format(mem, f"docs/{name}")))
+    }
+    publish_file(ctx, format(mem, f"{dir}/.nojekyll"), "")
+}
+
+fn main(argc: i64, argv: **u8) {
+    let ctx = context(argc, argv)
+    defer release(ctx.mem)
+    if ctx.args.len != 1 { fatal("use jihoop build site") }
+    let work = ctx.args[0]
+    if !fresh_directory(ctx, "out", work) { fatal("use jihoop build site") }
+    build(ctx, format(ctx.mem, f"{work}/site"))
+}
