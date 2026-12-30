@@ -14,6 +14,28 @@ the local variable without changing the `Name>` prompt, follow these steps.
 4. **Esc** closes the editor. If there are unsaved changes, only **Y**
    discards them.
 
+## Check a file and apply a fix
+
+Open `:edit score.jhp` and enter the following code, including the typo.
+
+```jihoop
+fn main() {
+    let score = 42
+    println(scroe)
+}
+```
+
+Press **Ctrl+K** to save the file in RAM and check it without running it.
+The editor jumps to `scroe`. Press **Ctrl+T** to preview `score` and **Y** to
+apply the change. **Ctrl+Z** undoes it. Press **Ctrl+K** again to save and
+check, then **Ctrl+R** to run and print `42`.
+
+Only the first diagnostic in the current file can offer a fix. The editor
+shows the location of the proposed change, which can differ from the error.
+Editing, undoing or redoing invalidates the suggestion. If the error is in
+another file, press **Esc** to read the compiler output. A suggested fix
+stays in the buffer until you save.
+
 ## Type Hangul
 
 Press **Ctrl+O** to switch a US keyboard to two-set Korean. Type

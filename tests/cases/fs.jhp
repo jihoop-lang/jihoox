@@ -15,7 +15,7 @@ import "../../src/fs/ramfs.jhp" as fs
 import "../../tools/pack.jhp" as pack
 
 fn inputs(lib: str, root: str) -> pack.Inputs {
-    pack.Inputs { compiler: "kit/compiler", lib, root, source: "src", efi: "kernel", mode: pack.Interactive, inbox: "" }
+    pack.Inputs { compiler: "kit/compiler", client: "kit/client", lib, root, source: "src", efi: "kernel", mode: pack.Interactive, inbox: "" }
 }
 
 // Use real task paths including a space. The mock executable and source
@@ -27,6 +27,7 @@ fn fixture(ctx: *Context) -> [var]u8 {
     mkdir(ctx, "src")
     write(ctx, "src/main.jhp", "entry")
     write(ctx, "kernel", "firmware")
+    write(ctx, "kit/client", "client")
     write(ctx, "kit/compiler", "Jihoop\0x64")
     write(ctx, "kit/lib dir/std/io.jhp", "io")
     write(ctx, "root/examples/hello.jhp", "hello")
@@ -43,6 +44,7 @@ pub fn test_pack(ctx: *Context) {
     let v = fs.mount(image.data, image.len, alloc(ctx.mem, 65536), 65536)
     expect(v != null)
     expect_equal(str(fs.file(v, "/bin/jihoop")), "Jihoop\0x64")
+    expect_equal(str(fs.file(v, "/bin/jcheck")), "client")
     expect_equal(str(fs.file(v, "/boot/original.efi")), "firmware")
     expect_equal(str(fs.file(v, "/boot/mode")), "interactive")
     expect_equal(str(fs.file(v, "/boot/opt")), ctx.opt)

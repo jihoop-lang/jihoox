@@ -49,7 +49,7 @@ pub fn snapshot(ctx: *Context, source: str, dest: str) {
 }
 
 pub struct Inputs {
-    compiler: str, lib: str, root: str, source: str, efi: str, mode: Mode, inbox: str
+    compiler: str, client: str, lib: str, root: str, source: str, efi: str, mode: Mode, inbox: str
 }
 
 fn name(mode: Mode) -> str {
@@ -72,8 +72,9 @@ pub fn image(ctx: *Context, dest: str, inputs: Inputs) {
     let out = buffer(ctx.mem)
     word(out, archive.MAGIC)
     word(out, archive.VERSION)
-    word(out, 4 + library.len + extra.len + kernel.len + project.len)
+    word(out, 5 + library.len + extra.len + kernel.len + project.len)
     entry(out, "/bin/jihoop", read(ctx, inputs.compiler))
+    entry(out, "/bin/jcheck", read(ctx, inputs.client))
     entry(out, "/boot/original.efi", read(ctx, inputs.efi))
     entry(out, "/boot/opt", ctx.opt)
     entry(out, "/boot/mode", name(inputs.mode))
@@ -94,6 +95,7 @@ pub fn image(ctx: *Context, dest: str, inputs: Inputs) {
             fatal("the studio target reserves /work for the workspace image")
         }
         if path == "bin" || path == "bin/jihoop" || starts_with(path, "bin/jihoop/") ||
+            path == "bin/jcheck" || starts_with(path, "bin/jcheck/") ||
             path == "lib" || starts_with(path, "lib/") || path == "boot" || starts_with(path, "boot/") ||
             path == "src" || starts_with(path, "src/") {
             fatal("guest root overlaps the boot files or Jihoop toolchain")

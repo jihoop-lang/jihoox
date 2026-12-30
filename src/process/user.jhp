@@ -28,6 +28,7 @@ pub struct Process {
     last_cpu: i64
     cpus: i64
     transcript: *capture.Output
+    stdout: *capture.Output
     files: fs.Process
     space: vm.Space
     kernel: *vm.Space
@@ -77,7 +78,10 @@ pub fn emit(p: *Process, text: str) {
 
 fn output(ctx: *u8, fd: i64, data: []u8) -> i64 {
     let p = ctx as *Process
-    emit(p, str(data))
+    // The editor's foreground helper returns a bounded result on stdout.
+    // Its stderr still reaches the console. Children never inherit this sink.
+    if fd == 1 && p.stdout != null { capture.append(p.stdout, data) }
+    else { emit(p, str(data)) }
     data.len
 }
 

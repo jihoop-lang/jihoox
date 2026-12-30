@@ -3,7 +3,7 @@
 // the transcript and a short preview under the source.
 const GUTTER = 7
 const SERIAL_WIDTH = 72
-const EDIT_KEYS: str = "Ctrl+S save  ^R run  Tab complete  ^F find  ^G line  ^O Korean  ^Z/Y  Esc close"
+const EDIT_KEYS: str = "Ctrl+S save  ^K check  ^R run  Tab complete  ^F find  ^G line  ^O Korean  Esc"
 const TEXT_KEYS: str = "Ctrl+S save  Tab insert tab  ^F find  ^G line  ^O Korean  ^Z/Y undo  Esc close"
 
 struct SerialRow {
@@ -42,6 +42,7 @@ struct Panel {
     saved_scroll: editor.Scroll
     prompt: edit_prompt.Prompt
     layout: dubeol.Input
+    check: Check
     feedback: [120]u8
     next: i64
 }
@@ -384,6 +385,7 @@ fn edit_file(k: *Kernel, w: *Workspace, file: edit_target.Target) {
             p.confirm = false
             continue
         }
+        if p.check.preview { confirm_fix(&p, b, ch); continue }
         // Confirmation keys always keep their literal meaning. Each other
         // edit either replaces the current composition in full or rolls back.
         if !edit_prompt.confirming(&p.prompt) && (p.layout.enabled || ch == 15) {
@@ -408,6 +410,10 @@ fn edit_file(k: *Kernel, w: *Workspace, file: edit_target.Target) {
             if !editor.dirty(b) { break }
             p.message = "Discard unsaved changes? [y/N]"
             p.confirm = true
+        } else if ch == 11 {
+            if !check_buffer(k, w, &p) { return }
+        } else if ch == 20 {
+            offer(&p, b)
         } else if ch == 9 && !editor.plain(b) {
             editor_tab(k, w, &p)
         } else if ch == 18 && editor.plain(b) {

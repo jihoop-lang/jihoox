@@ -292,12 +292,18 @@ fn files(ctx: *Context, vm: *Session) -> bool {
 fn editor(ctx: *Context, vm: *Session) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
     if !serial(ctx, vm, [
-            [":edit draft.jhp\r", "Ctrl+S save"],
+            [":edit typo 한글.jhp\r", "Ctrl+S save"],
+            ["fn main() {\rlet score = 42\rprintln(scroe)\r}\x0b", "Ctrl+T fix"],
+            ["\x14", "Replace with score here? [y/N]"], ["n", "No changes."],
+            ["\x14y", "Applied."], ["\x1a", "println(scroe)"], ["\x19", "println(score)"],
+            ["\x0b", "Check passed. Ctrl+R"], ["\x12", "Running typo 한글.jhp\n42\n"],
+            ["\x1b", "jihoox> "], [":edit draft.jhp\r", "Ctrl+S save"],
             ["fn main() {\rprintln(6 + 6)\r}\x13", "Saved in RAM."],
             ["\x066", "\x1b[7m6\x1b[27m"],
             ["\x1b[A", "2/2"], ["\t7", "With: 7"], ["\r", "Replaced."],
             ["\x06+\t*\r", "Replaced."], ["\x12", "Running draft.jhp\n42\n"],
             ["\x1b", "jihoox> "], [":edit notes.txt\r", "Tab insert tab"],
+            ["\x0b", "Only .jhp files can be checked."],
             ["draft draft\r\tdraft\x12", "Only .jhp files can run."],
             ["\x06draft\tfinal\x14", "Replace all?"], ["n", "Ctrl+T replace all"],
             ["\x14y", "Replaced all."], ["\x1a", "draft draft"], ["\x19", "final final"],

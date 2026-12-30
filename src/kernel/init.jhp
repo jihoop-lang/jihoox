@@ -6,6 +6,10 @@ fn run(k: *Kernel, argv: []str) -> i64 {
 }
 
 fn run_input(k: *Kernel, argv: []str, source: str) -> i64 {
+    run_streams(k, argv, source, null)
+}
+
+fn run_streams(k: *Kernel, argv: []str, source: str, stdout: *capture.Output) -> i64 {
     let before = k.pages.available
     let isolated = !live_programs(k)
     let p = launch(k, argv, source, null)
@@ -15,10 +19,12 @@ fn run_input(k: *Kernel, argv: []str, source: str) -> i64 {
     }
     // Only the interactive evaluation gets a channel to init. A program
     // it launches has its own lifetime and cannot inherit this channel.
+    p.stdout = stdout
     p.workspace = source.len > 0 && argv.len >= 2 && argv[1] == "eval"
     wait_program(k, p, true)
     if !p.exited { panic(&k.log, "Unexpected init wakeup") }
     k.last = Report { calls: p.calls, faults: p.faults, peak: p.space.peak, cpus: p.cpus, replaced: p.replaced }
+    p.stdout = null
     p.pid = 0
     if isolated && !live_programs(k) && k.pages.available != before {
         panic(&k.log, "Process left physical pages allocated")

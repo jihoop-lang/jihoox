@@ -1,0 +1,92 @@
+// Only an explicit editor check may offer a code action. Program output
+// and messages from background tasks are never interpreted as suggestions.
+struct Check {
+    report: diagnostic.Report
+    revision: i64
+    preview: bool
+    origin: editor.Bookmark
+    serial: editor.Scroll
+}
+
+fn message(p: *Panel, parts: []str) {
+    var n = 0
+    for part in parts {
+        if !feedback(p, n, part) { return }
+        n += part.len
+    }
+    if n >= 0 && n <= p.feedback.len { p.message = str(p.feedback[..n]) }
+}
+
+// The compiler runs on the saved file with --offline and never runs it.
+// Keep the ordinary error output in scrollback, even for a different file.
+fn check_buffer(k: *Kernel, w: *Workspace, p: *Panel) -> bool {
+    let log = &k.log
+    let b = &w.buffer
+    p.check = zeroed(Check)
+    if editor.plain(b) { p.message = "Only .jhp files can be checked."; return true }
+    if !save_buffer(k, w, p) { return true }
+    var name = zeroed(line.Line)
+    if !program_path(k, &name, p.path) { return true }
+    let path = line.text(&name)
+    close_panel(k, w, p)
+    styled(log, "Checking ", fb.RUN)
+    write(log, path)
+    write(log, "\n")
+    let first = fb.lines(&log.console)
+    let output = &w.check_output
+    *output = zeroed(capture.Output)
+    let result = run_streams(k, ["/bin/jcheck", "--editor", path], "", output)
+    if log.partial { write(log, "\n") }
+    p.output = fb.lines(&log.console) - first
+    if !open_panel(k, p) { problem(log, "Editor view unavailable.\n"); return false }
+    if !editor.current(b, str(fs.file(k.disk, path)), fs.regular(k.disk, path)) {
+        p.message = "File changed during check. Reopen before editing."
+    } else if result == 0 { p.message = "Check passed. Ctrl+R runs the program." }
+    else if result == 130 { p.message = "Check cancelled." }
+    else {
+        let report = &p.check.report
+        if output.truncated || !diagnostic.read(report, capture.text(output), editor.text(b)) ||
+            !editor.seek(b, report.offset) {
+            p.message = "Check failed. Esc returns to compiler output."
+            return true
+        }
+        p.prompt.highlight = diagnostic.mark(editor.text(b), report.offset, report.length)
+        p.message = diagnostic.summary(report)
+        if diagnostic.suggestion(report) != "" {
+            p.check.revision = editor.revision(b)
+            message(p, [p.message, "   Ctrl+T fix"])
+        }
+    }
+    true
+}
+
+fn offer(p: *Panel, b: *editor.Buffer) {
+    let c = &p.check
+    let report = &c.report
+    let next = diagnostic.preview(diagnostic.suggestion(report))
+    if c.revision == 0 || c.revision != editor.revision(b) || next == "" {
+        p.message = "Press Ctrl+K to check this version for a suggestion."
+        return
+    }
+    c.origin = editor.bookmark(b)
+    c.serial = p.scroll
+    if !editor.seek(b, report.first) { return }
+    c.preview = true
+    p.prompt.highlight = diagnostic.mark(editor.text(b), report.first, report.remove)
+    let verb = if report.remove == 0 { "Insert " } else { "Replace with " }
+    message(p, [verb, next, " here? [y/N]"])
+}
+
+fn confirm_fix(p: *Panel, b: *editor.Buffer, ch: u8) {
+    let c = &p.check
+    let r = &c.report
+    c.preview = false
+    p.prompt.highlight = 0
+    editor.restore(b, c.origin)
+    p.scroll = c.serial
+    if ch != 'y' && ch != 'Y' { p.message = "No changes. Ctrl+T shows the suggestion."; return }
+    if editor.correct(b, c.revision, r.first, r.remove, diagnostic.suggestion(r)) {
+        p.message = "Applied. Ctrl+Z undo   Ctrl+K check again   Ctrl+S save"
+    } else { p.message = "Cannot apply this suggestion. Check the file and its size." }
+    c.revision = 0
+}

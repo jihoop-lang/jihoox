@@ -415,3 +415,12 @@ pub fn row(s: str, first: *i64, left: i64, width: i64, dst: [var]u8) -> str {
     if n < 0 || n > dst.len { return "" }
     str(dst[..n])
 }
+
+// Compiler suggestions are tied to one revision. Even undoing a later
+// edit requires checking again. A confirmed fix is one normal history step.
+pub fn correct(b: *Buffer, version: i64, at: i64, remove: i64, value: str) -> bool {
+    let s = text(b)
+    if version != b.revision || remove < 0 || !cells.boundary(s, at) ||
+        remove > s.len - at || !cells.boundary(s, at + remove) || !editable(value) { return false }
+    change(b, at, remove, value, at + value.len)
+}
