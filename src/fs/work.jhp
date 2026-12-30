@@ -22,3 +22,19 @@ fn abandon(tree: *Import) {
     }
     heap.free(tree.volume.mem, tree.root as *u8);
 }
+
+// Reuse the detached import path to duplicate projects. No entries are
+// visible at the destination before every allocation has succeeded.
+fn copy_tree(v: *Volume, from: str, source: *Node, dst: Location) -> i64 {
+    if within(dst.dir, source) { return -22 }
+    let root = named_inode(v, dst.leaf, source.mode)
+    if root == null { return -28 }
+    root.parent = root
+    var tree = Import { volume: v, root }
+    if !visit(Import, v, from, &tree, restore_item) {
+        abandon(&tree)
+        return -28
+    }
+    attach(root, dst.dir)
+    0
+}

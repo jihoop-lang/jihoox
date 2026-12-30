@@ -519,7 +519,7 @@ pub fn test_files(ctx: *Context) {
     expect(fs.save(disk, "bin/x", "new", true))
     expect_equal(str(fs.file(disk, "my projects/y")), "a\0b")
     expect_equal(fs.transfer(disk, "my projects", "my projects/sub", true), -22)
-    expect_equal(fs.transfer(disk, "my projects", "dest", false), -21)
+    expect_equal(fs.transfer(disk, "my projects", "my projects/sub", false), -22)
     expect_equal(fs.transfer(disk, "my projects", "dest", true), 0)
     expect_equal(fs.item(disk, "/dest/y").inode, copy.inode)
     let dir = fs.item(disk, "/dest")

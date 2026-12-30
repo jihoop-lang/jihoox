@@ -1,0 +1,90 @@
+// The program name keeps its original spelling, including spaces. Only
+// words after a spaced -- are parsed. They go straight to the launch vector
+// without a shell, wildcard expansion or Jihoop source interpolation.
+import libjihoop.jihoox as jx
+import std.bytes { ascii_space }
+import "session.jhp" { trim }
+import "line.jhp" { WIDTH }
+
+const MAX = jx.LAUNCH_WORDS - 1
+
+pub struct Input {
+    path: str
+    args: []str
+    private bytes: [WIDTH]u8
+    private words: [jx.LAUNCH_WORDS]str
+}
+
+pub fn separator(text: str) -> i64 {
+    for i in 0..text.len {
+        let end = i + 4
+        if end >= i && end <= text.len && text[i..end] == " -- " { return i }
+    }
+    -1
+}
+
+pub fn parse(input: *Input, text: str) -> bool {
+    input.path = text
+    input.args = zeroed([]str)
+    let at = separator(text)
+    if at < 0 { return true }
+    if at == 0 || at > text.len { return false }
+    input.path = trim(text[..at])
+    var quoted = false
+    var escape = false
+    var start = -1
+    var used = 0
+    var count = 0
+    let pos = at + 4
+    if pos < 0 || pos > text.len { return false }
+    let rest = text[pos..]
+    if rest.len > WIDTH { return false }
+    for i in 0..rest.len + 1 {
+        let end = i == rest.len
+        if end && (quoted || escape) { return false }
+        let ch = if i < rest.len { rest[i] } else { 32 as u8 }
+        if !quoted && !escape && ascii_space(ch) {
+            if start < 0 { continue }
+            if count < 0 || count >= MAX || count >= input.words.len || used < start || used > input.bytes.len { return false }
+            input.words[count] = str(input.bytes[start..used])
+            count += 1
+            start = -1
+            continue
+        }
+        if start < 0 { start = used }
+        if !escape && ch == 34 { quoted = !quoted; continue }
+        if !escape && ch == 92 { escape = true; continue }
+        escape = false
+        if used < 0 || used >= input.bytes.len { return false }
+        input.bytes[used] = ch
+        used += 1
+    }
+    if count < 0 || count > input.words.len { return false }
+    input.args = input.words[..count]
+    true
+}
+
+// The caller owns the path and arguments until launch has copied them.
+pub fn vector(argv: [var]str, name: str, executable: bool, args: []str) -> []str {
+    let start = if executable { 1 } else { 5 }
+    if argv.len < start || args.len > argv.len - start { return zeroed([]str) }
+    if !executable {
+        if argv.len < 5 { return zeroed([]str) }
+        argv[0] = "/bin/jihoop"
+        argv[1] = "run"
+        argv[2] = "--offline"
+        argv[3] = name
+        argv[4] = "--"
+    } else {
+        if argv.len == 0 { return zeroed([]str) }
+        argv[0] = name
+    }
+    for i, arg in args {
+        let pos = start + i
+        if pos < 0 || pos >= argv.len { return zeroed([]str) }
+        argv[pos] = arg
+    }
+    let count = start + args.len
+    if count < 0 || count > argv.len { return zeroed([]str) }
+    argv[..count]
+}

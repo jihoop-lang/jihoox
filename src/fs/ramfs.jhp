@@ -337,7 +337,7 @@ pub fn transfer(v: *Volume, from: str, to: str, move: bool) -> i64 {
     if dst.node != null { return -17 }
     if !valid_name(dst) { return -22 }
     if move { return move_at(v, src.node, dst, RENAME_NOREPLACE) }
-    if directory(src.node) { return -21 }
+    if directory(src.node) { return copy_tree(v, from, src.node, dst) }
     if dst.trailing { return -20 }
     if !install(v, dst, contents(src.node), src.node.mode) { return -28 }
     0

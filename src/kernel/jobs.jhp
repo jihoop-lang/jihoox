@@ -32,24 +32,9 @@ fn job_finished(k: *Kernel, p: *user.Process) {
 // the same launch record. Only source programs need a compiler prefix.
 fn run_job(k: *Kernel, job: *Job, name: str, args: []str) -> *user.Process {
     var argv = zeroed([jx.LAUNCH_WORDS]str)
-    var start = 1
-    argv[0] = name
-    if !executable(k, name) {
-        argv[0] = "/bin/jihoop"
-        argv[1] = "run"
-        argv[2] = "--offline"
-        argv[3] = name
-        argv[4] = "--"
-        start = 5
-    }
-    let n = start + args.len
-    if n < 0 || n > argv.len { return null }
-    for i, arg in args {
-        let at = start + i
-        if at < 0 || at >= argv.len { return null }
-        argv[at] = arg
-    }
-    launch(k, argv[..n], "", &job.output)
+    let words = invocation.vector(argv[..], name, executable(k, name), args)
+    if words.len == 0 { return null }
+    launch(k, words, "", &job.output)
 }
 
 fn start_job(k: *Kernel, kind: Work, path: str, args: []str, announce: bool) -> i64 {
@@ -223,7 +208,8 @@ fn control_job(k: *Kernel, job: *Job, operation: i64, result: *jx.JobExit) -> i6
 
 fn job_command(k: *Kernel, name: str, arg: str) -> bool {
     if name == ":bg" {
-        start_job(k, if arg == ":kernel" { KernelBuild } else { Program }, arg, zeroed([]str), true);
+        if arg == ":kernel" { start_job(k, KernelBuild, arg, zeroed([]str), true); }
+        else { run_command(k, arg, true) }
         return true
     }
     if name == ":jobs" {

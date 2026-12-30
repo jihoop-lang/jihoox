@@ -140,6 +140,36 @@ To clean up, enter `:rm demo/main.jhp` and then `:rm demo`. Confirm each
 with `y` and Enter. Enter alone cancels. Removal never descends into a
 directory.
 
+## Test, build and pass arguments
+
+Copy an entire project to an unused directory. The copy appears only
+after every file and empty directory has been staged in RAM. In studio
+mode, use `/work/demo` in place of `demo` below and run `:sync` to keep it.
+
+```text
+:cp /examples/project -> demo
+:check demo/main.jhp
+:test demo
+:build demo
+:run demo/out/bin/answer
+```
+
+The test reports `PASS  cleanup/tree` and the program prints
+`The answer is 42`. Use `:check demo` to check the project's entry point.
+All three compiler commands run offline and wait for completion.
+
+```text
+:run /hello -- "Ada Lovelace"
+:run /examples/arguments.jhp -- "two words" "" 42
+```
+
+For `:run` and `:bg`, separate the program from arguments with ` -- `.
+A filename that matches the entire input takes precedence. Only arguments
+use double quotes and backslash escapes. An empty pair of quotes is one
+empty argument. A backslash makes the next byte literal. There is no shell
+expansion. Executables accept up to 63 arguments and source programs
+accept 59, including empty ones, within the 512-byte prompt limit.
+
 ## Run jobs in the background
 
 Start a kernel rebuild, then use the same prompt while it runs.
@@ -224,7 +254,7 @@ each has switched tasks.
 
 | Input | Result |
 | --- | --- |
-| `:help` | Show examples and the command list. |
+| `:help [topic]` | Show a quick reference. Try `code`, `editor`, `files`, `jobs` or `projects`. |
 | `:type expression` | Inspect the type without running the expression. |
 | `:show` | Print the retained source. |
 | `:undo` | Remove the last accepted declaration or group. |
@@ -234,13 +264,14 @@ each has switched tasks.
 | `:load path` | Check and add declarations from a file. Use `:run` for programs with `main`. |
 | `:ls [directory]`, `:cat path` | List 128 entries at a time or read a text file up to 64 KiB. Paths start at the guest root. Spaces inside a name need no quotes. |
 | `:mkdir path`, `:stat path` | Create one directory or show type, size, inode and mode. |
-| `:cp old -> new`, `:mv old -> new` | Copy a file or move a file or directory to an unused name. |
+| `:cp old -> new`, `:mv old -> new` | Copy or move a file or directory to an unused name. |
 | `:rm path` | Ask before removing a file or an empty directory. |
 | `:find name`, `:grep text` | Search paths or file contents. Use `directory -> query` to narrow the scope. |
 | `:open N`, `:more` | Edit a numbered result or continue a search or directory listing. |
 | `:edit path` | Open or create a file. Append `:line:column` to jump to a location in an existing file. |
 | `:inspect path` | Show an executable's format and requested services. |
-| `:run [path]` | Launch a source file or executable. The default is `/examples/greet.jhp`. |
+| `:check path`, `:test dir`, `:build dir` | Check source or a project, run tests or build a project. |
+| `:run [path] [-- args]` | Launch a source file or executable. The default is `/examples/greet.jhp`. |
 | `:clear`, `:log`, `:system` | Clear the display, replay boot output, or inspect keyboard, memory and ACPI status. |
 | `:version`, `:hello`, `:files` | Print the compiler version, build the hello example, or exercise binary file I/O. |
 | `:kernel` | Rebuild from the guest's current source and compare with the original EFI image. |

@@ -225,6 +225,18 @@ fn jobs(ctx: *Context, vm: *Session) -> bool {
 fn project(ctx: *Context, vm: *Session) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
     if !serial(ctx, vm, [
+            [":cp /examples/project -> my app\r", "Copied."],
+            [":check my app/main.jhp\r", "Check passed."],
+            [":check my app\r", "Check passed."],
+            [":test my app\r", "PASS  cleanup/tree"],
+            [":build my app\r", "Build complete."],
+            [":run my app/out/bin/answer\r", "The answer is 42\njihoox> "],
+            [":run /examples/arguments.jhp -- \"two words\" \"\" 42\r", "Three Jihoox arguments"],
+            [":run /hello -- \"Ada Lovelace\"\r", "Hello from Ada Lovelace"],
+            [":run /hello -- \"oops\r", "Check argument count"],
+            [":bg /hello -- \"Ada Lovelace\"\r", "Started PID "],
+            [":wait \t\r", "exited with 42\njihoox> "]]) { return false }
+    if !serial(ctx, vm, [
             ["let checks = kernel.te\t(\"/exa\tpr\t\")\r", "Bound checks.\njihoox> "],
             ["checks.wait().code\r", "\n0\njihoox> "],
             ["let app = kernel.bu\t(\"/examples/project\")\r", "Bound app.\njihoox> "],
@@ -248,6 +260,8 @@ fn project(ctx: *Context, vm: *Session) -> bool {
 fn files(ctx: *Context, vm: *Session) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
     if !serial(ctx, vm, [
+            [":help\r", "Quick reference"], [":help ed\t\r", "Ctrl+G go to line"],
+            [":help projects\r", ":test demo"],
             [":find greet.jhp\r", "1  /examples/greet.jhp"],
             [":mkdir my project\r", "Directory created."],
             [":cp /examples/greet.jhp -> my project/demo.jhp\r", "Copied."],

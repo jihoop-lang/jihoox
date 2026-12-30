@@ -39,6 +39,7 @@ import "line.jhp" as line
 import "session.jhp" as session
 import "commands.jhp" as commands
 import "browse.jhp" as browse
+import "invocation.jhp" as invocation
 import "commands.jhp" { JOB_SLOTS }
 import "editor.jhp" as editor
 import "editor/prompt.jhp" as edit_prompt
@@ -112,6 +113,7 @@ include "dispatch.jhp"
 include "init.jhp"
 include "jobs.jhp"
 include "job_service.jhp"
+include "help.jhp"
 include "workspace.jhp"
 include "files.jhp"
 include "storage.jhp"

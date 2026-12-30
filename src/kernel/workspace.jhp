@@ -14,58 +14,6 @@ struct Workspace {
 fn note(log: *Log, text: str) { styled(log, text, fb.MUTED) }
 fn problem(log: *Log, text: str) { styled(log, text, fb.ERROR) }
 
-fn help(log: *Log) {
-    fb.suspend(&log.console);
-    defer fb.resume(&log.console)
-    styled(log, "Jihoop in Jihoox / JX64\n", fb.RUN)
-    write(log, "  kernel.inspect(\"/hello\")        Inspect a program\n")
-    write(log, "  kernel.services()               See available services\n")
-    write(log, "  let build = kernel.rebuild()    Start a kernel build\n")
-    write(log, "  build.status()                  Check progress\n")
-    write(log, "  build.wait()                    Collect the result\n")
-    note(log, "  Press Tab after kernel. or build. to explore.\n\n")
-    styled(log, "Run a program\n", fb.RUN)
-    write(log, "  let demo = kernel.run(\"/examples/greet.jhp\")\n")
-    write(log, "  kernel.jobs()    demo.output()    demo.foreground()\n")
-    note(log, "  Use demo.cancel() to stop it before it finishes.\n\n")
-    styled(log, "Test and build a Jihoop project\n", fb.RUN)
-    write(log, "  let checks = kernel.test(\"/examples/project\")\n")
-    write(log, "  checks.wait().code\n")
-    write(log, "  let app = kernel.build(\"/examples/project\")\n")
-    write(log, "  app.wait().code\n")
-    write(log, "  kernel.run(\"/examples/project/out/bin/answer\").wait()\n")
-    note(log, "  Use kernel.launch(\"/hello\", [\"Ada\"]) to pass arguments.\n\n")
-    styled(log, "Declarations\n", fb.RUN)
-    write(log, "  let x = 6    fn twice(n) = n + n    twice(x)    :type x\n")
-    write(log, "  :begin  :end  :cancel     Group several lines\n")
-    write(log, "  :show   :undo  :reset     Manage declarations\n\n")
-    styled(log, "Files in RAM\n", fb.RUN)
-    write(log, "  :ls [dir]  :cat file      Browse the RAM disk\n")
-    write(log, "  :find name  :grep text    Search files, e.g. :grep /src -> fn boot\n")
-    write(log, "  :open N     :more         Edit a result or show the next page\n")
-    write(log, "  :mkdir dir  :stat path    Create a directory or inspect a name\n")
-    write(log, "  :cp old -> new            Copy a file to a new name\n")
-    write(log, "  :mv old -> new            Move a file or directory\n")
-    write(log, "  :rm path                  Remove a file or empty directory after confirmation\n")
-    write(log, "  :save file  :load file    Keep or load declarations\n")
-    write(log, "  :edit file.jhp            Open a source file\n")
-    write(log, "  :inspect file             Show image format and services\n")
-    write(log, "  :run [file]               Run a program or try the demo\n\n")
-    styled(log, "Jobs by PID\n", fb.RUN)
-    write(log, "  :bg file.jhp  :bg :kernel   Start a background job\n")
-    write(log, "  :jobs   :output PID         List jobs or read their output\n")
-    write(log, "  :wait PID  :fg PID  :kill PID   Wait, bring forward or stop\n\n")
-    styled(log, "Workspace\n", fb.RUN)
-    write(log, "  :clear  :log  :system     Screen and startup details\n")
-    write(log, "  :version  :hello  :files  :kernel    Compiler checks\n")
-    write(log, "  :disk   :sync             Check or save /work in studio mode\n")
-    write(log, "  :shutdown                 Power off after confirmation\n\n")
-    note(log, "  Tab complete code, paths and PIDs or show a call signature\n")
-    note(log, "  Ctrl+R search history\n")
-    note(log, "  Up/Down history   Right accept suggestion   Esc cancel\n")
-    note(log, "  PgUp/PgDn scroll  Ctrl+L clear   Ctrl+U erase to start\n")
-}
-
 fn turn_off(k: *Kernel) {
     let log = &k.log
     if !acpi.available(&k.power) {
@@ -164,17 +112,59 @@ fn executable(k: *Kernel, path: str) -> bool {
     describe(fs.file(k.disk, path)).entry != 0
 }
 
-fn run_file(k: *Kernel, path: str) {
+fn run_command(k: *Kernel, text: str, background: bool) {
+    var input = zeroed(invocation.Input)
+    if fs.regular(k.disk, text) { input.path = text }
+    else if !invocation.parse(&input, text) {
+        problem(&k.log, "Check argument count, quotes and escapes after --.\n")
+        return
+    }
+    if background { start_job(k, Program, input.path, input.args, true); return }
+    let path = if input.path == "" { "/examples/greet.jhp" } else { input.path }
+    run_args(k, path, input.args)
+}
+
+fn run_file(k: *Kernel, path: str) { run_args(k, path, zeroed([]str)) }
+
+fn run_args(k: *Kernel, path: str, args: []str) {
     var full = zeroed(line.Line)
     if !program_path(k, &full, path) { return }
     let name = line.text(&full)
-    let status = if executable(k, name) { run(k, [name]) } else { run(k, program_args(name)) }
+    var argv = zeroed([jx.LAUNCH_WORDS]str)
+    let words = invocation.vector(argv[..], name, executable(k, name), args)
+    if words.len == 0 { problem(&k.log, "Too many arguments for this program.\n"); return }
+    report_exit(k, run(k, words))
+}
+
+fn report_exit(k: *Kernel, status: i64) {
     if status != 0 {
         if k.log.partial { write(&k.log, "\n") }
         note(&k.log, "Exit status ")
         number(&k.log, status)
         write(&k.log, "\n")
     }
+}
+
+fn project_command(k: *Kernel, command: str, path: str) {
+    let item = fs.item(k.disk, path)
+    if item.inode == 0 { problem(&k.log, "Path not found.\n"); return }
+    var absolute = zeroed(line.Line)
+    if path.len > 0 && path[0] != '/' { line.insert(&absolute, "/"); }
+    if !line.insert(&absolute, path) { problem(&k.log, "Path is too long.\n"); return }
+    let target = line.text(&absolute)
+    var status = 0
+    if item.directory {
+        let op = if command == ":check" { "check" } else if command == ":build" { "build" } else { "test" }
+        status = run(k, ["/bin/jihoop", "-C", target, op, "--offline"])
+    } else if command == ":check" {
+        status = run(k, ["/bin/jihoop", "check", "--offline", target])
+    } else {
+        problem(&k.log, "Choose a project directory.\n")
+        return
+    }
+    if status != 0 { report_exit(k, status) }
+    else if command == ":check" { styled(&k.log, "Check passed.\n", fb.OKAY) }
+    else if command == ":build" { styled(&k.log, "Build complete.\n", fb.OKAY) }
 }
 
 fn system_info(k: *Kernel, w: *Workspace) {
@@ -205,9 +195,9 @@ fn command(k: *Kernel, w: *Workspace, cmd: commands.Command) {
     let name = cmd.name
     if job_command(k, name, cmd.arg) { return }
     if commands.file_arg(name) { file_command(k, w, name, cmd.arg); return }
+    if name == ":help" { help(log, cmd.arg); return }
     if cmd.arg.len > 0 { problem(log, "Unexpected argument. Try :help.\n"); return }
-    if name == ":help" { help(log) }
-    else if name == ":more" { next_results(k, w) }
+    if name == ":more" { next_results(k, w) }
     else if name == ":begin" { session.begin(s) }
     else if name == ":show" {
         let code = session.saved(s)
@@ -349,6 +339,10 @@ fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
     note(log, "   Open a file     ")
     styled(log, ":help", fb.RUN)
     note(log, "   Examples and commands\n")
+    styled(log, ":find greet", fb.RUN)
+    note(log, "      Search files    ")
+    styled(log, ":open 1", fb.RUN)
+    note(log, "   Edit the first match\n")
     if mounted {
         if k.storage.state.recovered { styled(log, "Recovered a valid workspace snapshot.\n", fb.VALUE) }
         styled(log, ":sync", fb.RUN)

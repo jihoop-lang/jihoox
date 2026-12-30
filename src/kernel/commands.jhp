@@ -5,6 +5,7 @@ import std.repl as repl
 import "session.jhp" { left, trim }
 import "session.jhp" as session
 import "line.jhp" as line
+import "invocation.jhp" as invocation
 import "bindings.jhp" as bindings
 pub import "bindings.jhp" { JOB_SLOTS }
 import "../fs/ramfs.jhp" as fs
@@ -28,7 +29,8 @@ pub fn file_arg(name: str) -> bool {
     name == ":edit" || name == ":run" || name == ":load" || name == ":save" ||
         name == ":ls" || name == ":cat" || name == ":inspect" || name == ":stat" ||
         name == ":mkdir" || name == ":rm" || name == ":cp" || name == ":mv" ||
-        name == ":grep" || name == ":find" || name == ":open"
+        name == ":grep" || name == ":find" || name == ":open" ||
+        name == ":build" || name == ":test" || name == ":check"
 }
 
 // A spaced arrow separates two paths. Keep ordinary spaces and arrows
@@ -70,10 +72,7 @@ fn starts(text: str, prefix: str) -> bool {
     prefix.len <= text.len && text[..prefix.len] == prefix
 }
 
-fn command_names(m: *Matches, input: str) {
-    let names = [":begin", ":bg", ":cancel", ":cat", ":clear", ":cp", ":disk", ":edit", ":end", ":fg", ":files", ":find", ":grep",
-        ":hello", ":help", ":inspect", ":jobs", ":kernel", ":kill", ":load", ":log", ":ls", ":mkdir", ":more", ":mv", ":open", ":output",
-        ":reset", ":rm", ":run", ":save", ":show", ":shutdown", ":stat", ":sync", ":system", ":type", ":undo", ":version", ":wait"]
+fn choices(m: *Matches, input: str, names: []str) {
     for name in names {
         let i = m.count
         if i >= 0 && i < m.items.len && starts(name, input) {
@@ -81,6 +80,14 @@ fn command_names(m: *Matches, input: str) {
             m.count += 1
         }
     }
+}
+
+fn command_names(m: *Matches, input: str) {
+    choices(m, input, [":begin", ":bg", ":build", ":cancel", ":cat", ":check", ":clear", ":cp",
+        ":disk", ":edit", ":end", ":fg", ":files", ":find", ":grep", ":hello", ":help", ":inspect",
+        ":jobs", ":kernel", ":kill", ":load", ":log", ":ls", ":mkdir", ":more", ":mv", ":open",
+        ":output", ":reset", ":rm", ":run", ":save", ":show", ":shutdown", ":stat", ":sync",
+        ":system", ":test", ":type", ":undo", ":version", ":wait"])
 }
 
 fn candidates(disk: *fs.Volume, m: *Matches, text: str) -> str {
@@ -92,6 +99,10 @@ fn candidates(disk: *fs.Volume, m: *Matches, text: str) -> str {
         return input
     }
     let arg = cmd.arg
+    if cmd.name == ":help" {
+        choices(m, arg, ["code", "editor", "files", "jobs", "projects"])
+        return arg
+    }
     if pid_command(cmd.name) {
         for i, pid in m.jobs {
             if pid <= 0 { continue }
@@ -116,11 +127,13 @@ fn candidates(disk: *fs.Volume, m: *Matches, text: str) -> str {
         if names.source != "" { return paths(disk, m, names.dest, false, true) }
     }
     if cmd.name == ":open" { return "" }
+    if (cmd.name == ":bg" || cmd.name == ":run") && invocation.separator(arg) >= 0 { return "" }
     if cmd.name == ":find" || cmd.name == ":grep" {
         if pair(arg).source != "" { return "" }
         return paths(disk, m, arg, false, true)
     }
-    paths(disk, m, arg, false, cmd.name == ":ls" || cmd.name == ":mkdir")
+    paths(disk, m, arg, false, cmd.name == ":ls" || cmd.name == ":mkdir" ||
+        cmd.name == ":build" || cmd.name == ":test")
 }
 
 fn paths(disk: *fs.Volume, m: *Matches, arg: str, quoted: bool, directory: bool) -> str {

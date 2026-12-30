@@ -1,4 +1,4 @@
-import std.arena { alloc, alloc_one }
+import std.arena { alloc, alloc_one, alloc_slice }
 import std.build { Context }
 import std.slice { clone }
 import std.testing { expect, expect_equal }
@@ -91,4 +91,26 @@ pub fn test_prefix(ctx: *Context) {
     }
     expect(matches.truncated)
     expect_equal(matches.count, 128)
+}
+
+// A recursive copy has independent contents. Even repeated failures after
+// staging the first child leave enough RAM to complete a smaller copy.
+pub fn test_copy(ctx: *Context) {
+    let disk = fixture(ctx)
+    expect_equal(fs.make_dir(disk, "two words/src"), 0)
+    expect_equal(fs.make_dir(disk, "two words/empty"), 0)
+    expect(fs.save(disk, "two words/src/main", "hello", false))
+    let large = alloc_slice(u8, ctx.mem, 160000)
+    expect(fs.save(disk, "two words/z", large, false))
+    for i in 0..32 {
+        expect_equal(fs.transfer(disk, "two words", "/new", false), -28)
+        expect_equal(fs.item(disk, "/new").inode, 0)
+    }
+    expect_equal(fs.discard(disk, "two words/z", fs.item(disk, "two words/z").inode), 0)
+    expect_equal(fs.transfer(disk, "two words", "/new", false), 0)
+    expect(fs.item(disk, "/new/empty").directory)
+    expect(fs.save(disk, "two words/src/main", "updated", true))
+    expect_equal(str(fs.file(disk, "new/src/main")), "hello")
+    expect_equal(fs.transfer(disk, "two words", "/new", false), -17)
+    expect_equal(str(fs.file(disk, "new/src/main")), "hello")
 }

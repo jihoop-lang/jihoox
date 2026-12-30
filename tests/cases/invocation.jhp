@@ -1,0 +1,33 @@
+import std.testing { expect, expect_equal }
+import libjihoop.jihoox as jx
+import "../../src/kernel/invocation.jhp" as call
+
+// Keep filenames with spaces unchanged and parse only after a spaced --.
+// Arguments can include empty strings, quotes, dashes and a literal backslash.
+pub fn test_words() {
+    var input = zeroed(call.Input)
+    expect(call.parse(&input, "my app.jhp"))
+    expect_equal(input.path, "my app.jhp")
+    expect_equal(input.args.len, 0)
+    expect(call.parse(&input, "my app.jhp -- \"two words\" \"\" 42"))
+    expect_equal(input.path, "my app.jhp")
+    expect(input.args == ["two words", "", "42"][..])
+    expect(call.parse(&input, "app -- --opt=a\\ b   abc\"def\"   \\\" \\\\ --"))
+    expect(input.args == ["--opt=a b", "abcdef", "\"", "\\", "--"][..])
+    expect(!call.parse(&input, "app -- \"forgot"))
+    expect(!call.parse(&input, "app -- missing\\"))
+}
+
+// Source programs need an extra compiler prefix. Refuse a partial vector
+// when the reserved words would displace any of the user's arguments.
+pub fn test_vectors() {
+    var argv = zeroed([jx.LAUNCH_WORDS]str)
+    let args = ["two words", "", "42"]
+    expect(call.vector(argv[..], "/hello", true, args) == ["/hello", "two words", "", "42"][..])
+    expect(call.vector(argv[..], "/a b", false, args) ==
+        ["/bin/jihoop", "run", "--offline", "/a b", "--", "two words", "", "42"][..])
+    expect_equal(call.vector(argv[..7], "/a b", false, args).len, 0)
+    expect_equal(call.vector(argv[..4], "/hello", true, args).len, 4)
+    expect_equal(call.vector(argv[..3], "/hello", true, args).len, 0)
+    expect_equal(call.vector(argv[..0], "/hello", true, args).len, 0)
+}

@@ -31,7 +31,12 @@ fn file_command(k: *Kernel, w: *Workspace, name: str, path: str) {
         return
     }
     if name == ":open" { open_result(k, w, path); return }
-    if name == ":run" { run_file(k, if path == "" { "/examples/greet.jhp" } else { path }); return }
+    if name == ":run" { run_command(k, path, false); return }
+    if name == ":build" || name == ":test" || name == ":check" {
+        if path == "" { problem(log, "Choose a path. Try /examples/project.\n") }
+        else { project_command(k, name, path) }
+        return
+    }
     if path == "" { problem(log, "Enter a file name after the command.\n"); return }
     if name == ":stat" { show_item(k, path); return }
     if name == ":mkdir" { file_result(log, fs.make_dir(k.disk, path), "Directory created.\n"); return }
@@ -79,7 +84,6 @@ fn file_result(log: *Log, status: i64, success: str) {
     else if status == -16 { problem(log, "Directory is in use or reserved.\n") }
     else if status == -17 { problem(log, "Destination exists. Choose a new name.\n") }
     else if status == -20 { problem(log, "Not a directory.\n") }
-    else if status == -21 { problem(log, "Only regular files can be copied.\n") }
     else if status == -28 { problem(log, "RAM disk full.\n") }
     else if status == -36 { problem(log, "Path or name too long.\n") }
     else if status == -39 { problem(log, "Directory is not empty.\n") }
