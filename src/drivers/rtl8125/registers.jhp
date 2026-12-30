@@ -1,0 +1,56 @@
+// RTL8125B BAR2. All offsets are bytes from the base of the mapping.
+import "../../arch/x86_64/mmio.jhp" as mmio
+
+pub const WINDOW = 0x2000
+const TX_CONFIG = 0x40
+const PHY_STATUS = 0x6c
+const MAC_BACKUP = 0x19e0
+
+// Other silicon revisions share the PCI ID. Read only TxConfig until
+// the masked hardware version identifies the B family.
+pub fn supported(regs: *u8) -> bool {
+    ((mmio.read(regs + TX_CONFIG) >> 20) & 0x7cf) == 0x641
+}
+
+fn address(at: *u8) -> [6]u8 {
+    let low = mmio.read(at)
+    let high = mmio.read16(at + 4)
+    var mac = zeroed([6]u8)
+    for i in 0..4 { mac[i] = (low >> (8 * i)) as u8 }
+    mac[4] = high as u8
+    mac[5] = (high >> 8) as u8
+    mac
+}
+
+pub fn unicast(mac: [6]u8) -> bool {
+    if (mac[0] & 1) != 0 { return false }
+    for byte in mac {
+        if byte != 0 { return true }
+    }
+    false
+}
+
+// Prefer the backup address. IDR0 may have been changed by the host.
+pub fn mac(regs: *u8) -> [6]u8 {
+    let backup = address(regs + MAC_BACKUP)
+    if unicast(backup) { return backup }
+    address(regs)
+}
+
+pub fn status(regs: *u8) -> i64 { mmio.read16(regs + PHY_STATUS) }
+
+pub fn linked(status: i64) -> bool { status != 0xffff && (status & 2) != 0 }
+
+// The speed bits can outlive a link. Do not infer a speed when more
+// than one is set, or a live link from an inaccessible register.
+pub fn link(status: i64) -> str {
+    if status == 0xffff { return "link unavailable" }
+    if !linked(status) { return "link down" }
+    let speed = status & 0x041c
+    let full = (status & 1) != 0
+    if speed == 4 { return if full { "10 Mbps full duplex" } else { "10 Mbps half duplex" } }
+    if speed == 8 { return if full { "100 Mbps full duplex" } else { "100 Mbps half duplex" } }
+    if speed == 0x10 { return "1000 Mbps full duplex" }
+    if speed == 0x400 { return "2500 Mbps full duplex" }
+    "link up, speed unknown"
+}

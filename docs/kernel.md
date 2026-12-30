@@ -104,6 +104,48 @@ with `iretq`. The double-fault gate uses a separate stack. See the
 [Intel architecture manuals](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
 for the instruction and descriptor formats.
 
+## Ethernet status
+
+Before starting the other CPUs, the [PCI scan](../src/arch/x86_64/pci_config.jhp)
+collects up to eight xHCI controllers and eight Realtek Ethernet candidates
+in one pass. The [RTL8125B driver](../src/drivers/rtl8125.jhp) uses the
+first supported adapter. It checks a type 0 Ethernet function with PCI ID
+`10ec:8125`, revision `05`, and requires firmware to have enabled memory
+decoding and assigned a non-prefetchable 64-bit BAR2. It maps the first two
+pages uncached and checks the chip ID in TxConfig before reading the MAC.
+The XID mask and the backup MAC at `0x19e0` follow
+[Linux r8169](https://github.com/torvalds/linux/blob/master/drivers/net/ethernet/realtek/r8169_main.c).
+If the backup is invalid, the driver tries the current address at offset zero.
+
+Boot, `:link` and `:system` each read the 16-bit PHY status at `0x6c` once.
+`:log` replays the boot reading without accessing the device.
+The [decoder](../src/drivers/rtl8125/registers.jhp) uses the
+[OpenBSD rge flags](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_rgereg.h).
+Even if a speed bit remains set, a clear link bit means `link down`.
+
+Connect a cable and run `:link up` from the boot shell. A live link needs no
+writes. For an idle adapter with the link down, the [PHY code](../src/drivers/rtl8125/phy.jhp)
+sets two PLL power bits with a byte access at `0x6f`. It uses the 32-bit
+indirect port at `0xb8` to wake the PHY, wait up to 200 ms for state 3 and
+restart auto-negotiation with the existing advertisements. See the
+[OpenBSD power sequence](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_rge.c)
+and [Linux MII definitions](https://github.com/torvalds/linux/blob/master/include/uapi/linux/mii.h).
+Init sleeps between polls for up to six seconds while the input worker
+and user jobs run. Once carrier appears, the first MII status read clears
+any latched loss. The second must confirm both link and completed negotiation.
+If the command times out, check the cable and peer, then run `:link` again.
+
+| QEMU/KVM with an RTL8125BG passed through via VFIO | Observed result |
+| --- | --- |
+| Boot and `:link` | `link down`, PHY `0x0008` |
+| First `:link up` | 100 Mbps full duplex after about 3 seconds, PHY `0x00eb` |
+| Second `:link up` | Link already up, no further register writes |
+
+The link test leaves PCI configuration, MAC transmit and receive engines,
+DMA and interrupts untouched. It does not exchange Ethernet frames or assign
+an IP address. Run `jihoop test --offline -O3 rtl8125 scheduler/init_sleep workspace/link`
+to exercise the protocol and timeouts without a physical adapter.
+
 ## Address spaces
 
 [Paging](../src/memory/paging.jhp) uses four levels. Each process borrows

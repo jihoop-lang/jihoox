@@ -2,6 +2,23 @@
 // BDF is the packed bus/device/function field of a configuration address.
 pub const XHCI = 0x0c0330
 
+pub struct Slots { private items: [8]i64, private count: i64 }
+pub struct Controllers { xhci: Slots, rtl8125: Slots }
+
+fn add(slots: *Slots, bdf: i64) {
+    let n = slots.count
+    if n >= 0 && n < slots.items.len {
+        slots.items[n] = bdf
+        slots.count += 1
+    }
+}
+
+pub fn addresses(slots: *Slots) -> []i64 {
+    let n = slots.count
+    if n < 0 || n > slots.items.len { return slots.items[..0] }
+    slots.items[..n]
+}
+
 pub fn address(bdf: i64, offset: i64) -> i64 {
     0x80000000 | (bdf << 8) | (offset & 0xfc)
 }
@@ -11,22 +28,31 @@ fn present(id: i64) -> bool {
     vendor != 0xffff && vendor != 0
 }
 
-// Only function zero advertises a multifunction slot. Check it even
-// when resuming a search part way through the same device.
-pub fn next_xhci(start: i64, comptime read: fn(i64, i64) -> i64) -> i64 {
-    if start < 0 || start > 0xffff { return -1 }
-    for slot in (start >> 3)..8192 {
+fn rtl8125(id: i64, class_rev: i64) -> bool {
+    id == 0x812510ec && class_rev == 0x02000005
+}
+
+// Scan once, keeping separate bounds for each driver. Only function
+// zero advertises a multifunction slot. Ignore bridges and CardBus.
+pub fn scan(comptime read: fn(i64, i64) -> i64) -> Controllers {
+    var devices = zeroed(Controllers)
+    for slot in 0..8192 {
         let first = slot << 3
-        if !present(read(first, 0)) { continue }
+        let id = read(first, 0)
+        if !present(id) { continue }
         let header = read(first, 0x0c)
         let count = if (header & 0x800000) != 0 { 8 } else { 1 }
         for bdf in first..first + count {
-            if bdf < start || (bdf != first && !present(read(bdf, 0))) { continue }
-            if (read(bdf, 8) >> 8) != XHCI { continue }
-            if (read(bdf, 0x0c) & 0x7f0000) == 0 { return bdf }
+            let device = if bdf == first { id } else { read(bdf, 0) }
+            if !present(device) { continue }
+            let kind = if bdf == first { header } else { read(bdf, 0x0c) }
+            if (kind & 0x7f0000) != 0 { continue }
+            let class_rev = read(bdf, 8)
+            if (class_rev >> 8) == XHCI { add(&devices.xhci, bdf) }
+            else if rtl8125(device, class_rev) { add(&devices.rtl8125, bdf) }
         }
     }
-    -1
+    devices
 }
 
 // Decode the assigned BAR without probing its size or changing decode.
@@ -36,6 +62,18 @@ pub fn memory(low: i64, high: i64) -> i64 {
     if (low & 7) == 0 { return base }
     if (low & 7) != 4 || high < 0 || high > 0xfffff { return 0 }
     (high << 32) | base
+}
+
+// The RTL8125B register window is a non-prefetchable, 64 KiB BAR2.
+// Use it only when firmware already enabled memory space decoding.
+pub fn rtl8125_bar(bdf: i64, comptime read: fn(i64, i64) -> i64) -> i64 {
+    if bdf < 0 || bdf > 0xffff || !rtl8125(read(bdf, 0), read(bdf, 8)) ||
+        (read(bdf, 0x0c) & 0x7f0000) != 0 { return 0 }
+    let command = read(bdf, 4) & 0xffff
+    if command == 0xffff || (command & 2) == 0 { return 0 }
+    let low = read(bdf, 0x18)
+    if (low & 0xffff) != 4 { return 0 }
+    memory(low, read(bdf, 0x1c))
 }
 
 // Both workspace transports use the same fixed slot on QEMU's root bus.

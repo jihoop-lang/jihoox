@@ -20,10 +20,11 @@ inline x86-64 assembly.
 ## Boot from the workspace
 
 Use an x86-64 Linux host with adjacent `jihoop` and `jihoox` checkouts.
-Use the compiler and library from [Jihoop 0.29.0](https://github.com/jihoop-lang/jihoop/tree/v0.29.0)
-for JX64 support.
-The older [v0.28.0 source](https://github.com/jihoop-lang/jihoop/tree/v0.28.0)
-emits ELF for this target. From the workspace root, run
+Build the compiler and library from the matching Jihoop checkout. The
+kernel uses JX64 and narrow x86-64 memory operations such as
+`movzx eax, word [rcx]` and `mov [rcx], al`, added after
+[v0.29.0](https://github.com/jihoop-lang/jihoop/tree/v0.29.0).
+From the workspace root, run
 
 ```sh
 ./jihoop/bootstrap/stage1
@@ -105,6 +106,12 @@ Open `:edit /examples/greet.jhp` and press **Ctrl+R**. Enter your name at
 `Name>` and keep editing. **Ctrl+S** saves to RAM and **Esc** returns to
 the prompt. `:run` runs the same example directly.
 
+On a supported [RTL8125B](docs/kernel.md#ethernet-status), `:link` shows the
+MAC address and current Ethernet link. With a cable attached, run `:link up`
+to wake the PHY and negotiate speed and duplex. A live link stays up.
+`:system` shows the latest reading and `:log` replays the boot reading.
+Jihoox does not yet send or receive packets.
+
 **To power off**, enter `:shutdown`, then `y` and Enter. An empty answer
 cancels. `:system` reports ACPI support. With a workspace disk, save
 `/work` with `:sync` first. Shutdown does not save changes automatically.
@@ -115,6 +122,7 @@ cancels. `:system` reports ACPI support. With a workspace disk, save
 jihoop test --groups
 jihoop test --offline -O3 elf/image regions/holes input/scancodes
 jihoop test --offline -O3 workspace editor framebuffer acpi
+jihoop test --offline -O3 pci rtl8125 xhci
 jihoop test --offline -O3 pci/nvme nvme disk media/nvme interactive/nvme
 jihoop test --offline -O3 guest/compiler guest/smp
 jihoop test --offline -O0 guest/headless

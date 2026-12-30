@@ -1,12 +1,17 @@
-import std.testing { expect_equal }
+import std.testing { expect_equal, fail }
 import "../../src/arch/x86_64/pci_config.jhp" as pci
 
-// A single function EHCI device aliases every function number. One
-// multifunction slot has two xHCI controllers behind unrelated functions.
+// A single-function EHCI device aliases every function number. One
+// multifunction slot has Ethernet and two xHCI controllers.
 fn read(bdf: i64, offset: i64) -> i64 {
     if bdf < 8 {
         if offset == 8 { return if bdf == 0 { 0x0c032001 } else { 0x0c033001 } }
         if offset == 0 { return 0x1002 }
+        return 0
+    }
+    if bdf == 0xe02 {
+        if offset == 0 { return 0x812510ec }
+        if offset == 8 { return 0x02000005 }
         return 0
     }
     if bdf == 0xe00 || bdf == 0xe03 || bdf == 0xe04 || bdf == 0xfff8 || bdf == 0xffff {
@@ -18,14 +23,79 @@ fn read(bdf: i64, offset: i64) -> i64 {
     0xffffffff
 }
 
-// Skip absent and non-xHCI functions, resuming with the next function on a slot.
+// Keep both drivers' functions on a shared slot and reach the last BDF.
 pub fn test_scan() {
-    expect_equal(pci.next_xhci(-1, read), -1)
-    expect_equal(pci.next_xhci(0, read), 0xe03)
-    expect_equal(pci.next_xhci(0xe03, read), 0xe03)
-    expect_equal(pci.next_xhci(0xe04, read), 0xe04)
-    expect_equal(pci.next_xhci(0xe05, read), 0xffff)
-    expect_equal(pci.next_xhci(0x10000, read), -1)
+    var devices = pci.scan(read)
+    let usb = pci.addresses(&devices.xhci)
+    let net = pci.addresses(&devices.rtl8125)
+    if usb.len != 3 || net.len != 1 { fail("expected three xHCI functions and one RTL8125"); return }
+    expect_equal(usb[0], 0xe03)
+    expect_equal(usb[1], 0xe04)
+    expect_equal(usb[2], 0xffff)
+    expect_equal(net[0], 0xe02)
+}
+
+// Do not report an Intel NIC, another revision, a bridge or a non-Ethernet function.
+pub fn test_other() {
+    var devices = pci.scan(fn(bdf, offset) => {
+            if bdf > 24 { return 0xffffffff }
+            if offset == 0 { return if bdf == 0 { 0x10d38086 } else { 0x812510ec } }
+            if offset == 0x0c && bdf == 16 { return 0x10000 }
+            if offset == 8 {
+                if bdf == 8 { return 0x02000004 }
+                if bdf == 24 { return 0x02800005 }
+                return 0x02000005
+            }
+            0
+        })
+    expect_equal(pci.addresses(&devices.rtl8125).len, 0)
+    expect_equal(pci.addresses(&devices.xhci).len, 0)
+}
+
+// Filling the xHCI list must not hide a later Ethernet function.
+pub fn test_limits() {
+    var devices = pci.scan(fn(bdf, offset) => {
+            if bdf > 80 { return 0xffffffff }
+            if offset == 0 { return if bdf == 80 { 0x812510ec } else { 0x15b61022 } }
+            if offset == 8 { return if bdf == 80 { 0x02000005 } else { 0x0c033001 } }
+            0
+        })
+    let usb = pci.addresses(&devices.xhci)
+    let net = pci.addresses(&devices.rtl8125)
+    if usb.len != 8 || net.len != 1 { fail("expected eight xHCI functions and one RTL8125"); return }
+    expect_equal(usb[7], 56)
+    expect_equal(net[0], 80)
+}
+
+// Accept only the enabled, aligned 64-bit BAR2 of a revision 05 Ethernet endpoint.
+pub fn test_rtl8125() {
+    for row in [
+        [0x812510ec, 0x02000005, 0x10, 0x100007, 0x81000004, 0, 0x81000000],
+        [0x812510ec, 0x02000005, 0x800000, 2, 4, 1, 0x100000000],
+        [0x812610ec, 0x02000005, 0, 7, 0x81000004, 0, 0],
+        [0x812510ec, 0x02000004, 0, 7, 0x81000004, 0, 0],
+        [0x812510ec, 0x02800005, 0, 7, 0x81000004, 0, 0],
+        [0x812510ec, 0x02000005, 0x10000, 7, 0x81000004, 0, 0],
+        [0x812510ec, 0x02000005, 0, 5, 0x81000004, 0, 0],
+        [0x812510ec, 0x02000005, 0, 0xffff, 0x81000004, 0, 0],
+        [0x812510ec, 0x02000005, 0, 7, 0x81000001, 0, 0],
+        [0x812510ec, 0x02000005, 0, 7, 0x81000000, 0, 0],
+        [0x812510ec, 0x02000005, 0, 7, 0x8100000c, 0, 0],
+        [0x812510ec, 0x02000005, 0, 7, 0x81001004, 0, 0],
+        [0x812510ec, 0x02000005, 0, 7, 4, 0, 0],
+        [0x812510ec, 0x02000005, 0, 7, 4, 0x100000, 0]] {
+        let bar = pci.rtl8125_bar(0x100, fn(bdf, offset) => {
+                if bdf != 0x100 { return 0xffffffff }
+                if offset == 0 { return row[0] }
+                if offset == 8 { return row[1] }
+                if offset == 0x0c { return row[2] }
+                if offset == 4 { return row[3] }
+                if offset == 0x18 { return row[4] }
+                if offset == 0x1c { return row[5] }
+                0
+            })
+        expect_equal(bar, row[6])
+    }
 }
 
 // Mechanism 1 selects an aligned dword and preserves every bus, slot and function bit.

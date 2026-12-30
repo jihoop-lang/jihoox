@@ -98,6 +98,13 @@ pub fn wake(q: *Queue, process: i64, state: State, key: i64, limit: i64) -> i64 
 
 // Only the boot timer advances wall time. A zero deadline is unbounded.
 pub fn tick(q: *Queue, ticks: i64) {
+    // Init can sleep between device checks. Its child and keyboard
+    // waits are event driven and must never inherit a timer deadline.
+    let init = &q.tasks[INIT]
+    if init.state == Sleeping && init.deadline != 0 && ticks >= init.deadline {
+        init.deadline = 0
+        init.state = Ready
+    }
     for i in FIRST..COUNT {
         let t = &q.tasks[i]
         if t.state != Sleeping && t.state != Futex && t.state != Polling &&

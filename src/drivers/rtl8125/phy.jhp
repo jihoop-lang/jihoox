@@ -1,0 +1,101 @@
+// The boot shell is the only owner of the indirect PHY port. Only the
+// PHY control word and the two PLL power bits can change in this path.
+import "../../arch/x86_64/mmio.jhp" as mmio
+import "../../arch/x86_64/timer.jhp" as timer
+import "../../arch/x86_64/spin.jhp" { pause }
+import "registers.jhp" as reg
+
+const CHIP_CMD = 0x37
+const PMCH = 0x6f
+const GPHY_OCP = 0xb8
+const MISC = 0xf2
+const FLAG = 0x80000000
+// The OCP port takes a word index in bits 30..16. The standard MII
+// registers start at byte offset 0xa400, two bytes per register.
+const CONTROL = 0xa400 << 15
+const STATUS = 0xa402 << 15
+const POWER_STATE = 0xa420 << 15
+const AUTO = 0x1000
+const RESTART = 0x0200
+
+pub type Result = Connected | AlreadyUp | Unavailable | Busy | Disabled |
+    AccessFailed | WakeTimeout | LinkTimeout
+
+// Reads complete with bit 31 set, writes with it clear. Never confuse
+// a vanished device or a stalled write with a successful transfer.
+pub fn response(request: i64, comptime sample: fn() -> i64) -> i64 {
+    for i in 0..10 {
+        let word = sample()
+        if word < 0 || word == 0xffffffff { return -1 }
+        if ((word ^ request) & FLAG) != 0 { return word & 0xffff }
+    }
+    -1
+}
+
+// Poll at 25 us intervals. Bound each delay even if the TSC stops.
+fn sample(port: *u8, cycles: i64) -> i64 {
+    let start = timer.tsc()
+    let delay = (cycles * timer.HZ * 25 + 999999) / 1000000
+    for i in 0..100000 {
+        if timer.tsc() - start >= delay { return mmio.read(port) }
+        pause()
+    }
+    -1
+}
+
+fn exchange(regs: *u8, cycles: i64, request: i64) -> i64 {
+    let port = regs + GPHY_OCP
+    mmio.write(port, request)
+    response(request, fn() => sample(port, cycles))
+}
+
+pub fn start(regs: *u8, cycles: i64, comptime sleep_ms: fn(i64)) -> Result {
+    if !timer.valid_tick(cycles) { return Unavailable }
+    negotiate(regs, fn(request) => exchange(regs, cycles, request), sleep_ms)
+}
+
+fn invalid(word: i64) -> bool { word < 0 || word == 0xffff }
+
+pub fn negotiate(regs: *u8, comptime transfer: fn(i64) -> i64, comptime sleep_ms: fn(i64)) -> Result {
+    if regs == null || !reg.supported(regs) { return Unavailable }
+    let initial = reg.status(regs)
+    if initial == 0xffff { return Unavailable }
+    if reg.linked(initial) { return AlreadyUp }
+    // Do not interfere with reset, stop, active RX/TX or a board that
+    // uses an external PHY disable pin.
+    if (mmio.read8(regs + CHIP_CMD) & 0x9c) != 0 { return Busy }
+    if (mmio.read8(regs + MISC) & 0x20) != 0 { return Disabled }
+    let power = mmio.read8(regs + PMCH)
+    if power == 0xff { return Unavailable }
+    if (power & 0xc0) != 0xc0 {
+        mmio.write8(regs + PMCH, power | 0xc0)
+        if mmio.read8(regs + PMCH) != (power | 0xc0) { return AccessFailed }
+    }
+    let control = transfer(CONTROL)
+    if invalid(control) { return AccessFailed }
+    if (control & 0xc000) != 0 { return Busy } // reset or loopback
+    if transfer(FLAG | CONTROL | AUTO) < 0 { return AccessFailed }
+    for i in 0..21 {
+        let state = transfer(POWER_STATE)
+        if invalid(state) { return AccessFailed }
+        if (state & 7) == 3 { break }
+        if i == 20 { return WakeTimeout }
+        sleep_ms(10)
+    }
+
+    // Retain the advertised capabilities. Do not force a speed or
+    // reset the MAC. Wait for both carrier and completed negotiation.
+    if transfer(FLAG | CONTROL | AUTO | RESTART) < 0 { return AccessFailed }
+    for i in 0..60 {
+        sleep_ms(100)
+        let status = reg.status(regs)
+        if status == 0xffff { return Unavailable }
+        if !reg.linked(status) { continue }
+        // BMSR link loss is latched low. The second read is current.
+        if invalid(transfer(STATUS)) { return AccessFailed }
+        let current = transfer(STATUS)
+        if invalid(current) { return AccessFailed }
+        if (current & 0x24) == 0x24 && reg.linked(reg.status(regs)) { return Connected }
+    }
+    LinkTimeout
+}

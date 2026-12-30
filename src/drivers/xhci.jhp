@@ -4,7 +4,7 @@
 import "../arch/x86_64/mmio.jhp" as mmio
 import "../arch/x86_64/pci.jhp" as pci
 import "../arch/x86_64/timer.jhp" as timer
-import "../kernel/log.jhp" { Log, write, number, hex_digits }
+import "../kernel/log.jhp" { Log, write, number, hex_digits, pci_location }
 import "../memory/physical.jhp" as phys
 import "../memory/paging.jhp" as vm
 import "../memory/words.jhp" { clear }
@@ -195,14 +195,6 @@ fn issue(c: *Controller, kind: i64, slot: i64, input: i64, flags: i64) -> i64 {
 
 include "xhci/device.jhp"
 
-fn location(log: *Log, bdf: i64) {
-    hex_digits(log, bdf >> 8, 2)
-    write(log, ":")
-    hex_digits(log, (bdf >> 3) & 31, 2)
-    write(log, ".")
-    number(log, bdf & 7)
-}
-
 fn skipped(log: *Log, reason: str) -> *Controller {
     write(log, "[skip] xHCI ")
     write(log, reason)
@@ -256,15 +248,11 @@ fn connect(s: *vm.Space, bdf: i64, cycles: i64, log: *Log) -> *Controller {
     c
 }
 
-pub fn init(s: *vm.Space, cycles: i64, log: *Log) -> *Controller {
+pub fn init(s: *vm.Space, controllers: []i64, cycles: i64, log: *Log) -> *Controller {
     var head: *Controller = null
-    var cursor = 0
-    for i in 0..8 {
-        let bdf = pci.next_xhci(cursor)
-        if bdf < 0 { break }
-        cursor = bdf + 1
+    for bdf in controllers {
         write(log, "[run] xHCI PCI ")
-        location(log, bdf)
+        pci_location(log, bdf)
         write(log, "\n")
         let c = connect(s, bdf, cycles, log)
         if c == null { continue }
@@ -288,7 +276,7 @@ pub fn keyboards(head: *Controller, log: *Log) -> bool {
             write(log, ":")
             hex_digits(log, d.product, 4)
             write(log, "   ")
-            location(log, c.bdf)
+            pci_location(log, c.bdf)
             write(log, " port ")
             number(log, d.port)
             write(log, "\n")

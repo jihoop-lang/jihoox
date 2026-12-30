@@ -103,6 +103,49 @@ x87, SSE 상태를 저장한 뒤 Jihoop 함수를 호출합니다. 링 3에서 �
 디스크립터 형식은 [Intel 아키텍처 매뉴얼](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)을
 참고하세요.
 
+## 이더넷 상태
+
+다른 CPU를 시작하기 전에 [PCI 검색 코드](../../src/arch/x86_64/pci_config.jhp)가
+한 번의 탐색으로 xHCI 컨트롤러와 Realtek 이더넷 후보를 각각 최대 8개까지 찾습니다.
+[RTL8125B 드라이버](../../src/drivers/rtl8125.jhp)는 지원하는 첫 장치를 사용합니다.
+PCI ID가 `10ec:8125`, 리비전이 `05`인 타입 0 이더넷 장치가 대상입니다.
+펌웨어가 메모리 접근을 켜고 프리페치가 불가능한 64비트 BAR2를 할당한
+경우에만 첫 두 페이지를 캐시 없이 매핑합니다. TxConfig에서 칩 ID를 확인한
+뒤 MAC 주소를 읽습니다. XID 마스크와 백업 MAC 위치 `0x19e0`은
+[Linux r8169](https://github.com/torvalds/linux/blob/master/drivers/net/ethernet/realtek/r8169_main.c)를
+따릅니다. 백업 주소가 유효하지 않으면 오프셋 0에서 현재 주소를 읽습니다.
+
+부팅 시점과 `:link`, `:system`을 실행할 때마다 오프셋 `0x6c`에서
+16비트 PHY 상태를 한 번 읽습니다. `:log`는 장치에 접근하지 않고 부팅 당시
+기록을 보여 줍니다. [레지스터 해석 코드](../../src/drivers/rtl8125/registers.jhp)는
+[OpenBSD rge의 비트 정의](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_rgereg.h)를
+따릅니다. 속도 비트가 남아 있어도 링크 비트가 꺼져 있으면 `link down`으로 표시합니다.
+
+케이블을 연결하고 부팅 셸에서 `:link up`을 실행하세요. 이미 연결돼 있으면
+레지스터에 쓰지 않습니다. 유휴 장치의 링크가 내려가 있으면
+[PHY 코드](../../src/drivers/rtl8125/phy.jhp)가 `0x6f`에서 1바이트만 읽고 써서
+PLL 전원 비트 두 개를 켭니다. 이어서 `0xb8`의 32비트 간접 접근 포트로
+PHY를 깨우고 최대 200밀리초 동안 상태 3을 기다립니다. 기존에 설정된 지원
+속도를 유지한 채 자동 협상을 다시 시작합니다.
+[OpenBSD 전원 제어 순서](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_rge.c)와
+[Linux MII 정의](https://github.com/torvalds/linux/blob/master/include/uapi/linux/mii.h)를
+참고하세요. init은 최대 6초간 링크를 확인하며, 확인 사이에 잠들어 입력
+스레드와 사용자 작업이 계속 실행될 수 있습니다. 링크 신호가 잡히면 MII 상태를
+두 번 읽습니다. 첫 번째 읽기로 이전 끊김 기록을 지우고 두 번째 값에서 연결과
+협상 완료를 모두 확인합니다. 시간이 초과되면 케이블과 상대 장치를 확인한 뒤
+`:link`로 다시 조회하세요.
+
+| QEMU/KVM에 VFIO로 RTL8125BG를 연결한 실험 | 관측 결과 |
+| --- | --- |
+| 부팅 직후와 `:link` | `link down`, PHY `0x0008` |
+| 첫 번째 `:link up` | 약 3초 뒤 100 Mbps 전이중, PHY `0x00eb` |
+| 두 번째 `:link up` | 기존 링크 유지, 추가 레지스터 쓰기 없음 |
+
+링크 테스트는 PCI 설정, MAC 송수신 엔진, DMA와 인터럽트를 변경하지 않습니다.
+이더넷 프레임을 주고받거나 IP 주소를 할당하지 않습니다. 실물 장치 없이
+동작과 시간 초과를 검사하려면
+`jihoop test --offline -O3 rtl8125 scheduler/init_sleep workspace/link`를 실행하세요.
+
 ## 주소 공간
 
 [페이지 테이블](../../src/memory/paging.jhp)은 4단계입니다. 각 프로세스는

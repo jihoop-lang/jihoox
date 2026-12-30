@@ -1,0 +1,208 @@
+import std.testing { expect, expect_equal }
+import "../../src/drivers/rtl8125/registers.jhp" as reg
+import "../../src/drivers/rtl8125/phy.jhp" as phy
+
+// Accept the RTL8125B XID and ignore unrelated TxConfig bits.
+pub fn test_chip() {
+    var window = zeroed([2048]u32)
+    let regs = &window[0] as *u8
+    expect_equal(size_of([2048]u32), reg.WINDOW)
+    for value in [0x64100000, 0xe71fffff, 0x60900000, 0x68100000, 0x68900000, 0, 0xffffffff] {
+        window[0x40 / 4] = value as u32
+        expect_equal(reg.supported(regs), value == 0x64100000 || value == 0xe71fffff)
+    }
+}
+
+// Read six bytes in wire order and fall back to IDR0 for unusable backups.
+pub fn test_mac() {
+    var window = zeroed([2048]u32)
+    let regs = &window[0] as *u8
+    expect(!reg.unicast(reg.mac(regs)))
+    window[0] = 0x33221102
+    window[1] = 0xdead5544
+    window[0x19e0 / 4] = 0x78563412
+    window[0x19e4 / 4] = 0xffffbc9a
+    let address = reg.mac(regs)
+    expect(reg.unicast(address))
+    for i in 0..6 { expect_equal(address[i], (0x12 + i * 0x22) as u8) }
+    for invalid in [0, 1, 0xffffffff] {
+        window[0x19e0 / 4] = invalid as u32
+        window[0x19e4 / 4] = invalid as u32
+        let current = reg.mac(regs)
+        expect(reg.unicast(current))
+        expect_equal(current[0], 2u8)
+        for i in 1..6 { expect_equal(current[i], (i * 0x11) as u8) }
+    }
+    window[0] = 0xffffffff
+    expect(!reg.unicast(reg.mac(regs)))
+}
+
+// Replay the RTL8125BG VFIO reading, then change only the PHY status.
+// The 100 Mbps bit was set even while the link was down.
+pub fn test_sample() {
+    var window = zeroed([2048]u32)
+    let regs = &window[0] as *u8
+    window[0x40 / 4] = 0x67100f00
+    window[0x6c / 4] = 0xabcd0008
+    expect(reg.supported(regs))
+    expect_equal(reg.status(regs), 8)
+    expect_equal(reg.link(reg.status(regs)), "link down")
+    window[0x6c / 4] = 0xabcd0463
+    expect_equal(reg.status(regs), 0x0463)
+    expect_equal(reg.link(reg.status(regs)), "2500 Mbps full duplex")
+    expect_equal(window[0x6c / 4], 0xabcd0463u32)
+}
+
+// Report a speed only for a live, unambiguous link. Ignore pause flags.
+pub fn test_link() {
+    expect_equal(reg.link(0xffff), "link unavailable")
+    expect_equal(reg.link(0), "link down")
+    expect_equal(reg.link(0x461), "link down")
+    expect_equal(reg.link(2), "link up, speed unknown")
+    expect_equal(reg.link(0x413), "link up, speed unknown")
+    expect_equal(reg.link(6), "10 Mbps half duplex")
+    expect_equal(reg.link(7), "10 Mbps full duplex")
+    expect_equal(reg.link(10), "100 Mbps half duplex")
+    expect_equal(reg.link(11), "100 Mbps full duplex")
+    expect_equal(reg.link(0x12), "1000 Mbps full duplex")
+    expect_equal(reg.link(0x463), "2500 Mbps full duplex")
+}
+
+// The OCP completion bit changes in opposite directions for reads and writes.
+pub fn test_ocp() {
+    var polls = 0
+    let n = &polls
+    let read = phy.response(0x52000000, fn() => {
+            *n += 1
+            if *n == 10 { 0xd2001840 } else { 0x52000000 }
+        })
+    expect_equal(read, 0x1840)
+    expect_equal(polls, 10)
+    expect_equal(phy.response(0xd2001200, fn() => 0x52001200), 0x1200)
+    expect_equal(phy.response(0x52000000, fn() => 0xffffffff), -1)
+    expect_equal(phy.response(0xd2001200, fn() => -1), -1)
+    for request in [0x52000000, 0xd2001200] {
+        polls = 0
+        expect_equal(phy.response(request, fn() => { *n += 1; request }), -1)
+        expect_equal(polls, 10)
+    }
+}
+
+struct Peer {
+    window: [2048]u32
+    elapsed: i64
+    count: i64
+    requests: [8]i64
+    fail_at: i64
+    asleep: bool
+    cable: bool
+    negotiating: bool
+    samples: i64
+}
+
+// PHY replies observed on an RTL8125BG via VFIO. The first BMSR value
+// still reports the old loss even after the MAC has detected carrier.
+fn request(p: *Peer, word: i64) -> i64 {
+    let n = p.count
+    if n >= 0 && n < p.requests.len { p.requests[n] = word }
+    p.count += 1
+    if p.fail_at == p.count { return -1 }
+    if word == 0x52000000 { return 0x1840 }
+    if word == 0xd2001000 || word == 0xd2001200 { return word & 0xffff }
+    if word == 0x52100000 { return if p.asleep || p.elapsed < 20 { 0x25 } else { 0x23 } }
+    if word == 0x52010000 {
+        p.samples += 1
+        if p.negotiating { return 4 }
+        return if p.samples == 1 { 0x79a9 } else { 0x79ad }
+    }
+    -1
+}
+
+fn wait(p: *Peer, ms: i64) {
+    p.elapsed += ms
+    if ms == 100 {
+        let regs = &p.window[0] as *u8
+        regs[0x6c] = if p.cable && p.elapsed >= 3020 { 0xeb } else { 0x88 }
+    }
+}
+
+fn run(p: *Peer) -> phy.Result {
+    phy.negotiate(&p.window[0] as *u8, fn(word) => request(p, word), fn(ms) => wait(p, ms))
+}
+
+fn setup(p: *Peer) {
+    p.window[0x40 / 4] = 0x67100f00
+    p.window[0x6c / 4] = 0x707f0008
+}
+
+// Replay the VFIO negotiation and confirm that a second request leaves the link up.
+pub fn test_negotiate() {
+    var p = zeroed(Peer)
+    setup(&p)
+    p.cable = true
+    expect(run(&p) == phy.Connected)
+    expect_equal(p.elapsed, 3020)
+    expect_equal(p.window[0x6c / 4], 0xf07f00ebu32)
+    expect_equal(reg.link(reg.status(&p.window[0] as *u8)), "100 Mbps full duplex")
+    expect_equal(p.count, 8)
+    for i, word in [0x52000000, 0xd2001000, 0x52100000, 0x52100000, 0x52100000,
+        0xd2001200, 0x52010000, 0x52010000] {
+        expect_equal(p.requests[i], word)
+    }
+    expect(run(&p) == phy.AlreadyUp)
+    expect_equal(p.count, 8)
+    expect_equal(p.elapsed, 3020)
+}
+
+// Neither missing carrier nor incomplete negotiation may produce a false success.
+pub fn test_timeouts() {
+    var p = zeroed(Peer)
+    setup(&p)
+    p.asleep = true
+    expect(run(&p) == phy.WakeTimeout)
+    expect_equal(p.elapsed, 200)
+    expect_equal(p.window[0x6c / 4], 0xf07f0008u32)
+    for cable in [false, true] {
+        p = zeroed(Peer)
+        setup(&p)
+        p.cable = cable
+        p.negotiating = true
+        expect(run(&p) == phy.LinkTimeout)
+        expect_equal(p.elapsed, 6020)
+        expect_equal(p.samples, if cable { 62 } else { 0 })
+    }
+}
+
+// An unfinished OCP access stops the sequence immediately, even on a status read.
+pub fn test_faults() {
+    for i in 1..9 {
+        var p = zeroed(Peer)
+        setup(&p)
+        p.cable = true
+        p.fail_at = i
+        expect(run(&p) == phy.AccessFailed)
+        expect_equal(p.count, i)
+    }
+}
+
+// Reject a missing device, wrong chip, active MAC, reset, or disable pin before writing.
+pub fn test_guards() {
+    var p = zeroed(Peer)
+    expect(run(&p) == phy.Unavailable)
+    setup(&p)
+    let regs = &p.window[0] as *u8
+    expect(phy.start(regs, 0, fn(ms) => {}) == phy.Unavailable)
+    for command in [4, 8, 0x10, 0x80, 0xff] {
+        regs[0x37] = command as u8
+        expect(run(&p) == phy.Busy)
+    }
+    regs[0x37] = 0
+    regs[0xf2] = 0x20
+    expect(run(&p) == phy.Disabled)
+    expect_equal(p.window[0x6c / 4], 0x707f0008u32)
+    regs[0xf2] = 0
+    p.window[0x6c / 4] = 0x057fffff
+    expect(run(&p) == phy.Unavailable)
+    expect_equal(p.count, 0)
+    expect_equal(p.elapsed, 0)
+}

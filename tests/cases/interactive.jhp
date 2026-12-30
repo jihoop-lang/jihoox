@@ -78,6 +78,9 @@ fn console(ctx: *Context, vm: *Session) -> bool {
     // A fresh compiler reads each submission to EOF. Declarations survive
     // an invalid line, but a file does not execute on :load.
     if !serial(ctx, vm, [
+            [":link\r", "No supported Ethernet adapter.\njihoox> "],
+            [":li\tu\t\r", "No supported Ethernet adapter.\njihoox> "],
+            [":link wrong\r", "Use :link or :link up.\njihoox> "],
             ["let x = 6\r", "Defined.\njihoox> "], ["x * 7\r", "\n42\njihoox> "],
             ["var t = 2\r", "Keep var in one block."],
             ["let x = 9\r", "duplicate declaration"], ["x\r", "\n6\njihoox> "],

@@ -74,6 +74,18 @@ pub fn test_commands(ctx: *Context) {
     expect_equal(line.text(&l), "    ")
 }
 
+// Link status works without an argument. Tab offers only the explicit wake operation.
+pub fn test_link(ctx: *Context) {
+    var matches = zeroed(cmd.Matches)
+    var s = zeroed(session.Session)
+    for row in [[":li", ":link "], [":link ", ":link up"], [":link u", ":link up"], [":link x", ":link x"]] {
+        var l = zeroed(line.Line)
+        expect(line.insert(&l, row[0]))
+        cmd.complete(ctx.mem, &s, &l, &matches)
+        expect_equal(line.text(&l), row[1])
+    }
+}
+
 // Complete only job PIDs still available for collection, including a common prefix.
 pub fn test_pids(ctx: *Context) {
     var matches = zeroed(cmd.Matches)
@@ -556,7 +568,7 @@ pub fn test_destinations(ctx: *Context) {
     var s = zeroed(session.Session)
     var matches = zeroed(cmd.Matches)
     for step in [[":cp prog", ":cp program"], [":mv program -> pr", ":mv program -> project/"],
-            [":cp program -> ", ":cp program -> project/"], [":mkdir pr", ":mkdir project/"]] {
+        [":cp program -> ", ":cp program -> project/"], [":mkdir pr", ":mkdir project/"]] {
         var l = zeroed(line.Line)
         expect(line.insert(&l, step[0]))
         tab(ctx, disk, &s, &l, &matches)

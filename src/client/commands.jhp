@@ -15,7 +15,7 @@ import "catalog.jhp" as catalog
 import "catalog.jhp" { Entry, LIMIT }
 
 fn takes_argument(name: str) -> bool {
-    file_arg(name) || name == ":type" || name == ":bg" || pid_command(name)
+    file_arg(name) || name == ":type" || name == ":bg" || name == ":link" || pid_command(name)
 }
 
 pub struct Matches {
@@ -44,10 +44,36 @@ fn choices(m: *Matches, input: str, names: []str) {
 
 fn command_names(m: *Matches, input: str) {
     choices(m, input, [":begin", ":bg", ":build", ":cancel", ":cat", ":check", ":clear", ":cp",
-        ":disk", ":edit", ":end", ":fg", ":files", ":find", ":grep", ":hello", ":help", ":inspect",
-        ":jobs", ":kernel", ":kill", ":load", ":log", ":ls", ":mkdir", ":more", ":mv", ":open",
-        ":output", ":reset", ":rm", ":run", ":save", ":show", ":shutdown", ":stat", ":sync",
-        ":system", ":test", ":type", ":undo", ":version", ":wait"])
+            ":disk", ":edit", ":end", ":fg", ":files", ":find", ":grep", ":hello", ":help", ":inspect",
+            ":jobs", ":kernel", ":kill", ":link", ":load", ":log", ":ls", ":mkdir", ":more", ":mv", ":open",
+            ":output", ":reset", ":rm", ":run", ":save", ":show", ":shutdown", ":stat", ":sync",
+            ":system", ":test", ":type", ":undo", ":version", ":wait"])
+}
+
+// Commands with a closed set of arguments never complete a path.
+fn argument_choices(m: *Matches, cmd: Command) -> bool {
+    let arg = cmd.arg
+    if cmd.name == ":link" {
+        choices(m, arg, ["up"])
+        return true
+    }
+    if cmd.name == ":help" {
+        choices(m, arg, ["code", "editor", "files", "jobs", "ko", "projects"])
+        return true
+    }
+    if pid_command(cmd.name) {
+        for i, pid in m.jobs {
+            if pid <= 0 { continue }
+            let label = format_int_text(&m.labels[i], pid)
+            let at = m.count
+            if at >= 0 && at < m.items.len && starts(label, arg) {
+                m.items[at] = Entry { name: label, directory: false }
+                m.count += 1
+            }
+        }
+        return true
+    }
+    false
 }
 
 fn candidates(mem: *Arena, m: *Matches, text: str,
@@ -60,22 +86,7 @@ fn candidates(mem: *Arena, m: *Matches, text: str,
         return input
     }
     let arg = cmd.arg
-    if cmd.name == ":help" {
-        choices(m, arg, ["code", "editor", "files", "jobs", "ko", "projects"])
-        return arg
-    }
-    if pid_command(cmd.name) {
-        for i, pid in m.jobs {
-            if pid <= 0 { continue }
-            let label = format_int_text(&m.labels[i], pid)
-            let at = m.count
-            if at >= 0 && at < m.items.len && starts(label, arg) {
-                m.items[at] = Entry { name: label, directory: false }
-                m.count += 1
-            }
-        }
-        return arg
-    }
+    if argument_choices(m, cmd) { return arg }
     if !file_arg(cmd.name) && cmd.name != ":bg" { return "" }
     if cmd.name == ":bg" && arg.len > 0 && arg[0] == ':' && starts(":kernel", arg) {
         m.items[0] = Entry { name: ":kernel", directory: false }

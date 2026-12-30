@@ -20,10 +20,10 @@ x86-64 인라인 어셈블리를 포함한 전체 시스템을 Jihoop으로 빌�
 ## 워크스페이스에서 부팅하기
 
 x86-64 Linux 호스트에서 `jihoop`과 `jihoox` 저장소를 같은 디렉터리에
-둡니다. JX64를 지원하는 [Jihoop 0.29.0](https://github.com/jihoop-lang/jihoop/tree/v0.29.0)의
-컴파일러와 라이브러리를 함께 쓰세요.
-기존 [v0.28.0 소스](https://github.com/jihoop-lang/jihoop/tree/v0.28.0)는
-Jihoox를 대상으로 빌드하면 ELF를 생성합니다. 워크스페이스 최상위에서 실행하세요.
+둡니다. 같은 Jihoop 소스에서 빌드한 컴파일러와 라이브러리를 함께 쓰세요.
+커널은 JX64와 [v0.29.0](https://github.com/jihoop-lang/jihoop/tree/v0.29.0)
+이후에 추가한 x86-64 인라인 어셈블리 명령 `movzx eax, word [rcx]`와
+`mov [rcx], al`을 사용합니다. 워크스페이스 최상위에서 실행하세요.
 
 ```sh
 ./jihoop/bootstrap/stage1
@@ -106,6 +106,12 @@ build.wait().code
 `Name>`에 이름을 입력한 뒤 계속 편집할 수 있습니다. **Ctrl+S**는 RAM에
 저장하고 **Esc**는 프롬프트로 돌아갑니다. `:run`으로 같은 예제를 바로 실행할 수도 있습니다.
 
+[RTL8125B](docs/ko/kernel.md#이더넷-상태)를 인식했다면 `:link`로 MAC 주소와
+현재 이더넷 링크 상태를 확인하세요. 케이블을 연결한 뒤 `:link up`을 실행하면
+PHY를 깨워 속도와 통신 방식을 자동으로 협상합니다. 이미 연결된 링크는
+그대로 유지합니다. `:system`은 현재 상태를, `:log`는 부팅 당시 상태를
+보여 줍니다. 아직 패킷은 송수신하지 않습니다.
+
 **전원을 끄려면** `:shutdown`을 입력한 뒤 확인 질문에 `y`를 쓰고 Enter를
 누르세요. Enter만 누르면 취소합니다. `:system`으로 ACPI 종료 지원 여부를
 확인할 수 있습니다. 작업 디스크를 쓰면 종료 전에 `:sync`로 `/work`를
@@ -117,6 +123,7 @@ build.wait().code
 jihoop test --groups
 jihoop test --offline -O3 elf/image regions/holes input/scancodes
 jihoop test --offline -O3 workspace editor framebuffer acpi
+jihoop test --offline -O3 pci rtl8125 xhci
 jihoop test --offline -O3 pci/nvme nvme disk media/nvme interactive/nvme
 jihoop test --offline -O3 guest/compiler guest/smp
 jihoop test --offline -O0 guest/headless

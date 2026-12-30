@@ -134,6 +134,7 @@ fn system_info(k: *Kernel, w: *Workspace) {
     styled(log, "Jihoox   x86-64   JX64   UEFI\n", fb.RUN)
     write(log, w.devices)
     write(log, "\n")
+    rtl8125.report(&k.ethernet, log)
     number(log, k.pages.available >> 8)
     write(log, " MiB free of ")
     number(log, k.pages.total >> 8)
@@ -144,11 +145,25 @@ fn system_info(k: *Kernel, w: *Workspace) {
     note(log, "Use :log for boot details.\n")
 }
 
+// Yield on the init stack while the PHY settles. The timer wakes init
+// on CPU 0, leaving the input worker and user jobs free to run.
+fn sleep_init(k: *Kernel, ms: i64) {
+    let until = time.after_ms(k.ticks, ms)
+    if until <= k.ticks { return }
+    sched.block(&k.queue.tasks[sched.INIT], sched.Sleeping, 0, until)
+    cpu.schedule()
+}
+
 fn command(k: *Kernel, w: *Workspace, cmd: commands.Command) {
     let log = &k.log
     let name = cmd.name
     if job_command(k, name, cmd.arg) { return }
     if commands.file_arg(name) { file_command(k, w, name, cmd.arg); return }
+    if name == ":link" {
+        if cmd.arg != "" && cmd.arg != "up" { problem(log, "Use :link or :link up.\n"); return }
+        rtl8125.link(&k.ethernet, log, cmd.arg == "up", k.info.tsc_per_tick, fn(ms) => sleep_init(k, ms))
+        return
+    }
     if cmd.arg.len > 0 { problem(log, "Unexpected argument. Try :help.\n"); return }
     if name == ":more" { next_results(k, w) }
     else if name == ":shutdown" { turn_off(k) }

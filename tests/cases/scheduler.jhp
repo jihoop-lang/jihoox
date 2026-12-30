@@ -77,6 +77,24 @@ pub fn test_waits() {
     expect(q.tasks[2].resume == s.Retry)
 }
 
+// A timed device wait releases CPU 0 and resumes init there without waking a later child wait.
+pub fn test_init_sleep() {
+    var q = zeroed(s.Queue)
+    let init = &q.tasks[s.INIT]
+    s.block(init, s.Sleeping, 0, time.after_ms(42, 100))
+    s.start(&q.tasks[s.FIRST], 1, 7)
+    s.tick(&q, 51)
+    expect_equal(s.take(&q, true), s.FIRST)
+    s.tick(&q, 52)
+    expect_equal(s.take(&q, false), s.IDLE)
+    expect_equal(s.take(&q, true), s.INIT)
+    expect_equal(init.deadline, 0)
+    init.active = false
+    init.state = s.Child
+    s.tick(&q, 53)
+    expect(init.state == s.Child)
+}
+
 // Only the matching reply from init resumes a workspace call for validation.
 pub fn test_workspace() {
     var q = zeroed(s.Queue)

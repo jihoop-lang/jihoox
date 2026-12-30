@@ -1,0 +1,74 @@
+// Discovery and status are read-only. Only :link up starts the PHY.
+import "../arch/x86_64/pci.jhp" as pci
+import "../memory/paging.jhp" as vm
+import "../kernel/log.jhp" { Log, write, hex_digits, pci_location }
+import "rtl8125/registers.jhp" as reg
+import "rtl8125/phy.jhp" as phy
+
+pub struct Adapter {
+    private bdf: i64
+    private regs: *u8
+    private mac: [6]u8
+}
+
+// Sample the PHY at boot and on each :system request, never on timer ticks.
+pub fn report(adapter: *Adapter, log: *Log) {
+    if adapter.regs == null { return }
+    let status = reg.status(adapter.regs)
+    write(log, "Ethernet RTL8125B   PCI ")
+    pci_location(log, adapter.bdf)
+    write(log, "   MAC ")
+    if reg.unicast(adapter.mac) {
+        for i in 0..adapter.mac.len {
+            if i != 0 { write(log, ":") }
+            hex_digits(log, adapter.mac[i] as i64, 2)
+        }
+    } else { write(log, "unavailable") }
+    write(log, "\n   ")
+    write(log, reg.link(status))
+    write(log, "   PHY 0x")
+    hex_digits(log, status, 4)
+    write(log, "\n")
+}
+
+fn skipped(log: *Log, bdf: i64, reason: str) {
+    write(log, "[skip] RTL8125 PCI ")
+    pci_location(log, bdf)
+    write(log, "   ")
+    write(log, reason)
+    write(log, "\n")
+}
+
+pub fn link(adapter: *Adapter, log: *Log, up: bool, cycles: i64, comptime sleep_ms: fn(i64)) {
+    if adapter.regs == null { write(log, "No supported Ethernet adapter.\n"); return }
+    if up {
+        write(log, "Checking Ethernet link...\n")
+        let result = phy.start(adapter.regs, cycles, sleep_ms)
+        match result {
+            phy.Connected => write(log, "Ethernet auto-negotiation complete.\n")
+            phy.AlreadyUp => write(log, "Ethernet link already up.\n")
+            phy.Unavailable => write(log, "Ethernet registers or timer unavailable.\n")
+            phy.Busy => write(log, "Ethernet controller busy.\n")
+            phy.Disabled => write(log, "External PHY disable control is enabled.\n")
+            phy.AccessFailed => write(log, "PHY register access failed.\n")
+            phy.WakeTimeout => write(log, "PHY wake timed out.\n")
+            phy.LinkTimeout => write(log, "Auto-negotiation timed out. Check the cable and :link.\n")
+        }
+    }
+    report(adapter, log)
+}
+
+pub fn init(s: *vm.Space, controllers: []i64, log: *Log) -> Adapter {
+    for bdf in controllers {
+        let bar = pci.rtl8125_bar(bdf)
+        if bar == 0 { skipped(log, bdf, "BAR2 unavailable"); continue }
+        let regs = vm.mmio(s, bar, reg.WINDOW)
+        if regs == null { skipped(log, bdf, "cannot map registers"); continue }
+        if !reg.supported(regs) { skipped(log, bdf, "unsupported chip"); continue }
+        var adapter = Adapter { bdf, regs, mac: reg.mac(regs) }
+        write(log, "[ok] ")
+        report(&adapter, log)
+        return adapter
+    }
+    zeroed(Adapter)
+}

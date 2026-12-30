@@ -1,6 +1,7 @@
 // PCI configuration mechanism 1. Boot runs on one CPU with interrupts
 // masked, so the CF8 selector cannot change between the two port accesses.
 import "pci_config.jhp" as config
+pub import "pci_config.jhp" { addresses }
 import "cpu.jhp" { in16, out16, in32, out32 }
 
 fn select(bdf: i64, offset: i64) {
@@ -12,7 +13,9 @@ fn read(bdf: i64, offset: i64) -> i64 {
     in32(0xcfc)
 }
 
-pub fn next_xhci(start: i64) -> i64 { config.next_xhci(start, read) }
+pub fn scan() -> config.Controllers { config.scan(read) }
+
+pub fn rtl8125_bar(bdf: i64) -> i64 { config.rtl8125_bar(bdf, read) }
 
 pub fn mmio(bdf: i64) -> i64 {
     if bdf < 0 || bdf > 0xffff { return 0 }
