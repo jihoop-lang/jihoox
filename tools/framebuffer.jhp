@@ -1,0 +1,108 @@
+// Measure renderer work on a host RAM surface, without serial output, input
+// polling or a VM. Both submission modes must produce the same pixels.
+import std.arena { arena, release, alloc_array }
+import std.file
+import std.string { view, from_c }
+import std.sort { insertion_sort }
+import std.time { monotonic_ns }
+import std.io { fatal }
+import libjihoop.uefi as efi
+import libjihoop.platform { os_map, os_unmap }
+import "../src/boot/info.jhp" { BootInfo, Screen }
+import "../src/memory/physical.jhp" as phys
+import "../src/drivers/framebuffer.jhp" as fb
+
+const WIDTH = 1280
+const HEIGHT = 800
+const RAM = 64 * phys.PAGE_SIZE
+
+fn start(c: *fb.Console, base: i64, pixels: *u32) {
+    var region = zeroed(efi.MemoryDescriptor)
+    region.kind = efi.CONVENTIONAL_MEMORY
+    region.physical_start = base as u64
+    region.pages = (RAM / phys.PAGE_SIZE) as u64
+    var info = zeroed(BootInfo)
+    info.version = 1
+    info.map = &region as *u8
+    info.stride = size_of(efi.MemoryDescriptor) as u64
+    info.bytes = info.stride
+    info.screen = Screen {
+        base: pixels, width: WIDTH as u32, height: HEIGHT as u32, stride: WIDTH as u32,
+        size: (WIDTH * HEIGHT * 4) as u64, bgr: true
+    }
+    var pages = zeroed(phys.Allocator)
+    if !phys.init_range(&pages, &info, base, base + RAM) { fatal("cannot prepare RAM") }
+    fb.start(c, &info, &pages)
+    if !fb.suspend(c) { fatal("cannot buffer screen") }
+    fb.resume(c)
+}
+
+fn stream(c: *fb.Console, text: str) {
+    var first = 0
+    for i, byte in text {
+        if byte == 10 && first >= 0 && first <= i {
+            fb.write(c, text[first..i + 1])
+            first = i + 1
+        }
+    }
+    if first >= 0 && first < text.len { fb.write(c, text[first..]) }
+}
+
+fn panel(c: *fb.Console, active: i64) {
+    let source: str = "    if !fb.suspend(c) { return false }"
+    let colors = zeroed([64]u8)
+    fb.hide(c)
+    for row in 0..fb.height(c) {
+        fb.field(c, row, 0, 7, "   42", if row == active { fb.OKAY } else { fb.MUTED })
+        fb.colored_field(c, row, 7, fb.width(c) - 7, source, fb.PLAIN, colors[..])
+    }
+    fb.caret(c, 24, active)
+}
+
+fn main(argc: i64, argv: **u8) {
+    if argc > 2 { fatal("usage: framebuffer [file]") }
+    let mem = arena()
+    defer release(mem)
+    let path: *u8 = if argc == 2 { argv[1] } else { "src/kernel/workspace.jhp" }
+    let input = file.read(mem, path, 65536)
+    if input == null { fatal("expected a readable file up to 64 KiB") }
+    let text = str(view(input))
+    let base = os_map(RAM)
+    if base <= 0 { fatal("cannot allocate RAM") }
+    defer os_unmap(base as *u8, RAM)
+    let pixels = alloc_array(u32, mem, WIDTH * HEIGHT)
+    let image = alloc_array(u32, mem, WIDTH * HEIGHT)
+    var c = zeroed(fb.Console)
+    start(&c, base, pixels)
+    let height = fb.height(&c)
+    if height <= 0 { fatal("empty screen") }
+    println(f"Surface {WIDTH} x {HEIGHT}, {str(from_c(path))} ({text.len} bytes)")
+    var batch = zeroed([5]i64)
+    var lines = zeroed([5]i64)
+    var edit = zeroed([5]i64)
+    for i in 0..5 {
+        fb.clear(&c)
+        let t0 = monotonic_ns()
+        fb.write(&c, text)
+        batch[i] = monotonic_ns() - t0
+        let count = fb.lines(&c)
+        for k in 0..WIDTH * HEIGHT { image[k] = pixels[k] }
+        fb.clear(&c)
+        let t1 = monotonic_ns()
+        stream(&c, text)
+        lines[i] = monotonic_ns() - t1
+        if fb.lines(&c) != count { fatal("line counts differ") }
+        for k in 0..WIDTH * HEIGHT { if image[k] != pixels[k] { fatal("output differs") } }
+        if !fb.suspend(&c) { fatal("cannot open editor") }
+        panel(&c, 0)
+        let t2 = monotonic_ns()
+        for j in 1..1001 { panel(&c, j % height) }
+        edit[i] = (monotonic_ns() - t2) / 1000
+        fb.resume(&c)
+        println(f"one write {batch[i]} ns   line by line {lines[i]} ns   panel redraw {edit[i]} ns")
+    }
+    insertion_sort(batch[..]);
+    insertion_sort(lines[..]);
+    insertion_sort(edit[..]);
+    println(f"Median (ns)   one write {batch[2]}   line by line {lines[2]}   panel redraw {edit[2]}")
+}
