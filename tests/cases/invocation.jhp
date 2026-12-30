@@ -1,6 +1,7 @@
 import std.testing { expect, expect_equal }
 import libjihoop.jihoox as jx
-import "../../src/kernel/invocation.jhp" as call
+import "../../src/ui/invocation.jhp" as call
+import "../../src/ui/command.jhp" as command
 
 // Keep filenames with spaces unchanged and parse only after a spaced --.
 // Arguments can include empty strings, quotes, dashes and a literal backslash.
@@ -30,4 +31,18 @@ pub fn test_vectors() {
     expect_equal(call.vector(argv[..4], "/hello", true, args).len, 4)
     expect_equal(call.vector(argv[..3], "/hello", true, args).len, 0)
     expect_equal(call.vector(argv[..0], "/hello", true, args).len, 0)
+}
+
+// The parser and launcher recognize the same separator. Leave a double
+// hyphen inside a path or a final bare "--" alone.
+pub fn test_separator() {
+    let cmd = command.parse("  :run  /two--words  --  한글  ")
+    expect_equal(cmd.name, ":run")
+    expect_equal(cmd.arg, "/two--words  --  한글")
+    expect_equal(call.separator(cmd.arg), command.separator(cmd.arg))
+    expect_equal(command.separator("/two--words --"), -1)
+    var input = zeroed(call.Input)
+    expect(call.parse(&input, cmd.arg))
+    expect_equal(input.path, "/two--words")
+    expect(input.args == ["한글"][..])
 }

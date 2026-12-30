@@ -1,0 +1,67 @@
+// Preserve interior spaces and split arguments only at explicit delimiters.
+// The JX64 shell and the command dispatcher must agree on every boundary.
+import std.bytes { ascii_space }
+
+pub fn left(text: str) -> str {
+    var s = text
+    while s.len > 0 && ascii_space(s[0]) { s = s[1..] }
+    s
+}
+
+pub fn trim(text: str) -> str {
+    var s = left(text)
+    while s.len > 0 && ascii_space(s[s.len - 1]) { s = s[..s.len - 1] }
+    s
+}
+
+pub struct Command { name: str, arg: str }
+
+pub fn parse(text: str) -> Command {
+    let input = trim(text)
+    for i, ch in input {
+        if ascii_space(ch) { return Command { name: input[..i], arg: left(input[i..]) } }
+    }
+    Command { name: input, arg: "" }
+}
+
+pub fn confirm(text: str) -> bool {
+    let answer = trim(text)
+    answer == "y" || answer == "Y" || answer == "yes" || answer == "YES"
+}
+
+pub fn file_arg(name: str) -> bool {
+    name == ":edit" || name == ":run" || name == ":load" || name == ":save" ||
+        name == ":ls" || name == ":cat" || name == ":inspect" || name == ":stat" ||
+        name == ":mkdir" || name == ":rm" || name == ":cp" || name == ":mv" ||
+        name == ":grep" || name == ":find" || name == ":open" ||
+        name == ":build" || name == ":test" || name == ":check"
+}
+
+// A spaced arrow separates two paths. Keep ordinary spaces and arrows
+// embedded in a name. An incomplete destination can still be completed.
+pub struct Pair { source: str, dest: str }
+
+pub fn pair(arg: str) -> Pair {
+    var result = zeroed(Pair)
+    for i in 0..arg.len {
+        let end = i + 4
+        if end >= i && end <= arg.len && arg[i..end] == " -> " {
+            if result.source != "" { return zeroed(Pair) }
+            result.source = trim(arg[..i])
+            result.dest = left(arg[end..])
+        }
+    }
+    result
+}
+
+pub fn pid_command(name: str) -> bool {
+    name == ":fg" || name == ":kill" || name == ":wait" || name == ":output"
+}
+
+pub fn separator(text: str) -> i64 {
+    for i in 0..text.len {
+        let end = i + 4
+        if end >= i && end <= text.len && text[i..end] == " -- " { return i }
+    }
+    -1
+}
