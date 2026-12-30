@@ -33,7 +33,7 @@ fn memfd(p: *Process, address: i64, flags: i64) -> i64 {
             return -22
         }
         let options = if flags == 1 { O_RDWR | O_CLOEXEC } else { O_RDWR }
-        p.handles[fd] = Handle { node: retain(n), flags: options, pos: 0, shared: null }
+        p.handles[fd] = Handle { node: retain(n), flags: options, pos: zeroed(Position), shared: null }
         return fd
     }
     -24
@@ -62,7 +62,7 @@ fn open(p: *Process, dirfd: i64, path: i64, flags: i64, mode: i64) -> i64 {
             if n == null { return -28 }
         }
         if (flags & O_TRUNC) != 0 && (flags & O_PATH) == 0 { truncate(p.volume, n) }
-        p.handles[fd] = Handle { node: retain(n), flags, pos: 0, shared: null }
+        p.handles[fd] = Handle { node: retain(n), flags, pos: zeroed(Position), shared: null }
         return fd
     }
     -24
@@ -79,14 +79,14 @@ fn close(p: *Process, h: *Handle) -> i64 {
     0
 }
 
-fn cursor(h: *Handle) -> *i64 {
+fn cursor(h: *Handle) -> *Position {
     if h.shared != null { return &h.shared.pos }
     &h.pos
 }
 
 fn read(p: *Process, h: *Handle, address: i64, count: i64, offset: i64, advance: bool) -> i64 {
     if h == null || (h.flags & O_ACCMODE) == O_WRONLY { return -9 }
-    let pos = if advance { *cursor(h) } else { offset }
+    let pos = if advance { cursor(h).offset } else { offset }
     if count < 0 || pos < 0 { return -22 }
     if directory(h.node) { return -21 }
     if count == 0 { return 0 }
@@ -101,7 +101,7 @@ fn read(p: *Process, h: *Handle, address: i64, count: i64, offset: i64, advance:
     let bytes = if count < available { count } else { available }
     if !allowed(p, address, bytes, true) { return -14 }
     copy_bytes(address as *u8, h.node.data + pos, bytes)
-    if advance { *cursor(h) = pos + bytes }
+    if advance { cursor(h).offset = pos + bytes }
     bytes
 }
 
@@ -130,13 +130,13 @@ fn write(p: *Process, h: *Handle, fd: i64, address: i64, count: i64) -> i64 {
         if !allowed(p, address, count, false) || address == 0 { return -14 }
         return p.output(p.context, fd, slice_from(address as *u8, count))
     }
-    let at = if (h.flags & O_APPEND) != 0 { n.len } else { *cursor(h) }
+    let at = if (h.flags & O_APPEND) != 0 { n.len } else { cursor(h).offset }
     let end = bounded_end(at, count, FILE_MAX)
     if end < 0 { return -27 }
     if !allowed(p, address, count, false) { return -14 }
     if !reserve(p.volume, n, end) { return -28 }
     copy_bytes(n.data + at, address as *u8, count)
-    *cursor(h) = end
+    cursor(h).offset = end
     if end > n.len { n.len = end }
     count
 }
@@ -147,14 +147,15 @@ fn seek(p: *Process, h: *Handle, offset: i64, origin: i64, elf: bool) -> i64 {
     if origin < 0 || origin > 2 { return -22 }
     let pos = cursor(h)
     let skip_dots = !elf && directory(h.node)
-    let current = if skip_dots { child_index(*pos) } else { *pos }
+    let current = if skip_dots { child_index(pos.offset) } else { pos.offset }
     if origin == 1 && offset == 0 { return current }
     let base = if origin == 1 { current } else if origin == 2 { h.node.len } else { 0 }
     if offset < -base { return -22 }
     let limit = if skip_dots { FILE_MAX - DOT_ENTRIES } else { FILE_MAX }
     if offset > limit - base { return -27 }
     let next = base + offset
-    *pos = if skip_dots && next > 0 { next + DOT_ENTRIES } else { next }
+    *pos = zeroed(Position)
+    pos.offset = if skip_dots && next > 0 { next + DOT_ENTRIES } else { next }
     next
 }
 
@@ -169,7 +170,7 @@ fn duplicate(v: *Volume, h: *Handle, dest: *Handle, cloexec: bool) -> i64 {
     }
     if h.shared != null { h.shared.refs += 1 }
     let flags = if cloexec { h.flags | O_CLOEXEC } else { h.flags & (-1 ^ O_CLOEXEC) }
-    *dest = Handle { node: retain(h.node), flags, pos: 0, shared: h.shared }
+    *dest = Handle { node: retain(h.node), flags, pos: zeroed(Position), shared: h.shared }
     0
 }
 

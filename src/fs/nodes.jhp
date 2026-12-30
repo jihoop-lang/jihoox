@@ -19,6 +19,7 @@ fn set_name(n: *Node, name: str) -> bool {
 }
 
 fn attach(n: *Node, dir: *Node) {
+    dir.revision += 1
     n.parent = dir
     n.next = dir.first
     dir.first = n
@@ -48,6 +49,7 @@ fn node_link(n: *Node) -> **Node {
 }
 
 fn detach(n: *Node) {
+    n.parent.revision += 1
     let link = node_link(n)
     *link = n.next
     n.next = null
@@ -67,6 +69,8 @@ fn exchange_nodes(a: *Node, b: *Node) -> i64 {
         a.name = str(a.storage[..right])
         b.name = str(b.storage[..left])
     }
+    a.parent.revision += 1
+    b.parent.revision += 1
     // For adjacent siblings one incoming link is a next field. Update
     // both incoming links before exchanging the resulting next fields.
     let first = node_link(a)

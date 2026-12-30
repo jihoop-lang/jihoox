@@ -58,24 +58,28 @@ fn child_index(pos: i64) -> i64 {
     if pos < DOT_ENTRIES { 0 } else { pos - DOT_ENTRIES }
 }
 
-// A pointer to the next node could become invalid if another process
-// removes that file between calls. Resolve the shared position afresh.
-fn entry_at(dir: *Node, pos: i64) -> *Node {
-    let index = child_index(pos)
+// A mutation can free or move the next node. Resolve the numeric offset
+// again before following any pointer from an earlier directory revision.
+fn resume_scan(dir: *Node, pos: *Position) {
+    if pos.cached && pos.revision == dir.revision { return }
+    let index = child_index(pos.offset)
     var n = dir.first
     var i = 0
     while n != null && i < index {
         n = n.next
         i += 1
     }
-    n
+    pos.next = n
+    pos.revision = dir.revision
+    pos.cached = true
 }
 
 fn next_entry(p: *Process, h: *Handle, address: i64) -> i64 {
     if h == null { return -9 }
     if !directory(h.node) { return -20 }
     let pos = cursor(h)
-    let n = entry_at(h.node, *pos)
+    resume_scan(h.node, pos)
+    let n = pos.next
     if n == null { return 0 }
     if !allowed(p, address, size_of(jx.DirectoryEntry), true) { return -14 }
     var row = zeroed(jx.DirectoryEntry)
@@ -85,7 +89,8 @@ fn next_entry(p: *Process, h: *Handle, address: i64) -> i64 {
     row.length = n.name.len
     copy_into(row.name[..], n.name);
     copy_bytes(address as *u8, (&row) as *u8, size_of(jx.DirectoryEntry))
-    *pos = child_index(*pos) + DOT_ENTRIES + 1
+    pos.next = n.next
+    pos.offset = child_index(pos.offset) + DOT_ENTRIES + 1
     1
 }
 
@@ -102,13 +107,13 @@ fn entries(p: *Process, h: *Handle, address: i64, count: i64) -> i64 {
     if !directory(h.node) { return -20 }
     if count < 0 { return -22 }
     let pos = cursor(h)
-    var next = entry_at(h.node, *pos)
+    resume_scan(h.node, pos)
     var bytes = 0
-    while *pos < DOT_ENTRIES || next != null {
+    while pos.offset < DOT_ENTRIES || pos.next != null {
         var n = h.node
         var name: str = "."
-        if *pos == 1 { n = h.node.parent; name = ".." }
-        else if *pos >= DOT_ENTRIES { n = next; next = next.next; name = n.name }
+        if pos.offset == 1 { n = h.node.parent; name = ".." }
+        else if pos.offset >= DOT_ENTRIES { n = pos.next; name = n.name }
         var row = zeroed(Dirent)
         let size = (offset_of(Dirent, name) + name.len + 1 + 7) & -8
         if name.len >= row.name.len || size > count - bytes {
@@ -120,13 +125,14 @@ fn entries(p: *Process, h: *Handle, address: i64, count: i64) -> i64 {
             break
         }
         row.inode = n.inode
-        row.offset = *pos + 1
+        row.offset = pos.offset + 1
         row.size = size as u16
         row.kind = if directory(n) { 4 } else { 8 }
         copy_into(row.name[..], name);
         copy_bytes((address + bytes) as *u8, (&row) as *u8, size)
         bytes += size
-        *pos += 1
+        if pos.offset >= DOT_ENTRIES { pos.next = n.next }
+        pos.offset += 1
     }
     bytes
 }

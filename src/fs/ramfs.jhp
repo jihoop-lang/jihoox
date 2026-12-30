@@ -15,6 +15,7 @@ import "bounds.jhp" { bounded_end }
 struct Node {
     parent: *Node
     first: *Node
+    revision: i64
     next: *Node
     inode: i64
     mode: i64
@@ -36,8 +37,11 @@ pub struct Volume {
 
 // An ordinary open owns its cursor inline. Passing the descriptor to a
 // child promotes the cursor to one shared open-file description.
-struct Cursor { refs: i64, pos: i64 }
-struct Handle { node: *Node, flags: i64, pos: i64, shared: *Cursor }
+// The next directory entry is a hint, valid only at this offset and
+// revision. A seek discards it. Mutations advance the directory revision.
+struct Position { offset: i64, revision: i64, next: *Node, cached: bool }
+struct Cursor { refs: i64, pos: Position }
+struct Handle { node: *Node, flags: i64, pos: Position, shared: *Cursor }
 
 pub struct Process {
     context: *u8
