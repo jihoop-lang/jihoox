@@ -353,3 +353,39 @@ pub fn test_suggestion() {
     fb.styled(&c, "A\n", fb.RUN)
     expect(submitted == pixels)
 }
+
+// A highlighted span includes spaces, excludes padding and leaves the underline visible.
+pub fn test_match() {
+    let base = os_map(RAM)
+    defer os_unmap(base as *u8, RAM)
+    var pages = allocator(base)
+    var info = zeroed(BootInfo)
+    var pixels = zeroed([418]u32)
+    attach(&info, &pixels[0], 18, 22, 19)
+    var c = zeroed(fb.Console)
+    fb.start(&c, &info, &pages)
+    fb.styled(&c, "A B", fb.VALUE)
+    let original = pixels
+    expect(fb.suspend(&c))
+    fb.caret(&c, 1, 0)
+    let underline = pixels[8 * 19 + 6]
+    let paper = original[0]
+    expect(underline != paper)
+    fb.colored_field(&c, 0, 0, 3, "A B", fb.VALUE, [fb.MATCH, fb.MATCH])
+    let fill = pixels[0]
+    expect(fill != paper && fill != original[1])
+    expect_equal(pixels[1], paper)
+    for row in 0..8 {
+        for i in 6..12 { expect_equal(pixels[19 * row + i], fill) }
+        for i in 12..19 { expect_equal(pixels[19 * row + i], original[19 * row + i]) }
+    }
+    expect_equal(pixels[8 * 19 + 6], underline)
+    fb.hide(&c)
+    fb.field(&c, 0, 0, 3, "A B", fb.VALUE)
+    expect(pixels == original)
+    fb.field(&c, 0, 0, 3, " ", fb.MATCH)
+    expect_equal(pixels[0], fill)
+    expect_equal(pixels[6], paper)
+    fb.resume(&c)
+    expect(pixels == original)
+}

@@ -12,6 +12,7 @@ const MINT: u32 = 0x58e4c4
 const BLUE: u32 = 0x80baff
 const VIOLET: u32 = 0xc3a3ff
 const CORAL: u32 = 0xff8a80
+const AMBER: u32 = 0xffdb81
 const SLATE: u32 = 0x405675
 const PAPER: u32 = 0x0a121f
 const STRIP: u32 = 0x101f31
@@ -43,6 +44,7 @@ pub const ERROR: u8 = 3
 pub const MUTED: u8 = 4
 pub const VALUE: u8 = 5
 const GHOST: u8 = 6
+pub const MATCH: u8 = 7
 
 pub struct Console {
     private screen: Screen
@@ -113,6 +115,15 @@ fn ink(style: u8) -> u32 {
     INK
 }
 
+// Use the eight glyph rows only. The underline immediately below them
+// remains legible when the caret is inside a highlighted search result.
+fn block(c: *Console, x: i64, y: i64, cell: Cell) {
+    let s = c.scale
+    let marked = cell.style == MATCH
+    box(c, x, y, CELL * s, 8 * s, if marked { AMBER } else { PAPER })
+    glyph(c, x, y, s, cell.byte, if marked { PAPER } else { ink(cell.style) })
+}
+
 // Treat the scanout as write-only. Compare glyphs in RAM and touch only
 // the dots that change, including a color change in a status prefix.
 fn paint(c: *Console, col: i64, row: i64, cell: Cell) {
@@ -120,8 +131,7 @@ fn paint(c: *Console, col: i64, row: i64, cell: Cell) {
     let x = c.left + col * CELL * s
     let y = c.top + row * LINE * s
     if c.cells.len == 0 {
-        box(c, x, y, CELL * s, LINE * s, PAPER)
-        glyph(c, x, y, s, cell.byte, ink(cell.style))
+        block(c, x, y, cell)
         return
     }
     let cells = c.cells
@@ -130,6 +140,10 @@ fn paint(c: *Console, col: i64, row: i64, cell: Cell) {
     let old = cells[i]
     if old == cell { return }
     cells[i] = cell
+    if cell.style == MATCH || old.style == MATCH {
+        block(c, x, y, cell)
+        return
+    }
     let color = ink(cell.style)
     for line in 0..8 {
         let before = pattern(old.byte, line)
@@ -186,7 +200,7 @@ fn emit(c: *Console, byte: u8) {
         c.row = 0
         box(c, c.left, c.top, c.cols * CELL * c.scale, c.rows * LINE * c.scale, PAPER)
     }
-    let cell = if byte == ' ' { zeroed(Cell) } else { Cell { byte, style: c.style } }
+    let cell = if byte == ' ' && c.style != MATCH { zeroed(Cell) } else { Cell { byte, style: c.style } }
     paint(c, c.col, c.row, cell)
     if c.style == PLAIN { highlight(c, byte) }
     c.col += 1
@@ -352,8 +366,9 @@ pub fn colored_field(c: *Console, row: i64, col: i64, width: i64, text: str, sty
     let n = if width < c.cols - col { width } else { c.cols - col }
     for i in 0..n {
         var cell = zeroed(Cell)
-        if i < text.len && text[i] > 32 {
-            cell = Cell { byte: text[i], style: if i < colors.len { colors[i] } else { style } }
+        if i < text.len && text[i] >= 32 {
+            let color = if i < colors.len { colors[i] } else { style }
+            if text[i] != ' ' || color == MATCH { cell = Cell { byte: text[i], style: color } }
         }
         paint(c, col + i, row, cell)
     }
