@@ -14,13 +14,26 @@ the local variable without changing the `Name>` prompt, follow these steps.
 4. **Esc** closes the editor. If there are unsaved changes, only **Y**
    discards them.
 
+## Type Hangul
+
+Press **Ctrl+O** to switch a US keyboard to two-set Korean. Type
+`gksrmf` to enter `한글`. **Backspace** removes the last component of a
+syllable while you are composing it. Move the cursor or press **Ctrl+O**
+again to finish the syllable. The arrow keys, **Backspace** and **Delete**
+then work on whole characters. You can also send UTF-8 Hangul over COM1.
+
+Try `:edit /examples/korean.jhp`. Press **Ctrl+F** and enter `안녕하세요`.
+Both greetings match. Press **Tab**, enter `반갑습니다`, then press
+**Ctrl+T** and **Y**. Run with **Ctrl+R** and enter `지후` at `이름>`
+to see `반갑습니다, 지후`.
+
 ## Find and replace
 
 **Ctrl+F** opens a search field above the text. Matches are literal and
 case-sensitive. The count and Replace All use disjoint matches from left
 to right, so `aa` occurs once in `aaa`. Inserted text is never searched
-again during a replacement. Each field takes up to 512 printable ASCII
-characters on one line. Use **Home**, **End**, **Left**, **Right**,
+again during a replacement. Each field takes up to 512 UTF-8 bytes of
+printable ASCII and Hangul on one line. Use **Home**, **End**, **Left**, **Right**,
 **Delete** and **Backspace** to edit the field. **Ctrl+U** erases to
 the start of the field.
 
@@ -43,8 +56,10 @@ For an existing file, copy a location from a compiler diagnostic into
 `read_line_into`. Inside the editor press **Ctrl+G**, type `7:11` and
 press **Enter**. Entering only `7` goes to the first column. Look for
 `Ln 7:11` in the serial title or beside the hints on a wide framebuffer.
-Both numbers start at one. A tab counts as one source byte and advances to the next
-four-column stop on screen. An invalid position leaves the cursor in place.
+Both numbers start at one. Columns count UTF-8 bytes, as in compiler
+diagnostics. In `한글`, `글` starts at byte column 4 and screen column 3.
+A tab takes one byte and advances to the next four-column stop. A position
+inside a character or outside the file leaves the cursor in place.
 
 Spaces in a path do not need quotes. If a filename ends in digits after
 a colon, the longest existing filename wins. For example, `:edit part:3`
@@ -64,7 +79,9 @@ Use `:edit notes.txt` to create a plain text file. **Tab** inserts a literal
 tab. **Enter** inserts a single line break. Completion, automatic indentation,
 syntax colors and **Ctrl+R** are available for `.jhp` files. The parent
 directory must exist. Both modes accept up to 64 KiB of printable ASCII,
-tabs and LF line breaks.
+tabs, LF line breaks and UTF-8 Hangul. Supported Hangul includes modern
+syllables (`가`–`힣`) and compatibility jamo (`ㄱ`–`ㅣ`). Each takes three
+bytes and two display columns.
 
 ## Measure navigation
 
