@@ -24,6 +24,7 @@ pub struct Prompt {
 }
 
 pub fn active(p: *Prompt) -> bool { p.mode != Writing }
+pub fn confirming(p: *Prompt) -> bool { p.mode == Confirm }
 
 // Enumerate disjoint matches in file order. The same rule drives both
 // the displayed count and Replace All, including overlapping patterns.

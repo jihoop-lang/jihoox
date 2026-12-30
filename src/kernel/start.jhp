@@ -37,6 +37,7 @@ import "../process/user.jhp" as user
 import "schedule.jhp" as sched
 import "terminal.jhp" as terminal
 import "line.jhp" as line
+import "dubeol.jhp" as dubeol
 import "session.jhp" as session
 import "commands.jhp" as commands
 import "browse.jhp" as browse

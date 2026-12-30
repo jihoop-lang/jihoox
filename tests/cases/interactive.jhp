@@ -480,6 +480,12 @@ fn korean(ctx: *Context, vm: *Session) -> bool {
             [":run /인사.jhp\r", "이름> "],
             ["한림\x7f글\r", "안녕하세요, 한글\njihoox> "],
             [":grep /examples -> 안녕하세요\r", "1  /examples/korean.jhp:"],
+            [":open 1\r", "Ctrl+S save"], ["\x1b", "jihoox> "],
+            [":edit /편지.txt\r", "Ctrl+S save"],
+            ["지후 ", "지후 "], ["\x0fgksrmf", "한글"], [" 한글\x13", "Saved in RAM."],
+            ["\x06gksrmf", "1/2"], ["\t인사\x14", "Replace all?"],
+            ["y", "Replaced all."], ["\x13", "Saved in RAM."], ["\x1b", "jihoox> "],
+            [":cat /편지.txt\r", "지후 인사 인사\njihoox> "],
             [":shutdown\r", "[y/N] "]]) { return false }
     send(ctx, vm, "y\r")
 }

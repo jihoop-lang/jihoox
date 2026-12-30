@@ -3,8 +3,8 @@
 // the transcript and a short preview under the source.
 const GUTTER = 7
 const SERIAL_WIDTH = 72
-const EDIT_KEYS: str = "Ctrl+S save  ^R run  Tab complete  ^F find  ^G line  ^Z/Y undo/redo  Esc close"
-const TEXT_KEYS: str = "Ctrl+S save  Tab insert tab  ^F find  ^G line  ^Z/Y undo/redo  Esc close"
+const EDIT_KEYS: str = "Ctrl+S save  ^R run  Tab complete  ^F find  ^G line  ^O Korean  ^Z/Y  Esc close"
+const TEXT_KEYS: str = "Ctrl+S save  Tab insert tab  ^F find  ^G line  ^O Korean  ^Z/Y undo  Esc close"
 
 struct SerialRow {
     number: i64
@@ -41,6 +41,7 @@ struct Panel {
     scroll: editor.Scroll
     saved_scroll: editor.Scroll
     prompt: edit_prompt.Prompt
+    layout: dubeol.Input
     feedback: [120]u8
     next: i64
 }
@@ -67,7 +68,9 @@ fn close_panel(k: *Kernel, w: *Workspace, p: *Panel) {
 fn draw_panel(k: *Kernel, w: *Workspace, p: *Panel) {
     let b = &w.buffer
     let c = &k.log.console
-    let name: str = if editor.dirty(b) { "Modified   /   RAM" } else { "Editor   /   RAM" }
+    let name: str = if p.layout.enabled {
+        if editor.dirty(b) { "Modified / RAM / KO" } else { "Editor / RAM / KO" }
+    } else if editor.dirty(b) { "Modified   /   RAM" } else { "Editor   /   RAM" }
     if p.title != name {
         fb.title(c, p.path, name)
         p.title = name
@@ -380,6 +383,16 @@ fn edit_file(k: *Kernel, w: *Workspace, file: edit_target.Target) {
             if ch == 'y' || ch == 'Y' { break }
             p.confirm = false
             continue
+        }
+        // Confirmation keys always keep their literal meaning. Each other
+        // edit either replaces the current composition in full or rolls back.
+        if !edit_prompt.confirming(&p.prompt) && (p.layout.enabled || ch == 15) {
+            let before = p.layout
+            let edit = dubeol.press(&p.layout, ch)
+            if edit.handled {
+                if ch != 15 && !insert_panel(&p, b, edit.remove, edit.text) { p.layout = before }
+                continue
+            }
         }
         if ch == keys.TEXT {
             insert_panel(&p, b, 0, keys.text(&k.input));
