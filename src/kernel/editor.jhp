@@ -74,7 +74,8 @@ pub fn load(b: *Buffer, data: str, exists: bool, plain: bool) -> bool {
     b.goal = -1
     b.scroll = zeroed(Scroll)
     b.index.count = 0
-    b.index.current = zeroed(Prefix)
+    b.index.counted = 0
+    b.index.row = 0
     b.index.visible = zeroed(Prefix)
     b.index.alternate = zeroed(Prefix)
     b.revision += 1
@@ -101,9 +102,9 @@ pub fn advance(col: i64, ch: u8) -> i64 {
     if ch == 9 { col + 4 - (col & 3) } else { col + 1 }
 }
 
-fn column(s: str, at: i64) -> i64 {
+fn column(s: str, start: i64, at: i64) -> i64 {
     var col = 0
-    for i in home(s, at)..at {
+    for i in start..at {
         if i >= 0 && i < s.len { col = advance(col, s[i]) }
     }
     col
@@ -112,8 +113,8 @@ fn column(s: str, at: i64) -> i64 {
 // Vertical moves retain the preferred display column across short lines.
 fn vertical(b: *Buffer, down: bool, rows: i64) {
     let s = text(b)
-    if b.goal < 0 { b.goal = column(s, b.cursor) }
     var p = home(s, b.cursor)
+    if b.goal < 0 { b.goal = column(s, p, b.cursor) }
     for i in 0..rows {
         if down {
             let last = end(s, p)
@@ -202,6 +203,8 @@ pub fn go_to(b: *Buffer, location: str) -> bool {
         if at > s.len { return false }
     }
     if col - 1 > end(s, at) - at { return false }
+    b.index.counted = at
+    b.index.row = n - 1
     seek(b, at + col - 1)
 }
 
@@ -232,19 +235,19 @@ fn indentation(b: *Buffer, pos: i64) -> i64 {
     let s = text(b)
     let first = home(s, pos)
     if first < 0 || first > pos || pos > s.len { return 0 }
-    let prefix = s[first..pos]
-    var lines = prefix_state(b, first)
+    var lines = prefix(b, first).state
+    let head = s[first..pos]
     var spaces = 0
-    for ch in prefix {
+    for ch in head {
         if ch != ' ' && ch != 9 { break }
         spaces = advance(spaces, ch)
     }
     var last = 0u8
     var i = 0
-    while i >= 0 && i < prefix.len {
-        let span = repl.next(&lines, prefix, i)
-        if span.kind != repl.Comment && prefix[i] != ' ' && prefix[i] != 9 {
-            last = if span.kind == repl.Symbol { prefix[i] } else { 0u8 }
+    while i >= 0 && i < head.len {
+        let span = repl.next(&lines, head, i)
+        if span.kind != repl.Comment && head[i] != ' ' && head[i] != 9 {
+            last = if span.kind == repl.Symbol { head[i] } else { 0u8 }
         }
         i = span.end
     }
@@ -259,7 +262,7 @@ fn outdent(b: *Buffer, pos: i64, ch: u8) -> bool {
     let first = home(s, pos)
     if first < 0 || first > pos || pos > s.len || pos - first < 4 { return false }
     for c in s[first..pos] { if c != ' ' { return false } }
-    var lines = prefix_state(b, first)
+    var lines = prefix(b, first).state
     repl.commands(&lines)
 }
 
@@ -294,7 +297,8 @@ pub fn edit(b: *Buffer, ch: u8, rows: i64) -> bool {
     } else if ch == 9 || (ch >= 32 && ch <= 126) {
         let spaces: str = "    "
         let one = [ch]
-        let data = if ch == 9 { spaces[..4 - (column(text(b), pos) & 3)] } else { str(one[..]) }
+        let s = text(b)
+        let data = if ch == 9 { spaces[..4 - (column(s, home(s, pos), pos) & 3)] } else { str(one[..]) }
         let dedent = outdent(b, pos, ch)
         let at = if dedent { pos - 4 } else { pos }
         return change(b, at, pos - at, data, at + data.len)
@@ -329,9 +333,8 @@ pub fn focus(b: *Buffer, display: *Scroll, width: i64, height: i64, span: i64) -
     let scroll = if display == null { &b.scroll } else { display }
     let s = text(b)
     let start = home(s, b.cursor)
-    b.index.current = prefix(b, start)
-    let row = b.index.current.row
-    let col = column(s, b.cursor)
+    let row = line_number(b, start)
+    let col = column(s, start, b.cursor)
     if row < scroll.top { scroll.top = row }
     else if row - scroll.top >= height { scroll.top = row - height + 1 }
     let cells = if span < 1 { 1 } else if span > width { width } else { span }

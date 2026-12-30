@@ -564,3 +564,27 @@ pub fn test_index(ctx: *Context) {
     check_view(b, ed.view_at(b, &serial, 4, 2), 4, 2)
     check_view(b, ed.view(b, 8, 2), 8, 2)
 }
+
+// Track a line count through cursor movement, newline insertion and
+// deletion on both sides of the caret. Include the last possible row.
+pub fn test_rows(ctx: *Context) {
+    let b = alloc_one(ed.Buffer, ctx.mem)
+    let file = alloc_slice(u8, ctx.mem, ed.CAPACITY)
+    for i in 0..file.len { file[i] = 10 }
+    expect(ed.open(b, str(file), true))
+    expect(ed.go_to(b, "65537:1"))
+    let last = ed.view(b, 5, 2)
+    expect_equal(last.first, ed.CAPACITY - 1)
+    expect_equal(last.top + last.y, ed.CAPACITY)
+    expect(ed.edit(b, 8, 2))
+    expect_equal(ed.view(b, 5, 2).y, 0)
+    expect(ed.undo(b))
+    expect_equal(ed.view(b, 5, 2).y, 1)
+    expect(ed.open(b, "a\nb\n\tcd e\n/*\nf\n*/\n", true))
+    let moves = [keys.DOWN, keys.LEFT, keys.RIGHT, 10, 8, keys.PAGE_UP, keys.UP,
+        keys.DOWN, keys.END, keys.HOME, keys.DELETE, 26, 25, 10, 'x', 9, keys.PAGE_DOWN]
+    for i in 0..256 {
+        expect(ed.edit(b, moves[(i * 7 + i / 11) % moves.len], 4))
+        check_view(b, ed.view(b, 5, 3), 5, 3)
+    }
+}

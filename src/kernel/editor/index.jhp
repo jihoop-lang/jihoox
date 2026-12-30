@@ -1,20 +1,37 @@
-// A prefix describes the complete lines strictly before offset. Keep
-// the caret line and both displays' first visible lines. A sparse
-// checkpoint about every 512 bytes limits rescanning on backward jumps.
+// A prefix describes the complete lines strictly before offset.
+// Cache each display's first visible line and add a checkpoint about every
+// 512 bytes to reduce rescanning on backward jumps.
 struct Prefix { offset: i64, row: i64, state: repl.Lines }
 struct Index {
-    current: Prefix
+    counted: i64
+    row: i64
     visible: Prefix
     alternate: Prefix
     points: [128]Prefix
     count: i64
 }
 
+// Moving the caret requires only a newline count. Lexical state is
+// needed at the top of a viewport and when changing indentation.
+fn line_number(b: *Buffer, at: i64) -> i64 {
+    let index = &b.index
+    let s = text(b)
+    let old = index.counted
+    if at < old {
+        for i in at..old { if i >= 0 && i < s.len && s[i] == 10 { index.row -= 1 } }
+    } else {
+        for i in old..at { if i >= 0 && i < s.len && s[i] == 10 { index.row += 1 } }
+    }
+    index.counted = at
+    index.row
+}
+
 // Insertions, deletions and both directions of history replay all
 // invalidate from the first changed byte. A checkpoint exactly there
 // remains valid because it depends only on the preceding bytes.
-fn invalidate(index: *Index, at: i64) {
-    if index.current.offset > at { index.current = zeroed(Prefix) }
+fn invalidate(b: *Buffer, at: i64) {
+    let index = &b.index
+    if index.counted > at { line_number(b, at); }
     if index.visible.offset > at { index.visible = zeroed(Prefix) }
     if index.alternate.offset > at { index.alternate = zeroed(Prefix) }
     var n = index.count
@@ -32,13 +49,11 @@ fn nearest(index: *Index, at: i64) -> Prefix {
     }
     if index.visible.offset <= at && index.visible.offset > p.offset { p = index.visible }
     if index.alternate.offset <= at && index.alternate.offset > p.offset { p = index.alternate }
-    if index.current.offset <= at && index.current.offset > p.offset { p = index.current }
     p
 }
 
 fn prefix(b: *Buffer, at: i64) -> Prefix {
     let index = &b.index
-    if index.current.offset == at { return index.current }
     if index.visible.offset == at { return index.visible }
     if index.alternate.offset == at { return index.alternate }
     let s = text(b)
@@ -62,9 +77,4 @@ fn prefix(b: *Buffer, at: i64) -> Prefix {
         }
     }
     p
-}
-
-fn prefix_state(b: *Buffer, first: i64) -> repl.Lines {
-    b.index.current = prefix(b, first)
-    b.index.current.state
 }
