@@ -241,7 +241,7 @@ pub fn test_unbuffered() {
     expect(pixels == next)
 }
 
-// Color only a complete status prefix and keep non-ASCII output in one cell.
+// Color only a complete status prefix and expand tabs before a wide glyph.
 pub fn test_text() {
     var pixels = zeroed([528]u32)
     var info = zeroed(BootInfo)
@@ -263,7 +263,7 @@ pub fn test_text() {
     fb.write(&c, "A\t한B")
     let tabbed = pixels
     fb.init(&c, &info)
-    fb.write(&c, "A   ?B")
+    fb.write(&c, "A   한B")
     expect(pixels == tabbed)
 }
 
@@ -607,6 +607,8 @@ fn sample(c: *fb.Console) {
     fb.write(c, "[ok]   \n")
     fb.styled(c, "A B\r", fb.MATCH)
     fb.styled(c, "Y Z\n", fb.RUN)
+    fb.styled(c, "한글 ㄱ\r", fb.MATCH)
+    fb.styled(c, "X가", fb.OKAY)
     for i in 3..fb.height(c) { fb.put(c, 10) }
     for i in 1..fb.width(c) { fb.put(c, ' ') }
     fb.put(c, 'g')
@@ -683,4 +685,193 @@ pub fn test_position() {
     fb.clear(&c)
     expect(*footer == empty)
     for row in 0..160 { expect_equal(pixels[row * 361 + 360], 0u32) }
+}
+
+// A small six-column grid includes one untouched padding pixel per line.
+fn compare_text(actual: []u32, text: str) {
+    var reference = zeroed([1221]u32)
+    var info = zeroed(BootInfo)
+    attach(&info, &reference[0], 36, 33, 37)
+    var c = zeroed(fb.Console)
+    fb.init(&c, &info)
+    fb.write(&c, text)
+    expect_equal(actual.len, reference.len)
+    for i, pixel in actual {
+        if i >= reference.len { return }
+        if pixel != reference[i] { expect_equal(pixel, reference[i]) }
+    }
+}
+
+fn exercise_wide(mode: i64) {
+    let base = os_map(RAM)
+    defer os_unmap(base as *u8, RAM)
+    var pages = allocator(base)
+    var actual = zeroed([1221]u32)
+    var info = zeroed(BootInfo)
+    attach(&info, &actual[0], 36, 33, 37)
+    var c = zeroed(fb.Console)
+    if mode == 2 { fb.start(&c, &info, &pages) }
+    else {
+        fb.init(&c, &info)
+        if mode == 1 { fb.buffer(&c, &pages) }
+    }
+    let remaining = pages.available
+    let han: str = "한"
+    fb.put(&c, han[0])
+    fb.write(&c, han[1..2])
+    compare_text(actual, "")
+    fb.put(&c, han[2])
+    fb.write(&c, "글ㄱ")
+    compare_text(actual, "한글ㄱ")
+    expect_equal(fb.lines(&c), 0)
+    fb.write(&c, "\x08\x08X")
+    compare_text(actual, "한X")
+    fb.clear(&c)
+    fb.write(&c, "한글\rA")
+    compare_text(actual, "A 글")
+    fb.write(&c, "가")
+    compare_text(actual, "A가")
+    fb.clear(&c)
+    fb.write(&c, "12345한B")
+    compare_text(actual, "12345\n한B")
+    expect_equal(fb.lines(&c), 1)
+    fb.clear(&c)
+    fb.write(&c, "€😀\xed\x95X")
+    compare_text(actual, "???X")
+    fb.put(&c, han[0])
+    fb.clear(&c)
+    fb.write(&c, "B")
+    compare_text(actual, "B")
+    expect_equal(pages.available, remaining)
+}
+
+// Split input, erasure, carriage return and wrapping work with every buffer configuration.
+pub fn test_wide_stream() {
+    for mode in 0..3 { exercise_wide(mode) }
+}
+
+// Preserve whole pairs across the ring boundary, page navigation and hidden writes.
+pub fn test_wide_ring() {
+    let base = os_map(RAM)
+    defer os_unmap(base as *u8, RAM)
+    var pages = allocator(base)
+    var actual = zeroed([1221]u32)
+    var info = zeroed(BootInfo)
+    attach(&info, &actual[0], 36, 33, 37)
+    var c = zeroed(fb.Console)
+    fb.start(&c, &info, &pages)
+    for i in 0..300 { fb.write(&c, "한글\n") }
+    fb.write(&c, "가나\n힣ㄱ\n끝")
+    compare_text(actual, "가나\n힣ㄱ\n끝")
+    expect(fb.page(&c, true))
+    compare_text(actual, "한글\n한글\n가나")
+    fb.write(&c, "\n새글")
+    compare_text(actual, "한글\n한글\n가나")
+    fb.resume(&c)
+    compare_text(actual, "힣ㄱ\n끝\n새글")
+    fb.write(&c, "\rA")
+    expect(fb.page(&c, true))
+    fb.resume(&c)
+    compare_text(actual, "힣ㄱ\n끝\nA 글")
+}
+
+// A partial field or a write into a trailing column leaves no half glyph.
+pub fn test_wide_field() {
+    let base = os_map(RAM)
+    defer os_unmap(base as *u8, RAM)
+    var pages = allocator(base)
+    var actual = zeroed([1221]u32)
+    var info = zeroed(BootInfo)
+    attach(&info, &actual[0], 36, 33, 37)
+    var c = zeroed(fb.Console)
+    fb.start(&c, &info, &pages)
+    expect(fb.suspend(&c))
+    fb.field(&c, 0, 0, 6, "한글", fb.PLAIN)
+    fb.field(&c, 0, 1, 1, "X", fb.PLAIN)
+    compare_text(actual, " X글")
+    fb.field(&c, 0, 1, 2, "가", fb.PLAIN)
+    compare_text(actual, " 가")
+    fb.field(&c, 0, 0, 6, "A한글끝", fb.PLAIN)
+    compare_text(actual, "A한글")
+    fb.field(&c, 0, 2, 2, "나", fb.PLAIN)
+    compare_text(actual, "A 나")
+    fb.field(&c, 0, 0, 6, "한", fb.PLAIN)
+    actual[1] = 0x12345678
+    fb.field(&c, 0, 0, 6, "한", fb.PLAIN)
+    expect_equal(actual[1], 0x12345678u32)
+    fb.resume(&c)
+    compare_text(actual, "")
+}
+
+// Carets use byte offsets. Fields, submitted text and suggestions use display columns.
+pub fn test_wide_draft() {
+    let base = os_map(RAM)
+    defer os_unmap(base as *u8, RAM)
+    var pages = allocator(base)
+    var actual = zeroed([1221]u32)
+    var info = zeroed(BootInfo)
+    attach(&info, &actual[0], 36, 33, 37)
+    var c = zeroed(fb.Console)
+    fb.start(&c, &info, &pages)
+    fb.colored_draft(&c, "A한B", 4, "", "글")
+    expect_equal(actual[8 * 37 + 18], 0x58e4c4u32)
+    let before = actual
+    fb.draft(&c, "A한B", 2)
+    expect(actual == before)
+    fb.hide(&c)
+    compare_text(actual, "A한B")
+    fb.colored_draft(&c, "A한B", 5, "", "글")
+    fb.hide(&c)
+    let preview = actual
+    fb.draft(&c, "A한B글", 5)
+    fb.hide(&c)
+    expect(actual != preview)
+    compare_text(actual, "A한B글")
+    fb.colored_draft(&c, "A한B", 5, "", "글")
+    fb.finish(&c, "A한B")
+    compare_text(actual, "A한B")
+    fb.clear(&c)
+    let colors = [fb.ERROR, fb.MATCH, fb.VALUE, fb.RUN]
+    expect(fb.suspend(&c))
+    fb.colored_field(&c, 0, 0, 6, "A한B", fb.PLAIN, colors)
+    let field = actual
+    expect_equal(field[6], 0xffdb81u32)
+    expect(field[12] != 0xffdb81u32)
+    fb.resume(&c)
+    fb.colored_draft(&c, "A한B", 5, colors, "")
+    fb.hide(&c)
+    expect(actual == field)
+    fb.colored_finish(&c, "A한B", colors)
+    expect(actual == field)
+    fb.clear(&c)
+    fb.draft(&c, "한글ABC", 9)
+    fb.hide(&c)
+    let clipped = actual
+    fb.clear(&c)
+    fb.styled(&c, "<", fb.MUTED)
+    fb.write(&c, " ABC")
+    expect(actual == clipped)
+}
+
+// Clip the title at a scalar boundary and align the status by visible width.
+pub fn test_wide_title() {
+    let mem = arena()
+    defer release(mem)
+    let n = 360 * 160
+    let actual = alloc_array(u32, mem, n)
+    let reference = alloc_array(u32, mem, n)
+    var info = zeroed(BootInfo)
+    var c = zeroed(fb.Console)
+    attach(&info, actual, 360, 160, 360)
+    fb.init(&c, &info)
+    fb.title(&c, "가나다라마바사아자차카타파", "상태")
+    info.screen.base = reference
+    fb.init(&c, &info)
+    fb.title(&c, "...라마바사아자차카타파", "상태")
+    for i in 0..n {
+        // The automatic ellipsis uses muted ink.
+        let dots = i % 360 >= 150 && i % 360 < 168 && reference[i] == 0xd8e6f2u32
+        let want = if dots { 0x9fb6cau32 } else { reference[i] }
+        if actual[i] != want { expect_equal(actual[i], want) }
+    }
 }

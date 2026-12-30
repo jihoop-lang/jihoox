@@ -80,10 +80,48 @@ fn glyph(c: *Console, x: i64, y: i64, size: i64, ch: u8, rgb: u32) {
     }
 }
 
+// The caller supplies the paper, which can differ between the title,
+// normal text and a match. Scale the larger masks for high-DPI screens.
+fn hangul(c: *Console, x: i64, y: i64, code: i64, left: u32, right: u32) {
+    let s = c.scale
+    let half = CELL * s
+    if s < 1 || x < 0 || y < 0 || x + 2 * half > c.screen.width as i64 || y + 8 * s > c.screen.height as i64 { return }
+    let mask = ko.bitmap(code, s > 1)
+    let a = pixel(c, left)
+    let b = pixel(c, right)
+    for dy in 0..8 * s {
+        let i = if s <= 2 { dy } else { dy * 2 / s }
+        if i < 0 || i >= mask.len { return }
+        let bits = mask[i] as i64
+        if bits == 0 { continue }
+        let line = c.screen.base + ((y + dy) * c.screen.stride as i64 + x)
+        for dx in 0..2 * half {
+            let bit = if s <= 2 { dx } else { dx * 2 / s }
+            if (bits & (1 << bit)) != 0 { line[dx] = if dx < half { a } else { b } }
+        }
+    }
+}
+
 fn label(c: *Console, x: i64, y: i64, text: str, rgb: u32) -> i64 {
     let s = c.scale
-    for i, ch in text { glyph(c, x + i * CELL * s, y, s, ch, rgb) }
-    x + text.len * CELL * s
+    var pos = x
+    var at = 0
+    while at >= 0 && at < text.len {
+        let ch = text[at]
+        if ch < 128 {
+            glyph(c, pos, y, s, ch, rgb)
+            at += 1
+        } else {
+            let scalar = utf8.decode_at(text, at)
+            if columns.hangul(scalar.code) {
+                hangul(c, pos, y, scalar.code, rgb, rgb)
+                pos += CELL * s
+            } else { glyph(c, pos, y, s, '?', rgb) }
+            at += scalar.width
+        }
+        pos += CELL * s
+    }
+    pos
 }
 
 fn number(c: *Console, x: i64, y: i64, n: i64) -> i64 {

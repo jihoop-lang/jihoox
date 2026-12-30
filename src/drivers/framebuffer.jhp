@@ -1,7 +1,10 @@
-// A heap-free, ASCII text console. All positions use physical pixels and
+// A heap-free text console. All positions use physical pixels and
 // all palette constants are 0xRRGGBB, regardless of the GOP byte order.
 import libjihoop.uefi as efi
 import std.bytes { format_int_text, IntBuffer }
+import std.utf8
+import "../text.jhp" as columns
+import "hangul.jhp" as ko
 import "../boot/info.jhp" { BootInfo, Screen, usable, count, descriptor }
 import "../memory/physical.jhp" as phys
 
@@ -35,8 +38,12 @@ GGUHHHH0 40C444E0 2062222C GGIKOKI0 C44444E0 00QLLLL0 00UHHHH0 00EHHHE0
 00UHHUGG 00FHHF11 00MPGGG0 00FGE1U0 44E44430 00HHHHF0 00HHHA40 00HHLLA0
 00HA4AH0 00HHHF1E 00V248V0 34484430 44444440 O44244O0 009M0000`
 
-// A cleared cell is a blank on the console's paper background.
+// A cleared cell is a blank on the console's paper background. A Hangul
+// pair holds the high and low bytes of one scalar in adjacent cells.
+// Keep the style of each column, including a selection across a space.
 struct Cell { byte: u8, style: u8 }
+const LEAD: u8 = 64
+const TRAIL: u8 = 128
 pub const PLAIN: u8 = 0
 pub const OKAY: u8 = 1
 pub const RUN: u8 = 2
@@ -56,6 +63,10 @@ pub struct Console {
     private shapes: [95][8]u8
     private cells: [var]Cell
     private style: u8
+    private sequence: [4]u8
+    private used: i64, private need: i64, private lead_style: u8
+    // Before the grid is available only the active line can be edited.
+    private joins: [16]u64
     private caret: bool, private cx: i64, private cy: i64
     private transcript: [var]Cell
     private lines: i64, private first: i64, private offset: i64
@@ -117,6 +128,49 @@ fn ink(style: u8) -> u32 {
     INK
 }
 
+fn palette(style: u8) -> u8 { if style <= MATCH { style } else { PLAIN } }
+
+fn color_at(colors: []u8, col: i64, fallback: u8) -> u8 {
+    palette(if col >= 0 && col < colors.len { colors[col] } else { fallback })
+}
+
+// An early fault can still erase or overwrite both halves without a RAM
+// grid. Each set bit marks the boundary inside a two-column glyph.
+fn joined(c: *Console, col: i64) -> bool {
+    let i = col >> 6
+    i >= 0 && i < c.joins.len && (c.joins[i] & (1u64 << (col & 63))) != 0
+}
+
+fn join(c: *Console, col: i64, value: bool) {
+    let i = col >> 6
+    if i < 0 || i >= c.joins.len { return }
+    let bit = 1u64 << (col & 63)
+    if value { c.joins[i] = c.joins[i] | bit }
+    else { c.joins[i] = c.joins[i] & ~bit }
+}
+
+fn blank(c: *Console, col: i64, row: i64) {
+    let s = c.scale
+    box(c, c.left + col * CELL * s, c.top + row * LINE * s, CELL * s, 8 * s, PAPER)
+}
+
+fn early(c: *Console, col: i64, row: i64, width: i64) {
+    if joined(c, col) { blank(c, col - 1, row); join(c, col, false) }
+    if joined(c, col + width) { blank(c, col + width, row); join(c, col + width, false) }
+    if width == 2 { join(c, col + 1, true) }
+}
+
+// When a write crosses a pair boundary, erase the uncovered half too.
+// The transcript and the scanout can show different rows during an overlay.
+fn detach(c: *Console, grid: [var]Cell, at: i64, col: i64, row: i64, visible: bool) {
+    if at < 0 || at >= grid.len { return }
+    let step = if grid[at].style >= TRAIL { -1 } else { 1 }
+    let other = at + step
+    if other < 0 || other >= grid.len || col + step < 0 || col + step >= c.cols { return }
+    grid[other] = zeroed(Cell)
+    if visible { blank(c, col + step, row) }
+}
+
 // Use the eight glyph rows only. The underline immediately below them
 // remains legible when the caret is inside a highlighted search result.
 fn block(c: *Console, x: i64, y: i64, cell: Cell) {
@@ -136,16 +190,44 @@ fn paint(c: *Console, col: i64, row: i64, cell: Cell) {
         if i < 0 || i >= cells.len { return }
         old = cells[i]
         if old == cell { return }
+        if old.style >= LEAD { detach(c, cells, i, col, row, true) }
         cells[i] = cell
-    }
+    } else { early(c, col, row, 1) }
     let s = c.scale
     let x = c.left + col * CELL * s
     let y = c.top + row * LINE * s
-    if cells.len == 0 || cell.style == MATCH || old.style == MATCH {
+    if cells.len == 0 || cell.style == MATCH || old.style == MATCH || old.style >= LEAD {
         block(c, x, y, cell)
         return
     }
     update(c, x, y, old, cell)
+}
+
+fn pair(c: *Console, grid: [var]Cell, at: i64, col: i64, row: i64, a: Cell, b: Cell, visible: bool) -> bool {
+    if at < 0 || at >= grid.len || at + 1 >= grid.len { return false }
+    let left = grid[at].style
+    let right = grid[at + 1].style
+    if grid[at] == a && grid[at + 1] == b { return false }
+    if left >= TRAIL { detach(c, grid, at, col, row, visible) }
+    if right >= LEAD && right < TRAIL { detach(c, grid, at + 1, col + 1, row, visible) }
+    grid[at] = a
+    grid[at + 1] = b
+    true
+}
+
+fn paint_pair(c: *Console, col: i64, row: i64, a: Cell, b: Cell) {
+    if c.cells.len == 0 { early(c, col, row, 2) }
+    else if !pair(c, c.cells, row * c.cols + col, col, row, a, b, true) { return }
+    let code = (a.byte as i64 << 8) | b.byte as i64
+    let s = c.scale
+    let x = c.left + col * CELL * s
+    let y = c.top + row * LINE * s
+    let left = a.style - LEAD
+    let right = b.style - TRAIL
+    box(c, x, y, CELL * s, 8 * s, if left == MATCH { AMBER } else { PAPER })
+    box(c, x + CELL * s, y, CELL * s, 8 * s, if right == MATCH { AMBER } else { PAPER })
+    hangul(c, x, y, code, if left == MATCH { PAPER } else { ink(left) },
+        if right == MATCH { PAPER } else { ink(right) })
 }
 
 // The transcript holds the visible rows and the preceding HISTORY rows.
@@ -166,10 +248,22 @@ fn record(c: *Console, col: i64, cell: Cell) {
     if text.len > 0 {
         let at = row_start(c, c.row) + col
         if at < 0 || at >= text.len { return }
+        if text[at].style >= LEAD { detach(c, text, at, col, c.row, false) }
         text[at] = cell
         if c.pending || c.suspended { return }
     }
     paint(c, col, c.row, cell)
+}
+
+fn wide(c: *Console, col: i64, row: i64, code: i64, left: u8, right: u8, live: bool) {
+    if col < 0 || col + 1 >= c.cols { return }
+    let a = Cell { byte: (code >> 8) as u8, style: LEAD | left }
+    let b = Cell { byte: code as u8, style: TRAIL | right }
+    if live && c.transcript.len > 0 {
+        pair(c, c.transcript, row_start(c, row) + col, col, row, a, b, false);
+        if c.pending || c.suspended { return }
+    }
+    paint_pair(c, col, row, a, b)
 }
 
 fn scroll(c: *Console) {
@@ -189,6 +283,7 @@ fn scroll(c: *Console) {
 fn newline(c: *Console) {
     c.written += 1
     c.col = 0
+    if c.cells.len == 0 { c.joins = zeroed([16]u64) }
     if c.row + 1 < c.rows { c.row += 1; return }
     if c.cells.len == 0 {
         // Leave a final fault message visible until there is more text.
@@ -197,12 +292,13 @@ fn newline(c: *Console) {
     }
     if c.transcript.len > 0 { scroll(c); return }
     // Only the grid fit in memory. Consume each row before overwriting it.
+    let cells = c.cells
     for row in 0..c.rows {
-        for col in 0..c.cols {
-            let src = (row + 1) * c.cols + col
-            let next = if src >= 0 && src < c.cells.len { c.cells[src] } else { zeroed(Cell) }
-            paint(c, col, row, next)
-        }
+        let src = (row + 1) * c.cols
+        let end = src + c.cols
+        if src < 0 || end < src || end > cells.len {
+            for col in 0..c.cols { paint(c, col, row, zeroed(Cell)) }
+        } else { show_row(c, row, cells[src..end]) }
     }
 }
 
@@ -221,26 +317,80 @@ fn highlight(c: *Console, byte: u8) {
     for col, ch in tag { record(c, col, Cell { byte: ch, style }) }
 }
 
-fn emit(c: *Console, byte: u8) {
-    if c.col == c.cols { newline(c) }
+fn room_for(c: *Console, width: i64) {
+    if c.col + width > c.cols { newline(c) }
     if c.row == c.rows {
         c.row = 0
         box(c, c.left, c.top, c.cols * CELL * c.scale, c.rows * LINE * c.scale, PAPER)
     }
+}
+
+fn emit(c: *Console, byte: u8) {
+    if c.col == c.cols || c.row == c.rows { room_for(c, 1) }
     let cell = if byte == ' ' && c.style != MATCH { zeroed(Cell) } else { Cell { byte, style: c.style } }
     record(c, c.col, cell)
     if c.style == PLAIN { highlight(c, byte) }
     c.col += 1
 }
 
-fn feed(c: *Console, byte: u8) {
+fn emit_wide(c: *Console, code: i64, left: u8, right: u8) {
+    if c.cols < 2 { emit(c, '?'); return }
+    room_for(c, 2)
+    wide(c, c.col, c.row, code, left, right, true)
+    if c.col >= 0 && c.col < c.prefix.len { c.prefix[c.col] = 0 }
+    c.col += 2
+}
+
+fn continuation(c: *Console, col: i64) -> bool {
+    let text = c.transcript
+    if text.len > 0 {
+        let at = row_start(c, c.row) + col
+        return at >= 0 && at < text.len && text[at].style >= TRAIL
+    }
+    let cells = c.cells
+    if cells.len == 0 { return joined(c, col) }
+    let at = c.row * c.cols + col
+    at >= 0 && at < cells.len && cells[at].style >= TRAIL
+}
+
+// A user program can split a scalar across any two writes. Retain only
+// the incomplete sequence and the color used for its first byte.
+fn multibyte(c: *Console, byte: u8) {
+    let used = c.used
+    if used > 0 {
+        if byte >= 128 && byte < 192 && used < c.sequence.len {
+            c.sequence[used] = byte
+            c.used += 1
+            if c.used < c.need { return }
+            let scalar = utf8.decode_at(c.sequence, 0)
+            c.used = 0
+            if columns.hangul(scalar.code) {
+                emit_wide(c, scalar.code, c.lead_style, c.lead_style)
+                return
+            }
+            emit(c, '?')
+            return
+        }
+        c.used = 0
+        emit(c, '?')
+    }
+    if byte < 128 { ascii(c, byte); return }
+    if byte < 192 { return }
+    if byte < 0xc2 || byte > 0xf4 { emit(c, '?'); return }
+    c.sequence[0] = byte
+    c.used = 1
+    c.need = if byte < 0xe0 { 2 } else if byte < 0xf0 { 3 } else { 4 }
+    c.lead_style = c.style
+}
+
+fn ascii(c: *Console, byte: u8) {
     if byte == 10 { newline(c); return }
     if byte == 13 { c.col = 0; return }
     if byte == 8 {
         if c.col > 0 {
             c.col -= 1
-            emit(c, ' ')
-            c.col -= 1
+            if c.col > 0 && continuation(c, c.col) { c.col -= 1 }
+            record(c, c.col, zeroed(Cell))
         }
         return
     }
@@ -249,8 +399,12 @@ fn feed(c: *Console, byte: u8) {
         for i in 0..n { emit(c, ' ') }
         return
     }
-    if byte < 32 || (byte >= 127 && byte < 192) { return }
-    emit(c, if byte > 126 { '?' } else { byte })
+    if byte >= 32 && byte <= 126 { emit(c, byte) }
+}
+
+fn feed(c: *Console, byte: u8) {
+    if byte < 128 && c.used == 0 { ascii(c, byte) }
+    else { multibyte(c, byte) }
 }
 
 // A write can scroll hundreds of lines. Keep every row in the ring but
@@ -269,7 +423,10 @@ pub fn put(c: *Console, byte: u8) {
 pub fn write(c: *Console, text: str) {
     if c.screen.base == null { return }
     if c.transcript.len > 0 && text.len >= c.cells.len { c.pending = true }
-    for byte in text { feed(c, byte) }
+    for byte in text {
+        if byte >= 32 && byte <= 126 && c.used == 0 { emit(c, byte) }
+        else { feed(c, byte) }
+    }
     flush(c)
 }
 
@@ -283,12 +440,12 @@ pub fn title(c: *Console, name: str, status: str) {
     box(c, 0, 41 * s, width, s, 0x223448)
     brand(c)
     let left = c.left + 132 * s
-    let right = width - c.left - status.len * CELL * s
+    let right = width - c.left - columns.width(status) * CELL * s
     let room = (right - left - 24 * s) / CELL / s
-    if name.len <= room { label(c, left, 17 * s, name, INK); }
-    else if room >= 4 && room < name.len {
+    if columns.width(name) <= room { label(c, left, 17 * s, name, INK); }
+    else if room >= 4 {
         label(c, left, 17 * s, "...", DIM);
-        label(c, left + 18 * s, 17 * s, name[name.len - room + 3..], INK);
+        label(c, left + 18 * s, 17 * s, columns.suffix(name, room - 3), INK);
     }
     if right > left {
         box(c, right - 11 * s, 18 * s, 5 * s, 5 * s, MINT)
@@ -316,7 +473,7 @@ pub fn start(c: *Console, info: *BootInfo, pages: *phys.Allocator) {
 }
 
 pub fn styled(c: *Console, text: str, style: u8) {
-    c.style = style
+    c.style = palette(style)
     write(c, text)
     c.style = PLAIN
 }
@@ -354,21 +511,26 @@ pub fn suspend(c: *Console) -> bool {
     true
 }
 
-fn draw_row(c: *Console, row: i64, source: i64) {
-    let start = row_start(c, source)
-    let end = start + c.cols
+fn show_row(c: *Console, row: i64, text: []Cell) {
     let first = row * c.cols
     let last = first + c.cols
-    if start < 0 || end < start || end > c.transcript.len ||
-        first < 0 || last < first || last > c.cells.len { return }
-    let text = c.transcript[start..end]
+    if first < 0 || last < first || last > c.cells.len { return }
     let cells = c.cells[first..last]
     for col, cell in cells {
         if col >= text.len { return }
-        if cell.byte != text[col].byte || cell.style != text[col].style {
+        if text[col].style >= LEAD {
+            if text[col].style < TRAIL && col + 1 < text.len { paint_pair(c, col, row, text[col], text[col + 1]) }
+        } else if cell.byte != text[col].byte || cell.style != text[col].style {
             paint(c, col, row, text[col])
         }
     }
+}
+
+fn draw_row(c: *Console, row: i64, source: i64) {
+    let start = row_start(c, source)
+    let end = start + c.cols
+    if start < 0 || end < start || end > c.transcript.len { return }
+    show_row(c, row, c.transcript[start..end])
 }
 
 fn viewport(c: *Console) {
@@ -408,12 +570,18 @@ pub fn colored_field(c: *Console, row: i64, col: i64, width: i64, text: str, sty
         var byte = 0u8
         var color = PLAIN
         if i < text.len && text[i] >= 32 {
+            if text[i] >= 128 {
+                var area = Field { row, col, left: 0, room: n, live: false }
+                let next = fragment(c, &area, text, colors, style, 0, i)
+                for j in next..n { paint(c, col + j, row, zeroed(Cell)) }
+                return
+            }
             color = if i < colors.len { colors[i] } else { style }
-            if text[i] == ' ' && color != MATCH { color = PLAIN }
+            if text[i] == 127 || (text[i] == ' ' && color != MATCH) { color = PLAIN }
             else { byte = text[i] }
         }
         if cell.byte != byte || cell.style != color {
-            paint(c, col + i, row, Cell { byte, style: color })
+            paint(c, col + i, row, Cell { byte, style: palette(color) })
         }
     }
 }
@@ -448,6 +616,8 @@ pub fn clear(c: *Console) {
         for i in 0..cells.len { text[i] = zeroed(Cell) }
     }
     c.pending = false
+    c.used = 0
+    c.joins = zeroed([16]u64)
     c.row = 0
     c.col = 0
     c.first = 0
@@ -463,31 +633,67 @@ pub fn draft(c: *Console, text: str, cursor: i64) {
     colored_draft(c, text, cursor, "", "")
 }
 
+struct Field { row: i64, col: i64, left: i64, room: i64, live: bool }
+
+fn single(c: *Console, area: *Field, x: i64, cell: Cell) {
+    if area.live { record(c, area.col + x, cell) }
+    else { paint(c, area.col + x, area.row, cell) }
+}
+
+// The viewport can start halfway through a wide glyph. Clear the visible
+// half at either edge, preserving the positions of complete neighbors.
+// Skip any ASCII prefix the fast path has already compared with the grid.
+fn fragment(c: *Console, area: *Field, text: str, colors: []u8, style: u8, start: i64, skip: i64) -> i64 {
+    var x = start + skip
+    var at = skip
+    while x < area.room && at >= 0 && at < text.len {
+        let color = color_at(colors, x - start, style)
+        var byte = text[at]
+        if byte >= 128 {
+            let scalar = utf8.decode_at(text, at)
+            at += scalar.width
+            if columns.hangul(scalar.code) {
+                if x >= area.left && x + 1 < area.room {
+                    wide(c, area.col + x, area.row, scalar.code, color, color_at(colors, x - start + 1, style), area.live)
+                } else if x + 1 >= area.left {
+                    single(c, area, if x < area.left { area.left } else { x }, zeroed(Cell))
+                }
+                x += 2
+                continue
+            }
+            byte = '?'
+        } else { at += 1 }
+        if x >= area.left {
+            let blank = byte < 32 || byte == 127 || (byte == ' ' && color != MATCH)
+            single(c, area, x, if blank { zeroed(Cell) } else { Cell { byte, style: color } })
+        }
+        x += 1
+    }
+    x
+}
+
 // Draw a history suggestion beyond the editable text. It disappears
 // whenever the caret moves away from the end and never enters scrollback.
 pub fn colored_draft(c: *Console, text: str, cursor: i64, colors: []u8, suggestion: str) {
     if c.screen.base == null || cursor < 0 || cursor > text.len { return }
+    if !columns.boundary(text, cursor) { return }
     hide(c)
     if c.col == c.cols { newline(c) }
     if c.row == c.rows { clear(c) }
     let room = c.cols - c.col
     if room <= 0 { return }
-    let first = if cursor < room { 0 } else { cursor - room + 1 }
-    for i in 0..room {
-        let at = first + i
-        var cell = zeroed(Cell)
-        if at >= 0 && at < text.len {
-            cell.byte = text[at]
-            if at < colors.len { cell.style = colors[at] }
-        } else if cursor == text.len {
-            let ghost = at - text.len
-            if ghost >= 0 && ghost < suggestion.len { cell = Cell { byte: suggestion[ghost], style: GHOST } }
-        }
-        if i == 0 && first != 0 && room > 1 { cell = Cell { byte: '<', style: MUTED } }
-        record(c, c.col + i, cell)
+    let pos = columns.width(text[..cursor])
+    let first = if pos < room { 0 } else { pos - room + 1 }
+    let left = if first > 0 && room > 1 { 1 } else { 0 }
+    var area = Field { row: c.row, col: c.col, room, left, live: true }
+    if left != 0 { record(c, c.col, Cell { byte: '<', style: MUTED }) }
+    var x = fragment(c, &area, text, colors, PLAIN, -first, 0)
+    if cursor == text.len && x < room { x = fragment(c, &area, suggestion, "", GHOST, x, 0) }
+    for i in x..room {
+        if i >= left { record(c, c.col + i, zeroed(Cell)) }
     }
     flush(c)
-    caret(c, c.col + cursor - first, c.row)
+    caret(c, c.col + pos - first, c.row)
 }
 
 pub fn finish(c: *Console, text: str) {
@@ -499,9 +705,20 @@ pub fn colored_finish(c: *Console, text: str, colors: []u8) {
     resume(c)
     draft(c, "", 0)
     hide(c)
-    for i, byte in text {
-        c.style = if i < colors.len { colors[i] } else { PLAIN }
-        feed(c, byte)
+    var at = 0
+    var col = 0
+    while at >= 0 && at < text.len {
+        c.style = color_at(colors, col, PLAIN)
+        if text[at] < 128 { feed(c, text[at]); at += 1 }
+        else {
+            let scalar = utf8.decode_at(text, at)
+            at += scalar.width
+            if columns.hangul(scalar.code) {
+                emit_wide(c, scalar.code, c.style, color_at(colors, col + 1, PLAIN))
+                col += 1
+            } else { emit(c, '?') }
+        }
+        col += 1
     }
     c.style = PLAIN
     put(c, 10)
