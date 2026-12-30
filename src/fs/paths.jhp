@@ -1,16 +1,33 @@
-// Never retain a user buffer. Walk one byte at a time until NUL so a
-// valid pathname at the end of a page needs no mapping on the next page.
-fn pathname(p: *Process, address: i64, result: *str) -> i64 {
+// Validate only the current page. A path can end at its last byte,
+// and the access callback may expose a shorter readable interval.
+// Snapshot each byte once so the lookup and publication use the same name.
+fn copy_path(p: *Process, address: i64, bytes: [var]u8, result: *str) -> i64 {
     let src = address as *u8
-    if src == null || bounded_end(address, archive.PATH_MAX, 0x7fffffffffffffff) < 0 { return -14 }
-    for i in 0..archive.PATH_MAX {
-        if !allowed(p, address + i, 1, false) { return -14 }
-        if src[i] == 0 {
-            *result = str(slice_from(src, i))
+    if src == null || bounded_end(address, bytes.len, 0x7fffffffffffffff) < 0 { return -14 }
+    var end = 0
+    var page = false
+    for i in 0..bytes.len {
+        if i == end {
+            let at = address + i
+            let room = PAGE_SIZE - (at & (PAGE_SIZE - 1))
+            end = if room < bytes.len - i { i + room } else { bytes.len }
+            page = allowed(p, at, end - i, false)
+        }
+        if !page && !allowed(p, address + i, 1, false) { return -14 }
+        let ch = src[i]
+        if ch == 0 {
+            *result = str(bytes[..i])
             return 0
         }
+        bytes[i] = ch
     }
     -36
+}
+
+// The kernel serializes file calls. A borrowed leaf lasts until the
+// next pathname on this process. Rename resolves its source node first.
+fn pathname(p: *Process, address: i64, result: *str) -> i64 {
+    copy_path(p, address, p.path[..], result)
 }
 
 const AT_FDCWD = -100
@@ -89,29 +106,29 @@ fn rename(p: *Process, from: i64, source: i64, to: i64, dest: i64, flags: i64) -
     if src.leaf.len == 0 { return -16 } // Root, . or ..
     let tree = directory(src.node)
     if tree && flags == 0 { return -21 }
-    move_at(p.volume, src, locate(p, to, dest), flags)
+    move_at(p.volume, src.node, locate(p, to, dest), flags)
 }
 
-fn move_at(v: *Volume, src: Location, dst: Location, flags: i64) -> i64 {
-    let tree = directory(src.node)
+fn move_at(v: *Volume, src: *Node, dst: Location, flags: i64) -> i64 {
+    let tree = directory(src)
     if dst.error != 0 { return dst.error }
     if dst.leaf.len == 0 { return -16 }
     if dst.trailing && !tree { return -20 }
     if flags == RENAME_NOREPLACE && dst.node != null { return -17 }
-    if src.node == dst.node { return 0 }
-    if tree && within(dst.dir, src.node) { return -22 }
+    if src == dst.node { return 0 }
+    if tree && within(dst.dir, src) { return -22 }
     if flags == RENAME_EXCHANGE {
         if dst.node == null { return -2 }
         if tree != directory(dst.node) { return if tree { -20 } else { -21 } }
-        if tree && within(src.dir, dst.node) { return -22 }
-        return exchange_nodes(src.node, dst.node)
+        if tree && within(src.parent, dst.node) { return -22 }
+        return exchange_nodes(src, dst.node)
     }
     if dst.node != null && directory(dst.node) { return -21 }
     if dst.leaf.len > archive.NAME_MAX { return -36 }
     if dst.node != null { remove(v, dst.node) }
-    detach(src.node)
-    set_name(src.node, dst.leaf);
-    attach(src.node, dst.dir)
+    detach(src)
+    set_name(src, dst.leaf);
+    attach(src, dst.dir)
     0
 }
 

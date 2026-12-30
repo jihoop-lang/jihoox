@@ -10,6 +10,7 @@ import libjihoop.poll { poll_fd, poll_events, POLLIN, POLLOUT, POLLNVAL }
 import libjihoop.jihoox as jx
 import "../../src/fs/archive.jhp" as archive
 import "../../src/fs/bounds.jhp" { bounded_end }
+import "../../src/memory/layout.jhp" { PAGE_SIZE }
 import "../../src/fs/ramfs.jhp" as fs
 import "../../tools/pack.jhp" as pack
 
@@ -624,6 +625,54 @@ pub fn test_access(ctx: *Context) {
     expect_equal(g.mem[4096], 'A')
     expect_equal(fs.call(p, 0xffff, 0, 0, 0, 0, 0), -38)
     fs.finish(p)
+}
+
+struct Mapping { start: i64, limit: i64, checks: i64, change: *u8 }
+
+fn page_access(context: *u8, address: i64, n: i64, write: bool) -> bool {
+    let m = context as *Mapping
+    m.checks += 1
+    // A writer can reuse a byte that the kernel already copied.
+    if m.change != null && address == m.start + PAGE_SIZE { *m.change = 'x' }
+    !write && address >= m.start && n > 0 && n <= m.limit - address
+}
+
+// Check each mapped page once and allow a shorter interval ending just after the NUL.
+pub fn test_path_pages(ctx: *Context) {
+    let g = guest(ctx)
+    let p = &g.p
+    defer fs.finish(p)
+    let storage = alloc(ctx.mem, 3 * PAGE_SIZE)
+    let start = (storage as i64 + PAGE_SIZE - 1) & -PAGE_SIZE
+    let bytes = start as *u8
+    if bytes == null { fail("missing page") }
+    var m = Mapping { start, limit: start + PAGE_SIZE, checks: 0, change: null }
+    p.access = page_access
+    p.context = (&m) as *u8
+    let check = jx.NR_FACCESSAT
+    let page = slice_from(bytes, 2 * PAGE_SIZE)
+    for i in 0..PAGE_SIZE { page[i] = '/' }
+    expect_equal(fs.native(p, check, -100, start, 0, 0, 0), -36)
+    expect_equal(m.checks, 1)
+    page[PAGE_SIZE - 1] = 0
+    expect_equal(fs.native(p, check, -100, start, 0, 0, 0), 0)
+    expect_equal(m.checks, 2)
+
+    let pos = PAGE_SIZE - 4
+    expect(copy_into(page[pos..], "/examples/hello.jhp\0"))
+    expect_equal(fs.native(p, check, -100, start + pos, 0, 0, 0), -14)
+    m.checks = 0
+    m.limit = start + 2 * PAGE_SIZE
+    m.change = &page[pos + 1]
+    expect_equal(fs.native(p, check, -100, start + pos, 0, 0, 0), 0)
+    expect_equal(m.checks, 2)
+    expect_equal(page[pos + 1], 'x')
+
+    expect(copy_into(page, "/bin\0"))
+    m.limit = start + 5
+    expect_equal(fs.native(p, check, -100, start, 0, 0, 0), 0)
+    m.limit -= 1
+    expect_equal(fs.native(p, check, -100, start, 0, 0, 0), -14)
 }
 
 // Keep the old executable and all handles on failed exec. A successful

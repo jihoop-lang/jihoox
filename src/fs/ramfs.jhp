@@ -6,6 +6,7 @@ import libjihoop.file { FileInfo, OS_REGULAR, OS_DIRECTORY }
 import std.bytes { copy_bytes, copy_into, ascii_digit }
 import libjihoop.jihoox as jx
 import "../memory/heap.jhp" as heap
+import "../memory/layout.jhp" { PAGE_SIZE }
 import "archive.jhp" as archive
 import "snapshot.jhp" as snapshot
 import "bounds.jhp" { bounded_end }
@@ -58,6 +59,7 @@ pub struct Process {
     private exe: *Node
     private cwd: *Node
     private handles: [64]Handle
+    private path: [archive.PATH_MAX]u8
 }
 
 include "index.jhp"
@@ -164,8 +166,9 @@ pub fn prepare_tmp(v: *Volume) -> bool {
 // inherits the directory, while an explicitly empty path is invalid.
 pub fn inherit(p: *Process, parent: *Process, program: i64, cwd: i64, stdio: [3]i64) -> i64 {
     var dir: str = ""
+    var work = zeroed([archive.PATH_MAX]u8)
     if cwd != 0 {
-        let status = pathname(parent, cwd, &dir)
+        let status = copy_path(parent, cwd, work[..], &dir)
         if status != 0 { return status }
         if dir.len == 0 { return -2 }
     }
@@ -332,7 +335,7 @@ pub fn transfer(v: *Volume, from: str, to: str, move: bool) -> i64 {
     if dst.error != 0 { return dst.error }
     if dst.node != null { return -17 }
     if !valid_name(dst) { return -22 }
-    if move { return move_at(v, src, dst, RENAME_NOREPLACE) }
+    if move { return move_at(v, src.node, dst, RENAME_NOREPLACE) }
     if directory(src.node) { return -21 }
     if dst.trailing { return -20 }
     if !install(v, dst, contents(src.node), src.node.mode) { return -28 }
