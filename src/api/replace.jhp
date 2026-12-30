@@ -1,0 +1,21 @@
+// Jihoox extension to the JX64 files service. Pass &Request in RDI.
+// Every string is a counted byte range. A zero length needs no mapping.
+pub const NR: i64 = 0x4a580038
+pub const LIMIT = 65536
+pub const PATH_MAX = 4096
+pub const EXISTS: i64 = 1 // Expect a regular file, including an empty one.
+pub const CHECK: i64 = 2  // Compare only. The next range must be empty.
+
+pub struct Request {
+    path: str
+    original: str
+    next: str
+    flags: i64
+}
+
+pub fn path_status(path: str) -> i64 {
+    if path.len >= PATH_MAX { return -36 }
+    if path.len == 0 || path[0] != '/' { return -22 }
+    for ch in path { if ch == 0 { return -22 } }
+    0
+}

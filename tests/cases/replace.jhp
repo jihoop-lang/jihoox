@@ -1,0 +1,220 @@
+import std.arena { alloc, alloc_one, alloc_slice }
+import std.build { Context, write }
+import std.bytes { copy_into }
+import std.slice { clone }
+import std.testing { expect, expect_equal, fail }
+import libjihoop.jihoox as jx
+import "../../src/api/replace.jhp" as cas
+import "../../src/client/file.jhp" as client
+import "../../src/fs/ramfs.jhp" as fs
+import "../../src/process/services.jhp" as services
+import "../../src/process/compat.jhp" as compat
+
+// Only the request and its three buffers are visible to the process.
+struct Guest {
+    files: fs.Process
+    volume: *fs.Volume
+    change: bool
+    request: cas.Request
+    path: [cas.PATH_MAX]u8
+    original: [cas.LIMIT]u8
+    next: [cas.LIMIT]u8
+}
+
+fn access(context: *u8, address: i64, bytes: i64, writing: bool) -> bool {
+    let g = context as *Guest
+    let first = &g.request as i64
+    let end = (&g.next[0] as i64) + g.next.len
+    if address < first || bytes <= 0 || address > end - bytes { return false }
+    // Change all the wire fields after header validation, like another
+    // user thread writing while the kernel validates the first range.
+    if g.change && address != first { g.request = zeroed(cas.Request); g.change = false }
+    !writing || address >= &g.next[0] as i64
+}
+
+fn guest(ctx: *Context, size: i64) -> *Guest {
+    let image = clone(u8, ctx.mem, "JXFS\x01\0\0\0\0\0\0\0")
+    let g = alloc_one(Guest, ctx.mem)
+    g.volume = fs.mount(image.data, image.len, alloc(ctx.mem, size), size)
+    expect(g.volume != null)
+    fs.init(&g.files, g.volume, "")
+    g.files.context = g as *u8
+    g.files.access = access
+    g
+}
+
+fn invoke(g: *Guest, address: i64) -> i64 {
+    fs.native(&g.files, cas.NR, address, 0, 0, 0, 0)
+}
+
+fn put(dest: [var]u8, bytes: str) -> str {
+    if bytes.len > dest.len || !copy_into(dest, bytes) { fail("bad test data") }
+    if bytes.len < dest.len { dest[bytes.len] = 0 }
+    str(dest[..bytes.len])
+}
+
+fn submit(g: *Guest, path: str, flags: i64, original: str, next: str) -> i64 {
+    g.request = cas.Request {
+        path: put(g.path[..], path), flags,
+        original: put(g.original[..], original), next: put(g.next[..], next)
+    }
+    invoke(g, &g.request as i64)
+}
+
+// The JX-only service always requires FILES, regardless of the first argument.
+pub fn test_service(ctx: *Context) {
+    expect_equal(cas.NR, 0x4a580038)
+    expect_equal(size_of(cas.Request), 56)
+    for console in [true, false] {
+        let need = services.required(cas.NR, console, 0)
+        expect_equal(need, jx.FILES)
+        expect(services.includes(jx.FILES, need))
+        expect(!services.includes(jx.SERVICES ^ jx.FILES, need))
+    }
+    expect_equal(compat.operation(cas.NR), -1)
+    let g = guest(ctx, 8192)
+    defer fs.finish(&g.files)
+    expect_equal(fs.call(&g.files, cas.NR, &g.request as i64, 0, 0, 0, 0), -38)
+}
+
+// Missing and empty differ. Stale writes, even unchanged ones, leave the winner alone.
+pub fn test_conflict(ctx: *Context) {
+    let g = guest(ctx, 8192)
+    defer fs.finish(&g.files)
+    let path: str = "/한 글"
+    let check = cas.CHECK | cas.EXISTS
+    expect_equal(submit(g, path, cas.CHECK, "", ""), 0)
+    expect(!fs.regular(g.volume, path))
+    expect_equal(submit(g, path, cas.EXISTS, "", ""), -11)
+    expect_equal(submit(g, path, 0, "", ""), 0)
+    expect(fs.regular(g.volume, path))
+    expect_equal(submit(g, path, 0, "", "lost"), -11)
+    expect_equal(submit(g, path, cas.CHECK, "", ""), -11)
+    expect_equal(submit(g, path, check, "", ""), 0)
+    expect_equal(submit(g, path, cas.EXISTS, "", "a\0b"), 0)
+    let id = fs.item(g.volume, path).inode
+    expect_equal(submit(g, path, cas.EXISTS, "a\0b", "a\0b"), 0)
+    expect_equal(fs.item(g.volume, path).inode, id)
+    expect_equal(submit(g, path, cas.EXISTS, "a\0b", "new"), 0)
+    expect_equal(submit(g, path, cas.EXISTS, "a\0b", "old"), -11)
+    expect_equal(submit(g, path, cas.EXISTS, "a\0b", "a\0b"), -11)
+    expect_equal(submit(g, path, check, "a\0b", ""), -11)
+    expect_equal(submit(g, path, check, "new", ""), 0)
+    expect_equal(str(fs.file(g.volume, path)), "new")
+    expect_equal(fs.discard(g.volume, path, fs.item(g.volume, path).inode), 0)
+    expect_equal(submit(g, path, cas.EXISTS, "new", "missing"), -11)
+    expect(!fs.regular(g.volume, path))
+}
+
+// The replacement owns its bytes, preserves the mode and keeps old readers alive.
+pub fn test_publication(ctx: *Context) {
+    let g = guest(ctx, 8192)
+    defer fs.finish(&g.files)
+    expect_equal(submit(g, "/x", 0, "", "old"), 0)
+    let fd = fs.native(&g.files, jx.NR_OPENAT, -100, &g.path[0] as i64, 0, 0, 0)
+    expect(fd >= 0)
+    expect_equal(fs.native(&g.files, jx.NR_FCHMOD, fd, 0o705, 0, 0, 0), 0)
+    g.change = true
+    expect_equal(submit(g, "/x", cas.EXISTS, "old", "a\0b"), 0)
+    expect(!g.change)
+    expect_equal(fs.item(g.volume, "/x").mode, 0o705)
+    expect_equal(fs.native(&g.files, jx.NR_READ, fd, &g.next[0] as i64, 3, 0, 0), 3)
+    expect_equal(str(g.next[..3]), "old")
+    expect_equal(str(fs.file(g.volume, "/x")), "a\0b")
+}
+
+// Mutate a wire word only, leaving the actual backing buffers intact.
+fn reject(g: *Guest, word: i64, value: i64, error: i64) {
+    let field = word as *i64
+    let saved = *field
+    *field = value
+    expect_equal(invoke(g, &g.request as i64), error)
+    *field = saved
+}
+
+// Reject partial descriptors, invalid lengths and buffers ending one byte beyond the mapping.
+pub fn test_ranges(ctx: *Context) {
+    let g = guest(ctx, 8192)
+    defer fs.finish(&g.files)
+    expect_equal(submit(g, "/x", 0, "", "old"), 0)
+    expect_equal(submit(g, "/x", cas.EXISTS, "old", "old"), 0)
+    let start = &g.request as i64
+    let end = (&g.next[0] as i64) + g.next.len
+    for bad in [0, -8, start + 1, end - 8, 0x7ffffffffffffff8] { expect_equal(invoke(g, bad), -14) }
+    for word in [&g.request.path as i64, &g.request.original as i64, &g.request.next as i64] {
+        for bad in [0, -1, end - 1, 0x7fffffffffffffff] { reject(g, word, bad, -14) }
+        reject(g, word + 8, -1, -22)
+        let path = word == &g.request.path as i64
+        reject(g, word + 8, if path { cas.PATH_MAX } else { cas.LIMIT + 1 }, if path { -36 } else { -27 })
+        reject(g, word + 8, 0x7fffffffffffffff, if path { -36 } else { -27 })
+    }
+    expect_equal(str(fs.file(g.volume, "/x")), "old")
+}
+
+// Paths are absolute and counted. Reject NUL aliases, directories and inconsistent flags.
+pub fn test_paths(ctx: *Context) {
+    let g = guest(ctx, 8192)
+    defer fs.finish(&g.files)
+    for name in ["", "relative", "/bad\0name"] { expect_equal(submit(g, name, 0, "", "x"), -22) }
+    expect_equal(submit(g, "/bad/", 0, "", "x"), -20)
+    expect_equal(submit(g, "/missing/name", 0, "", "x"), -2)
+    expect_equal(submit(g, "/missing/name", cas.EXISTS, "y", "x"), -11)
+    expect_equal(fs.make_dir(g.volume, "/dir"), 0)
+    expect_equal(submit(g, "/dir", 0, "", "x"), -21)
+    expect_equal(submit(g, "/dir", cas.EXISTS, "", "x"), -21)
+    expect_equal(submit(g, "/bad", 0, "old", "x"), -22)
+    expect_equal(submit(g, "/bad", cas.CHECK, "", "x"), -22)
+    expect_equal(submit(g, "/bad", 4, "", "x"), -22)
+    expect(!fs.regular(g.volume, "/bad"))
+}
+
+// Both versions may occupy the entire 64 KiB limit, including a distinct last byte.
+pub fn test_limit(ctx: *Context) {
+    let g = guest(ctx, 524288)
+    defer fs.finish(&g.files)
+    let data = alloc_slice(u8, ctx.mem, cas.LIMIT)
+    expect_equal(submit(g, "/x", 0, "", str(data)), 0)
+    g.request.original = put(g.original[..], str(data))
+    g.request.flags = cas.EXISTS
+    g.next[cas.LIMIT - 1] = '!'
+    expect_equal(invoke(g, &g.request as i64), 0)
+    expect_equal(str(fs.file(g.volume, "/x")), str(g.next[..]))
+    expect_equal(invoke(g, &g.request as i64), -11)
+}
+
+// Losing allocation for either staging or publication leaves the old inode and reclaims all scratch.
+pub fn test_space(ctx: *Context) {
+    let g = guest(ctx, 8192)
+    defer fs.finish(&g.files)
+    expect_equal(submit(g, "/x", 0, "", "old"), 0)
+    let id = fs.item(g.volume, "/x").inode
+    for n in [8192, 4096, 4096] {
+        let data = alloc_slice(u8, ctx.mem, n)
+        expect_equal(submit(g, "/x", cas.EXISTS, "old", str(data)), -28)
+        expect_equal(fs.item(g.volume, "/x").inode, id)
+        expect_equal(str(fs.file(g.volume, "/x")), "old")
+    }
+    expect_equal(submit(g, "/x", cas.EXISTS, "old", "new"), 0)
+}
+
+// Run the client reader on a real file, including an empty file and both size boundaries.
+pub fn test_read(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/한 글")
+    let data = alloc_slice(u8, ctx.mem, cas.LIMIT + 1)
+    expect_equal(client.read("relative", data), -22)
+    expect_equal(client.read("/bad\0name", data), -22)
+    expect_equal(client.read(path, data), -2)
+    expect_equal(client.read(ctx.tmp, data), -21)
+    let empty = format(ctx.mem, f"{ctx.tmp}/empty")
+    write(ctx, empty, "")
+    expect_equal(client.read(empty, data[..0]), 0)
+    let bytes = alloc_slice(u8, ctx.mem, cas.LIMIT + 1)
+    bytes[cas.LIMIT - 1] = '!'
+    write(ctx, path, str(bytes[..cas.LIMIT]))
+    expect_equal(client.read(path, data[..cas.LIMIT - 1]), -27)
+    expect_equal(client.read(path, data[..cas.LIMIT]), cas.LIMIT)
+    expect_equal(data[cas.LIMIT - 1], '!' as u8)
+    let large = format(ctx.mem, f"{ctx.tmp}/large")
+    write(ctx, large, str(bytes))
+    expect_equal(client.read(large, data), -27)
+}

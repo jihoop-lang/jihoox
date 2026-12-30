@@ -3,6 +3,7 @@ pub import "cases/boot.jhp" as boot
 pub import "cases/acpi.jhp" as acpi
 pub import "cases/smp.jhp" as smp
 pub import "cases/fs.jhp" as fs
+pub import "cases/replace.jhp" as replace
 pub import "cases/physical.jhp" as physical
 pub import "cases/pci.jhp" as pci
 pub import "cases/heap.jhp" as heap

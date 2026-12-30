@@ -5,6 +5,7 @@ import libjihoop.poll { PollEntry, POLLIN, POLLOUT, POLLNVAL }
 import libjihoop.file { FileInfo, OS_REGULAR, OS_DIRECTORY }
 import std.bytes { copy_bytes, copy_into, ascii_digit }
 import libjihoop.jihoox as jx
+import "../api/replace.jhp" as cas
 import "../memory/heap.jhp" as heap
 import "../memory/layout.jhp" { PAGE_SIZE }
 import "archive.jhp" as archive
@@ -154,6 +155,7 @@ include "paths.jhp"
 include "io.jhp"
 include "metadata.jhp"
 include "work.jhp"
+include "replace.jhp"
 
 // Guest tools expect an empty scratch directory even on a fresh volume.
 pub fn prepare_tmp(v: *Volume) -> bool {
@@ -400,6 +402,7 @@ pub fn restore_work(v: *Volume, data: []u8, count: i64) -> bool {
 // JX and ELF share the same open files. Keep the Linux numbers and
 // wire layouts at the ELF boundary so a JX caller cannot select them.
 pub fn native(p: *Process, nr: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
+    if nr == cas.NR { return replace_file(p, a) }
     if nr == jx.NR_MEMFD_CREATE { return memfd(p, a, b) }
     if nr == jx.NR_OPENAT { return open(p, a, b, c, d) }
     if nr == jx.NR_MKDIRAT { return mkdir(p, a, b, c) }

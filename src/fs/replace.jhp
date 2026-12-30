@@ -1,0 +1,59 @@
+// JX64 passes str descriptors. Keep their two words as integers until
+// the complete ranges have been validated and copied into kernel memory.
+struct ReplaceView { address: i64, len: i64 }
+
+fn publish_replace(v: *Volume, name: str, original: str, next: str, exists: bool, check: bool) -> i64 {
+    let at = walk(&v.root, name, null)
+    if at.error != 0 { return if exists && at.error == -2 { -11 } else { at.error } }
+    if at.node != null && !regular_node(at.node) { return -21 }
+    if at.trailing { return -20 }
+    if exists != (at.node != null) || (exists && str(contents(at.node)) != original) { return -11 }
+    if check || (at.node != null && original == next) { return 0 }
+    let mode = if at.node == null { OS_REGULAR | 0o644 } else { at.node.mode }
+    if install(v, at, next, mode) { 0 } else { -28 }
+}
+
+fn readable_version(p: *Process, view: ReplaceView) -> bool {
+    view.len == 0 || allowed(p, view.address, view.len, false)
+}
+
+// The kernel lock covers lookup, comparison and publication. JX64 user
+// threads can still modify their own bytes, so fetch each descriptor once
+// before any further access checks. Never dereference a user-provided str.
+fn replace_file(p: *Process, address: i64) -> i64 {
+    if (address & 7) != 0 || !allowed(p, address, size_of(cas.Request), false) { return -14 }
+    let path = *((address + offset_of(cas.Request, path)) as *ReplaceView)
+    let original = *((address + offset_of(cas.Request, original)) as *ReplaceView)
+    let next = *((address + offset_of(cas.Request, next)) as *ReplaceView)
+    let flags = *((address + offset_of(cas.Request, flags)) as *i64)
+    let exists = (flags & cas.EXISTS) != 0
+    let check = (flags & cas.CHECK) != 0
+    if (flags & (cas.EXISTS | cas.CHECK)) != flags || (!exists && original.len != 0) ||
+        (check && next.len != 0) { return -22 }
+    return stage_replace(p, path, original, next, exists, check)
+}
+
+fn stage_replace(p: *Process, path: ReplaceView, original: ReplaceView, next: ReplaceView,
+    exists: bool, check: bool) -> i64 {
+    if path.len <= 0 || original.len < 0 || next.len < 0 { return -22 }
+    if path.len >= p.path.len { return -36 }
+    if original.len > cas.LIMIT || next.len > cas.LIMIT { return -27 }
+    let n = original.len + next.len
+    if !allowed(p, path.address, path.len, false) ||
+        !readable_version(p, original) || !readable_version(p, next) { return -14 }
+    copy_bytes(&p.path[0], path.address as *u8, path.len)
+    let name = str(p.path[..path.len])
+    let status = cas.path_status(name)
+    if status != 0 { return status }
+    let v = p.volume
+    // The two bounded ranges share one temporary kernel allocation.
+    if n == 0 { return publish_replace(v, name, "", "", exists, check) }
+    let data = heap.alloc(v.mem, n)
+    if data == null { return -28 }
+    if original.len > 0 { copy_bytes(data, original.address as *u8, original.len) }
+    if next.len > 0 { copy_bytes(data + original.len, next.address as *u8, next.len) }
+    let owned = slice_from(data, n)
+    let result = publish_replace(v, name, str(owned[..original.len]), str(owned[original.len..]), exists, check)
+    heap.free(v.mem, data);
+    result
+}
