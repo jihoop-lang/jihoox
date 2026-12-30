@@ -3,7 +3,6 @@
 struct Import { volume: *Volume, root: *Node }
 
 fn restore_item(tree: *Import, path: str, mode: i64, data: []u8) -> bool {
-    if path.len + 5 >= archive.PATH_MAX { return false } // "/work" prefix
     let at = walk(tree.root, path, null)
     if !target(at, false) { return false }
     if (mode & OS_DIRECTORY) != 0 { return create(tree.volume, at.dir, at.leaf, mode) != null }

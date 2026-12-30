@@ -359,7 +359,7 @@ pub fn visit(comptime T: type, v: *Volume, path: str, ctx: *T,
     let root = walk(&v.root, path, null).node
     if root == null || !directory(root) { return false }
     var name = zeroed([archive.PATH_MAX]u8)
-    var n = root.first
+    var n = first_name(root)
     var pos = 0
     while n != null {
         if pos < 0 || pos >= name.len { return false }
@@ -368,25 +368,24 @@ pub fn visit(comptime T: type, v: *Volume, path: str, ctx: *T,
         if pos < 0 || pos > name.len || !copy_into(name[pos..], n.name) { return false }
         pos += n.name.len
         if pos < 0 || pos >= name.len || !accept(ctx, str(name[..pos]), n.mode, contents(n)) { return false }
-        if n.first != null { n = n.first; continue }
-        while n != root {
+        var next = first_name(n)
+        while next == null && n != root {
             pos -= n.name.len + 1
-            if n.next != null { break }
+            next = next_name(n)
             n = n.parent
         }
-        if n == root { break }
-        n = n.next
+        n = next
     }
     true
 }
 
 pub fn restore_work(v: *Volume, data: []u8, count: i64) -> bool {
     if v == null || child(&v.root, "work") != null { return false }
-    let root = inode(v, OS_DIRECTORY | 0o755)
+    let root = named_inode(v, "work", OS_DIRECTORY | 0o755)
     if root == null { return false }
     root.parent = root
     var tree = Import { volume: v, root }
-    if !set_name(root, "work") || !snapshot.unpack(Import, data, count, &tree, restore_item) {
+    if !snapshot.unpack(Import, data, count, &tree, restore_item) {
         abandon(&tree)
         return false
     }

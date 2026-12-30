@@ -149,7 +149,7 @@ fn valid(mode: i64, size: i64) -> bool {
 // The paths are relative to the dedicated tree, written with a leading
 // slash. Directories are explicit, including empty ones. Parents come first.
 pub fn append(w: *Writer, path: str, mode: i64, contents: []u8) -> bool {
-    if !archive.canonical(path) || !valid(mode, contents.len) || w.count >= MAX_ENTRIES { return false }
+    if path.len + 5 >= archive.PATH_MAX || !archive.canonical(path) || !valid(mode, contents.len) || w.count >= MAX_ENTRIES { return false }
     let pos = w.used
     let start = bounded_end(pos, 12, LIMIT)
     let body = bounded_end(start, path.len, LIMIT)
@@ -179,7 +179,7 @@ pub fn unpack(comptime T: type, data: []u8, count: i64, context: *T,
         let end = bounded_end(body, size, data.len)
         if body < start || end < body || end > data.len || !valid(mode, size) { return false }
         let path = str(data[start..body])
-        if !archive.canonical(path) || !insert(context, path, mode, data[body..end]) { return false }
+        if path.len + 5 >= archive.PATH_MAX || !archive.canonical(path) || !insert(context, path, mode, data[body..end]) { return false }
         pos = end
     }
     pos == data.len
