@@ -1,0 +1,180 @@
+import std.arena { alloc, alloc_one }
+import std.build { Context }
+import std.bytes { copy_into }
+import std.slice { clone }
+import std.testing { expect, expect_equal, fail }
+import libjihoop.jihoox as jx
+import "../../src/api/catalog.jhp" as api
+import "../../src/client/catalog.jhp" as client
+import "../../src/fs/ramfs.jhp" as fs
+import "../../src/process/services.jhp" as services
+import "../../src/process/compat.jhp" as compat
+
+struct Guest {
+    files: fs.Process
+    volume: *fs.Volume
+    mutate: bool
+    query: api.Query
+    path: [4096]u8
+    prefix: [api.NAME_MAX]u8
+    rows: [api.LIMIT]api.Row
+}
+
+fn access(context: *u8, address: i64, bytes: i64, writing: bool) -> bool {
+    let g = context as *Guest
+    let first = &g.query as i64
+    let out = &g.rows[0] as i64
+    let end = out + size_of([api.LIMIT]api.Row)
+    if address < first || bytes <= 0 || address > end - bytes { return false }
+    // Simulate a concurrent change to the descriptors after their first read.
+    if g.mutate && address != first { g.query = zeroed(api.Query); g.mutate = false }
+    !writing || address >= out
+}
+
+fn guest(ctx: *Context) -> *Guest {
+    let image = clone(u8, ctx.mem, "JXFS\x01\0\0\0\0\0\0\0")
+    let g = alloc_one(Guest, ctx.mem)
+    g.volume = fs.mount(image.data, image.len, alloc(ctx.mem, 65536), 65536)
+    expect(g.volume != null)
+    fs.init(&g.files, g.volume, "")
+    g.files.context = g as *u8
+    g.files.access = access
+    g
+}
+
+fn call(g: *Guest, offset: i64, dest: i64, capacity: i64) -> i64 {
+    fs.native(&g.files, api.NR, &g.query as i64, offset, dest, capacity, 0)
+}
+
+fn list(g: *Guest, path: str, prefix: str, offset: i64, capacity: i64) -> i64 {
+    if path.len >= g.path.len || prefix.len > g.prefix.len { fail("invalid test range") }
+    expect(copy_into(g.path[..], path))
+    g.path[path.len] = 0
+    expect(copy_into(g.prefix[..], prefix))
+    g.query.path = str(g.path[..path.len])
+    g.query.prefix = str(g.prefix[..prefix.len])
+    call(g, offset, &g.rows[0] as i64, capacity)
+}
+
+// FILES is required even for a count. ELF cannot submit native service numbers.
+pub fn test_service(ctx: *Context) {
+    expect_equal(api.NR, 0x4a580039)
+    expect_equal(size_of(api.Query), 32)
+    expect_equal(size_of(api.Row), 257)
+    expect_equal(size_of(client.Page), 8224)
+    for console in [false, true] {
+        let needed = services.required(api.NR, console, 0)
+        expect_equal(needed, jx.FILES)
+        expect(!services.includes(jx.SERVICES ^ jx.FILES, needed))
+    }
+    let g = guest(ctx)
+    defer fs.finish(&g.files)
+    expect_equal(compat.operation(api.NR), -1)
+    expect_equal(fs.call(&g.files, api.NR, 0, 0, 0, 0, 0), -38)
+}
+
+// Resolve from root even after chdir. Count all matches and leave unused rows untouched.
+pub fn test_pages(ctx: *Context) {
+    let g = guest(ctx)
+    defer fs.finish(&g.files)
+    let v = g.volume
+    expect_equal(fs.make_dir(v, "/src"), 0)
+    expect(fs.save(v, "/src/a", "", false))
+    expect(fs.save(v, "/src/z", "", false))
+    for i in 0..70 {
+        let n = 100 + i * 37 % 70
+        let name = format(ctx.mem, f"/src/x{n}")
+        if n == 132 { expect_equal(fs.make_dir(v, name), 0) }
+        else { expect(fs.save(v, name, "", false)) }
+    }
+    expect_equal(list(g, "/src", "", 0, 0), 72)
+    expect_equal(fs.native(&g.files, jx.NR_CHDIR, &g.path[0] as i64, 0, 0, 0, 0), 0)
+    for offset in [0, 32, 64, 70, 0x7fffffffffffffff] {
+        for i in 0..g.rows.len { g.rows[i].length = 255 }
+        expect_equal(list(g, "src", "x", offset, client.LIMIT), 70)
+        for i in 0..g.rows.len {
+            let row = &g.rows[i]
+            if i >= 70 - offset { expect_equal(row.length, 255u8); continue }
+            let n = 100 + offset + i
+            let entry = api.entry(row)
+            expect_equal(entry.name, format(ctx.mem, f"x{n}"))
+            expect_equal(entry.directory, n == 132)
+            for byte in row.name[4..] { expect_equal(byte, 0u8) }
+        }
+    }
+    expect_equal(call(g, 2, 0, 0), 70)
+    expect_equal(list(g, "src", "x13", 2, 1), 10)
+    expect_equal(api.entry(&g.rows[0]).name, "x132")
+    expect_equal(list(g, "/src", "none", 0, 1), 0)
+    expect_equal(list(g, "missing", "", 0, 1), -2)
+    expect_equal(list(g, "src/a", "", 0, 1), -20)
+    expect_equal(list(g, "src\0more", "", 0, 1), -22)
+}
+
+// A full-width binary name survives deletion. The query can point into its own output.
+pub fn test_owned(ctx: *Context) {
+    let g = guest(ctx)
+    defer fs.finish(&g.files)
+    var name = zeroed([api.NAME_MAX]u8)
+    for i in 0..name.len { name[i] = 0xff }
+    expect(fs.save(g.volume, str(name[..]), "", false))
+    let row = &g.rows[0]
+    row.name[0] = '/'
+    row.name[1] = 0xff
+    g.query.path = str(row.name[..1])
+    g.query.prefix = str(row.name[1..2])
+    g.mutate = true
+    expect_equal(call(g, 0, row as i64, 1), 1)
+    expect(!g.mutate)
+    let id = fs.item(g.volume, str(name[..])).inode
+    expect_equal(fs.discard(g.volume, str(name[..]), id), 0)
+    expect_equal(api.entry(row).name, str(name[..]))
+    expect(!api.entry(row).directory)
+    row.directory = 2
+    expect_equal(api.entry(row).name, "")
+}
+
+// A short or read-only output fails before any slot changes, even if only one match exists.
+pub fn test_ranges(ctx: *Context) {
+    let g = guest(ctx)
+    defer fs.finish(&g.files)
+    expect(fs.save(g.volume, "/one", "", false))
+    expect_equal(list(g, "/", "o", 0, 0), 1)
+    let start = &g.query as i64
+    let out = &g.rows[0] as i64
+    let end = out + size_of([api.LIMIT]api.Row)
+    for bad in [0, -8, start + 1, end - 8, 0x7ffffffffffffff8] {
+        expect_equal(fs.native(&g.files, api.NR, bad, 0, out, 1, 0), -14)
+    }
+    for field in [&g.query.path as i64, &g.query.prefix as i64] {
+        let ptr = field as *i64
+        let old = ptr[0]
+        for bad in [0, -1, end, 0x7fffffffffffffff] {
+            ptr[0] = bad
+            expect_equal(call(g, 0, out, 1), -14)
+        }
+        ptr[0] = old
+        ptr[1] = -1
+        expect_equal(call(g, 0, out, 1), -22)
+        ptr[1] = if field == start { g.path.len } else { api.NAME_MAX + 1 }
+        expect_equal(call(g, 0, out, 1), -36)
+        ptr[1] = 1
+    }
+    for bad in [0, start, out + 1, 0x7fffffffffffffff] {
+        expect_equal(call(g, 0, bad, api.LIMIT), -14)
+    }
+    expect_equal(call(g, -1, out, 1), -22)
+    for n in [-1, api.LIMIT + 1, 0x7fffffffffffffff] { expect_equal(call(g, 0, out, n), -22) }
+    expect_equal(g.rows[0].length, 0u8)
+    expect_equal(call(g, 0, out, api.LIMIT), 1)
+    expect_equal(api.entry(&g.rows[0]).name, "one")
+}
+
+// The client catches bad page sizes and offsets locally before making a system call.
+pub fn test_client(ctx: *Context) {
+    let page = alloc_one(client.Page, ctx.mem)
+    var entries = zeroed([33]client.Entry)
+    expect_equal(client.list(page, "/", "", 0, entries[..]), -22)
+    expect_equal(client.list(page, "/", "", -1, entries[..1]), -22)
+    expect_equal(client.list(null, "/", "", 0, entries[..1]), -22)
+}

@@ -173,6 +173,32 @@ x86-64에서 색인과 연결 정보에 노드당 48바이트, 경로 버퍼와 
 프로세스당 5.5 KiB가 더 듭니다. [힙](memory.md)은 16 MiB 중 128 KiB를
 할당 상태 추적에 씁니다.
 
+### JX64 프로그램에서 한 페이지 읽기
+
+[목록 조회 클라이언트](../../src/client/catalog.jhp)는 재사용할
+`catalog.Page` 하나와 `catalog.Entry` 최대 32개를 담을 슬라이스를 받습니다.
+`catalog.list(&page, "examples", "gr", 0, entries[..])`는 `/examples` 아래에서
+바이트가 `gr`로 시작하는 이름을 찾습니다. `chdir`로 작업 디렉터리를 바꾼 뒤에도
+`examples`와 `/examples` 모두 볼륨 루트에서 출발합니다. 접두사가 빈 문자열이면
+모든 항목이 일치합니다.
+
+반환값은 일치하는 전체 항목 수 또는 음수 오류 코드입니다. 전체 수가 0부터
+시작하는 오프셋보다 크면 `min(entries.len, total - offset)`개를 읽고 그만큼
+오프셋을 늘립니다. 빈 슬라이스를 넘기면 전체 수만 받습니다. 이름은 호출자가
+제공한 페이지에 저장됩니다. 다음 호출에도 필요한 이름은 페이지를 재사용하기
+전에 복사하세요. 각 호출은 그 시점의 디렉터리를 조회합니다. 호출 사이에
+디렉터리가 바뀌면 이후 항목의 위치도 달라질 수 있습니다.
+
+[JX64 요청](../../src/api/catalog.jhp)에는 `files` 권한이 필요합니다.
+`0x4a580039`를 호출할 때 8바이트 경계에 정렬한 `Query`의 주소, 오프셋,
+출력 주소, 출력할 수 있는 행 수를 순서대로 넘깁니다. 길이가 명시된 경로와
+접두사는 각각 최대 4,095바이트와 255바이트입니다. 각 행은 길이 1바이트,
+디렉터리 여부 1바이트(0 또는 1), 나머지를 0으로 채운 이름 255바이트로
+구성됩니다. 페이지 하나의 크기는 8,224바이트입니다.
+[커널](../../src/fs/catalog.jhp)은 첫 행을 복사하기 전에 요청한 출력 범위
+전체를 검사합니다. 잘못된 메모리 매핑은 `-14`, 음수 오프셋이나 0~32 범위를
+벗어난 행 수는 `-22`를 반환합니다.
+
 ### 파일 시스템 성능 측정
 
 [호스트 벤치마크](../../tools/bench_fs.jhp)는 13바이트 모듈을 이름순 또는
@@ -256,5 +282,5 @@ Jihoop은 이 함수가 허용한 바이트 범위가 상한을 넘지 않고 �
 ```sh
 jihoop check --target uefi --lib --explain src/fs/bounds.jhp
 jihoop test fs/guest fs/compiler fs/exec fs/inherit fs/duplicate fs/poll
-jihoop test --offline -O3 fs
+jihoop test --offline -O3 fs replace catalog
 ```

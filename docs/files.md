@@ -170,6 +170,33 @@ On x86-64, the index and links add 48 bytes per node. Path storage and
 cursor state add 5.5 KiB per process. The [heap](memory.md) uses 128 KiB
 to track allocations in 16 MiB.
 
+### Read a page from a JX64 program
+
+The [catalog client](../src/client/catalog.jhp) takes a reusable
+`catalog.Page` and a slice of at most 32 `catalog.Entry` values.
+`catalog.list(&page, "examples", "gr", 0, entries[..])` finds names
+starting with the bytes `gr` in `/examples`. Both `examples` and
+`/examples` start from the volume root, even after `chdir`.
+An empty prefix matches every entry.
+
+The return value is the total number of matches or a negative error.
+If the total exceeds the zero-based offset, read up to
+`min(entries.len, total - offset)` slots and advance by that count.
+An empty slice requests only the total. Names borrow the caller's page
+until its next use. Copy any names you want to keep across calls.
+Each call sees the directory at that instant. Changes between calls can
+shift later entries.
+
+The [JX64 request](../src/api/catalog.jhp) requires `files`. Call
+`0x4a580039` with an eight-byte-aligned pointer to a `Query`, the
+offset, the output address and the row capacity. The counted path and
+prefix can contain at most 4,095 and 255 bytes respectively. Each row
+has a length byte, a directory flag (0 or 1) and 255 bytes of name
+storage with zero padding. A full page occupies 8,224 bytes. The
+[kernel](../src/fs/catalog.jhp) validates the entire requested output
+range before copying any rows. An invalid mapping returns `-14`.
+A negative offset or capacity outside 0 through 32 returns `-22`.
+
 ### Measure the filesystem
 
 The [host benchmark](../tools/bench_fs.jhp) creates 13-byte modules in
@@ -251,5 +278,5 @@ Run the host checks from the repository root.
 ```sh
 jihoop check --target uefi --lib --explain src/fs/bounds.jhp
 jihoop test fs/guest fs/compiler fs/exec fs/inherit fs/duplicate fs/poll
-jihoop test --offline -O3 fs
+jihoop test --offline -O3 fs replace catalog
 ```

@@ -4,6 +4,7 @@ import libjihoop.kernel
 import libjihoop.jihoox as jx
 import libjihoop.platform { os_open, os_close, os_clock_ns }
 import "../../src/client/file.jhp" as file
+import "../../src/client/catalog.jhp" as catalog
 
 fn main() -> i64 {
     let use = kernel.services()
@@ -11,6 +12,12 @@ fn main() -> i64 {
     // an empty original, so an authorized check reports a conflict.
     let expected = if use.files { -11 } else { -13 }
     if file.save("/hello", true, "", "") != expected { return 10 }
+    var page = zeroed(catalog.Page)
+    var rows = zeroed([1]catalog.Entry)
+    let n = catalog.list(&page, "examples", "services.jhp", 0, rows[..])
+    if use.files {
+        if n < 1 || rows[0].name != "services.jhp" || rows[0].directory { return 11 }
+    } else if n != -13 { return 11 }
     // Workspace jobs belong to the prompt, even when this file runs with all services.
     if syscall(jx.NR_JOBS) != -13 || kernel.named("build").status() != kernel.Missing { return 1 }
     if !use.console {
