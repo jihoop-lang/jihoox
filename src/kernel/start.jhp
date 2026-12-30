@@ -107,6 +107,7 @@ include "init.jhp"
 include "jobs.jhp"
 include "job_service.jhp"
 include "workspace.jhp"
+include "files.jhp"
 include "source.jhp"
 
 fn kernel_main(context: *u8) -> never {

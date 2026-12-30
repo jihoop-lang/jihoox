@@ -1,0 +1,104 @@
+fn directory(k: *Kernel, w: *Workspace, path: str) {
+    let log = &k.log
+    let entries = w.matches.items[..]
+    let n = fs.list(k.disk, path, entries)
+    if n < 0 { problem(log, "Directory not found.\n"); return }
+    if n == 0 { note(log, "Empty directory.\n") }
+    for i in 0..n {
+        if i >= entries.len { note(log, "More entries omitted.\n"); break }
+        let entry = entries[i]
+        if entry.directory { styled(log, entry.name, fb.RUN); styled(log, "/\n", fb.RUN) }
+        else { write(log, entry.name); write(log, "\n") }
+    }
+}
+
+fn file_command(k: *Kernel, w: *Workspace, name: str, path: str) {
+    let log = &k.log
+    let s = &w.state
+    if name == ":ls" { directory(k, w, if path == "" { "/" } else { path }); return }
+    if name == ":run" { run_file(k, if path == "" { "/examples/greet.jhp" } else { path }); return }
+    if path == "" { problem(log, "Enter a file name after the command.\n"); return }
+    if name == ":stat" { show_item(k, path); return }
+    if name == ":mkdir" { file_result(log, fs.make_dir(k.disk, path), "Directory created.\n"); return }
+    if name == ":rm" { remove_item(k, path); return }
+    if name == ":cp" || name == ":mv" {
+        let paths = commands.pair(path)
+        if paths.source == "" || paths.dest == "" {
+            problem(log, "Use :cp source -> destination or :mv source -> destination.\n")
+            return
+        }
+        let status = fs.transfer(k.disk, paths.source, paths.dest, name == ":mv")
+        file_result(log, status, if name == ":mv" { "Moved.\n" } else { "Copied.\n" })
+        return
+    }
+    if name == ":edit" { edit_file(k, w, path); return }
+    if name == ":save" {
+        let code = session.saved(s)
+        if code.len == 0 { note(log, "No declarations to save.\n") }
+        else if fs.regular(k.disk, path) { problem(log, "File exists. Choose another name or use :edit.\n") }
+        else if fs.save(k.disk, path, code, false) { note(log, "Saved in RAM.\n") }
+        else { problem(log, "Cannot create this file.\n") }
+        return
+    }
+    if !fs.regular(k.disk, path) { problem(log, "File not found.\n"); return }
+    if name == ":inspect" { inspect_image(log, fs.file(k.disk, path)); return }
+    let text = str(fs.file(k.disk, path))
+    if text.len > 65536 { problem(log, "File is larger than 64 KiB.\n"); return }
+    for byte in text {
+        if byte < 32 && byte != 9 && byte != 10 && byte != 13 {
+            problem(log, "This is not a text file.\n")
+            return
+        }
+    }
+    if name == ":cat" { write(log, text) }
+    else if name == ":load" {
+        evaluate(k, s, session.left(text), true)
+        session.cancel(s)
+    }
+}
+
+fn file_result(log: *Log, status: i64, success: str) {
+    if status == 0 { note(log, success); return }
+    if status == -2 { problem(log, "Path not found. Check the parent directory.\n") }
+    else if status == -11 { problem(log, "File replaced. Nothing removed.\n") }
+    else if status == -16 { problem(log, "Directory is in use or reserved.\n") }
+    else if status == -17 { problem(log, "Destination exists. Choose a new name.\n") }
+    else if status == -20 { problem(log, "Not a directory.\n") }
+    else if status == -21 { problem(log, "Only regular files can be copied.\n") }
+    else if status == -28 { problem(log, "RAM disk full.\n") }
+    else if status == -36 { problem(log, "Path or name too long.\n") }
+    else if status == -39 { problem(log, "Directory is not empty.\n") }
+    else { problem(log, "Invalid path or move into the same tree.\n") }
+}
+
+fn show_item(k: *Kernel, path: str) {
+    let log = &k.log
+    let info = fs.item(k.disk, path)
+    if info.inode == 0 { problem(log, "Path not found.\n"); return }
+    if info.directory { styled(log, "Directory", fb.RUN) }
+    else {
+        styled(log, "File   ", fb.RUN)
+        number(log, info.bytes)
+        write(log, " bytes")
+    }
+    write(log, "   inode ")
+    number(log, info.inode)
+    write(log, "   mode ")
+    for i in 0..3 { number(log, (info.mode >> (6 - i * 3)) & 7) }
+    write(log, "\n")
+}
+
+fn remove_item(k: *Kernel, path: str) {
+    let log = &k.log
+    let info = fs.item(k.disk, path)
+    if info.inode == 0 { problem(log, "Path not found.\n"); return }
+    styled(log, if info.directory { "Remove directory " } else { "Remove file " }, fb.VALUE)
+    write(log, path)
+    write(log, "? [y/N] ")
+    var reply = zeroed(line.Line)
+    if terminal.edit(log, &k.input, &reply, null) != 10 || !commands.confirm(line.text(&reply)) {
+        note(log, "Removal cancelled.\n")
+        return
+    }
+    file_result(log, fs.discard(k.disk, path, info.inode), "Removed.\n")
+}

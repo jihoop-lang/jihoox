@@ -103,6 +103,26 @@ before you open a new file.
 To start every boot with your program, put it at `root/main.jhp` in the
 host checkout and [rebuild the volume](../README.md#boot-from-the-workspace).
 
+## Organize project files
+
+Try a program under a new name. Press **Tab** on either side of the arrow
+to complete an existing path. The destination is a new name, including the
+file name when copying into a directory.
+
+```text
+:mkdir my project
+:cp /examples/hello.jhp -> my project/main.jhp
+:mv my project -> demo
+:stat demo/main.jhp
+:run demo/main.jhp
+```
+
+Use one space on each side of `->`. Other spaces are part of the names.
+Neither command overwrites a destination. A copy keeps the execute bits.
+To clean up, enter `:rm demo/main.jhp` and then `:rm demo`. Confirm each
+with `y` and Enter. Enter alone cancels. Removal never descends into a
+directory.
+
 ## Run jobs in the background
 
 Start a kernel rebuild, then use the same prompt while it runs.
@@ -196,6 +216,9 @@ each has switched tasks.
 | `:save path` | Write retained declarations to a new RAM file. An existing file is left intact. |
 | `:load path` | Check and add declarations from a file. Use `:run` for programs with `main`. |
 | `:ls [directory]`, `:cat path` | List up to 128 entries or read a text file up to 64 KiB. Paths start at the guest root. Spaces inside a name need no quotes. |
+| `:mkdir path`, `:stat path` | Create one directory or show type, size, inode and mode. |
+| `:cp old -> new`, `:mv old -> new` | Copy a file or move a file or directory to an unused name. |
+| `:rm path` | Ask before removing a file or an empty directory. |
 | `:edit path.jhp` | Open or create a source file. |
 | `:inspect path` | Show an executable's format and requested services. |
 | `:run [path]` | Launch a source file or executable. The default is `/examples/greet.jhp`. |

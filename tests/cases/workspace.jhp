@@ -57,7 +57,7 @@ pub fn test_commands() {
     l = zeroed(line.Line)
     expect(line.insert(&l, ":r"))
     cmd.complete(null, &s, &l, &matches)
-    expect_equal(matches.count, 2)
+    expect_equal(matches.count, 3)
     line.edit(&l, 'u')
     cmd.complete(null, &s, &l, &matches)
     expect_equal(line.text(&l), ":run ")
@@ -497,4 +497,61 @@ pub fn test_search() {
     for i in 0..2 { line.browse(&h, &l, false) }
     expect_equal(line.text(&l), "twi")
     expect_equal(l.cursor, 2)
+}
+
+// Copy a binary program without replacing a name. Moves follow the original
+// inode, and a stale confirmation cannot delete a new version of the file.
+pub fn test_files(ctx: *Context) {
+    let image = clone(u8, ctx.mem, "JXFS\x01\0\0\0\x01\0\0\0\x06\0\0\0\x03\0\0\0/bin/xa\0b")
+    let disk = fs.mount(image.data, image.len, alloc(ctx.mem, 65536), 65536)
+    expect(disk != null)
+    expect_equal(fs.make_dir(disk, "my projects/"), 0)
+    expect_equal(fs.make_dir(disk, "my projects"), -17)
+    expect_equal(fs.make_dir(disk, "absent/path"), -2)
+    expect_equal(fs.make_dir(disk, "bad\0name"), -22)
+    expect_equal(fs.transfer(disk, "/bin/x", "my projects/y", false), 0)
+    let copy = fs.item(disk, "my projects/y")
+    expect_equal(copy.mode, 0o755)
+    expect_equal(copy.bytes, 3)
+    expect(copy.inode != fs.item(disk, "bin/x").inode)
+    expect_equal(fs.transfer(disk, "bin/x", "my projects/y", true), -17)
+    expect_equal(fs.transfer(disk, "bin/x", "my projects/y", false), -17)
+    expect(fs.save(disk, "bin/x", "new", true))
+    expect_equal(str(fs.file(disk, "my projects/y")), "a\0b")
+    expect_equal(fs.transfer(disk, "my projects", "my projects/sub", true), -22)
+    expect_equal(fs.transfer(disk, "my projects", "dest", false), -21)
+    expect_equal(fs.transfer(disk, "my projects", "dest", true), 0)
+    expect_equal(fs.item(disk, "/dest/y").inode, copy.inode)
+    let dir = fs.item(disk, "/dest")
+    expect(dir.directory)
+    expect_equal(fs.discard(disk, "dest", dir.inode), -39)
+    expect_equal(fs.discard(disk, "/", fs.item(disk, "/").inode), -16)
+    expect(fs.save(disk, "dest/y", "", true))
+    expect_equal(fs.discard(disk, "dest/y", copy.inode), -11)
+    expect(fs.regular(disk, "dest/y"))
+    expect_equal(fs.discard(disk, "dest/y", fs.item(disk, "dest/y").inode), 0)
+    expect_equal(fs.discard(disk, "dest", dir.inode), 0)
+    expect_equal(fs.item(disk, "dest").inode, 0)
+}
+
+// Split two paths at a single spaced arrow and complete either side independently.
+pub fn test_destinations(ctx: *Context) {
+    let pair = cmd.pair("  old->name  ->  new name")
+    expect_equal(pair.source, "old->name")
+    expect_equal(pair.dest, "new name")
+    expect_equal(cmd.pair("x -> y -> z").source, "")
+    expect_equal(cmd.pair("one").source, "")
+    let image = clone(u8, ctx.mem, "JXFS\x01\0\0\0\0\0\0\0")
+    let disk = fs.mount(image.data, image.len, alloc(ctx.mem, 65536), 65536)
+    expect(disk != null && fs.make_dir(disk, "project") == 0)
+    expect(fs.save(disk, "program", "", false))
+    var s = zeroed(session.Session)
+    var matches = zeroed(cmd.Matches)
+    for step in [[":cp prog", ":cp program"], [":mv program -> pr", ":mv program -> project/"],
+            [":cp program -> ", ":cp program -> project/"], [":mkdir pr", ":mkdir project/"]] {
+        var l = zeroed(line.Line)
+        expect(line.insert(&l, step[0]))
+        cmd.complete(disk, &s, &l, &matches)
+        expect_equal(line.text(&l), step[1])
+    }
 }

@@ -38,6 +38,10 @@ fn help(log: *Log) {
     write(log, "  :show   :undo  :reset     Manage declarations\n\n")
     styled(log, "Files in RAM\n", fb.RUN)
     write(log, "  :ls [dir]  :cat file      Browse the RAM disk\n")
+    write(log, "  :mkdir dir  :stat path    Create a directory or inspect a name\n")
+    write(log, "  :cp old -> new            Copy a file to a new name\n")
+    write(log, "  :mv old -> new            Move a file or directory\n")
+    write(log, "  :rm path                  Remove a file or empty directory after confirmation\n")
     write(log, "  :save file  :load file    Keep or load declarations\n")
     write(log, "  :edit file.jhp            Open a source file\n")
     write(log, "  :inspect file             Show image format and services\n")
@@ -115,20 +119,6 @@ fn evaluate(k: *Kernel, s: *session.Session, code: str, loaded: bool) {
     }
 }
 
-fn directory(k: *Kernel, w: *Workspace, path: str) {
-    let log = &k.log
-    let entries = w.matches.items[..]
-    let n = fs.list(k.disk, path, entries)
-    if n < 0 { problem(log, "Directory not found.\n"); return }
-    if n == 0 { note(log, "Empty directory.\n") }
-    for i in 0..n {
-        if i >= entries.len { note(log, "More entries omitted.\n"); break }
-        let entry = entries[i]
-        if entry.directory { styled(log, entry.name, fb.RUN); styled(log, "/\n", fb.RUN) }
-        else { write(log, entry.name); write(log, "\n") }
-    }
-}
-
 fn inspect_image(log: *Log, bytes: []u8) {
     let info = describe(bytes)
     if info.entry == 0 { problem(log, "Not a valid executable.\n"); return }
@@ -175,38 +165,6 @@ fn run_file(k: *Kernel, path: str) {
         note(&k.log, "Exit status ")
         number(&k.log, status)
         write(&k.log, "\n")
-    }
-}
-
-fn file_command(k: *Kernel, w: *Workspace, name: str, path: str) {
-    let log = &k.log
-    let s = &w.state
-    if name == ":ls" { directory(k, w, if path == "" { "/" } else { path }); return }
-    if name == ":run" { run_file(k, if path == "" { "/examples/greet.jhp" } else { path }); return }
-    if path == "" { problem(log, "Enter a file name after the command.\n"); return }
-    if name == ":edit" { edit_file(k, w, path); return }
-    if name == ":save" {
-        let code = session.saved(s)
-        if code.len == 0 { note(log, "No declarations to save.\n") }
-        else if fs.regular(k.disk, path) { problem(log, "File exists. Choose another name or use :edit.\n") }
-        else if fs.save(k.disk, path, code, false) { note(log, "Saved in RAM.\n") }
-        else { problem(log, "Cannot create this file.\n") }
-        return
-    }
-    if !fs.regular(k.disk, path) { problem(log, "File not found.\n"); return }
-    if name == ":inspect" { inspect_image(log, fs.file(k.disk, path)); return }
-    let text = str(fs.file(k.disk, path))
-    if text.len > 65536 { problem(log, "File is larger than 64 KiB.\n"); return }
-    for byte in text {
-        if byte < 32 && byte != 9 && byte != 10 && byte != 13 {
-            problem(log, "This is not a text file.\n")
-            return
-        }
-    }
-    if name == ":cat" { write(log, text) }
-    else if name == ":load" {
-        evaluate(k, s, session.left(text), true)
-        session.cancel(s)
     }
 }
 

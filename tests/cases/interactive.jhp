@@ -243,7 +243,25 @@ fn project(ctx: *Context, vm: *Session) -> bool {
     contains(vm.log, "PASS  cleanup/tree") && contains(vm.log, "Built out/bin/answer") && send(ctx, vm, "y\r")
 }
 
-type Script = Keyboard | Jobs | Project
+fn files(ctx: *Context, vm: *Session) -> bool {
+    if !await_text(ctx, vm, "jihoox> ") { return false }
+    if !serial(ctx, vm, [
+            [":mkdir my project\r", "Directory created."],
+            [":cp /hello -> my pr\tanswer\r", "Copied."],
+            [":stat my project/answer\r", "mode 7"],
+            [":mv my project -> demo\r", "Moved."],
+            [":run demo/answer\r", "Exit status 42"],
+            [":cp /hello -> demo/answer\r", "Destination exists."],
+            [":rm demo\r", "[y/N] "], ["y\r", "Directory is not empty."],
+            [":rm demo/answer\r", "[y/N] "], ["\r", "Removal cancelled."],
+            [":rm demo/answer\r", "[y/N] "], ["y\r", "Removed."],
+            [":rm demo\r", "[y/N] "], ["yes\r", "Removed."],
+            [":stat demo\r", "Path not found."],
+            [":shutdown\r", "[y/N] "]]) { return false }
+    send(ctx, vm, "y\r")
+}
+
+type Script = Keyboard | Jobs | Project | Files
 
 fn boot(ctx: *Context, devices: media.Devices, script: Script) {
     let background = script != Keyboard
@@ -276,7 +294,8 @@ fn boot(ctx: *Context, devices: media.Devices, script: Script) {
     expect_equal(process.start(ctx.mem, &cmd, &vm.child), 0)
     os_close(input.read_fd)
     os_close(cmd.stdout)
-    let passed = if script == Project { project(ctx, &vm) }
+    let passed = if script == Files { files(ctx, &vm) }
+    else if script == Project { project(ctx, &vm) }
     else if script == Jobs { jobs(ctx, &vm) } else { exercise(ctx, &vm, devices) }
     var status = zeroed(process.Exit)
     // Never quit via the monitor on success. Leave reboots enabled so
@@ -320,4 +339,10 @@ pub fn test_jobs(ctx: *Context) {
 // Test a project, build it and run the JX64 output using Jihoop expressions.
 pub fn test_project(ctx: *Context) {
     boot(ctx, media.Ps2, Project)
+}
+
+
+// Use paths with spaces, run a copied executable and confirm only empty directory removal.
+pub fn test_files(ctx: *Context) {
+    boot(ctx, media.Ps2, Files)
 }

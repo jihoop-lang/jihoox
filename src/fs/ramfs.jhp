@@ -248,10 +248,9 @@ pub fn regular(v: *Volume, path: str) -> bool {
 }
 
 fn target(at: Location, replace: bool) -> bool {
-    if at.error != 0 || at.trailing || at.leaf.len == 0 { return false }
+    if at.error != 0 || at.trailing { return false }
     if at.node != null && (!replace || !regular_node(at.node)) { return false }
-    for byte in at.leaf { if byte == 0 { return false } }
-    true
+    valid_name(at)
 }
 
 // Check the name and parent before opening a new editor buffer. No
@@ -267,13 +266,17 @@ pub fn save(v: *Volume, path: str, data: []u8, replace: bool) -> bool {
     if v == null || data.len > FILE_MAX { return false }
     let at = walk(&v.root, path, null)
     if !target(at, replace) { return false }
+    let mode = if at.node == null { OS_REGULAR | 0o644 } else { at.node.mode }
+    install(v, at, data, mode)
+}
+
+fn install(v: *Volume, at: Location, data: []u8, mode: i64) -> bool {
     var payload: *u8 = null
     if data.len > 0 {
         payload = heap.alloc(v.mem, data.len)
         if payload == null { return false }
         copy_into(slice_from(payload, data.len), data);
     }
-    let mode = if at.node == null { OS_REGULAR | 0o644 } else { at.node.mode }
     let n = create(v, at.dir, at.leaf, mode)
     if n == null {
         if payload != null { heap.free(v.mem, payload); }
@@ -284,6 +287,63 @@ pub fn save(v: *Volume, path: str, data: []u8, replace: bool) -> bool {
     n.capacity = data.len
     if at.node != null { remove(v, at.node) }
     true
+}
+
+// The prompt uses paths relative to the root. Resolve all names and commit
+// each change under the same lock as guest file operations.
+pub struct Item { inode: i64, directory: bool, mode: i64, bytes: i64 }
+
+pub fn item(v: *Volume, path: str) -> Item {
+    if v == null { return zeroed(Item) }
+    let n = walk(&v.root, path, null).node
+    if n == null { return zeroed(Item) }
+    Item { inode: n.inode, directory: directory(n), mode: n.mode & 0o777, bytes: n.len }
+}
+
+fn valid_name(at: Location) -> bool {
+    if at.leaf.len == 0 { return false }
+    for byte in at.leaf { if byte == 0 { return false } }
+    true
+}
+
+pub fn make_dir(v: *Volume, path: str) -> i64 {
+    if v == null { return -22 }
+    let at = walk(&v.root, path, null)
+    if at.error != 0 { return at.error }
+    if at.node != null { return -17 }
+    if !valid_name(at) { return -22 }
+    if create(v, at.dir, at.leaf, OS_DIRECTORY | 0o755) == null { return -28 }
+    0
+}
+
+// Never overwrite a destination. A copy owns its bytes independently and
+// preserves the source's mode, including executable bits.
+pub fn transfer(v: *Volume, from: str, to: str, move: bool) -> i64 {
+    if v == null { return -22 }
+    let src = walk(&v.root, from, null)
+    if src.error != 0 { return src.error }
+    if src.node == null { return -2 }
+    if src.leaf.len == 0 { return -16 }
+    let dst = walk(&v.root, to, null)
+    if dst.error != 0 { return dst.error }
+    if dst.node != null { return -17 }
+    if !valid_name(dst) { return -22 }
+    if move { return move_at(v, src, dst, RENAME_NOREPLACE) }
+    if directory(src.node) { return -21 }
+    if dst.trailing { return -20 }
+    if !install(v, dst, contents(src.node), src.node.mode) { return -28 }
+    0
+}
+
+// Input can yield the kernel lock. Refuse to remove a file which replaced
+// the selected one while the user was answering the confirmation prompt.
+pub fn discard(v: *Volume, path: str, expected: i64) -> i64 {
+    if v == null { return -22 }
+    let at = walk(&v.root, path, null)
+    if at.error != 0 { return at.error }
+    if at.node == null { return -2 }
+    if at.node.inode != expected { return -11 }
+    unlink_at(v, at, if directory(at.node) { 0x200 } else { 0 })
 }
 
 // JX and ELF share the same open files. Keep the Linux numbers and

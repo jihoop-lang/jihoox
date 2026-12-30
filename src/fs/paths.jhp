@@ -50,7 +50,10 @@ fn mkdir(p: *Process, dirfd: i64, address: i64, mode: i64) -> i64 {
 
 fn unlink(p: *Process, dirfd: i64, address: i64, flags: i64) -> i64 {
     if flags != 0 && flags != 0x200 { return -22 } // AT_REMOVEDIR
-    let at = locate(p, dirfd, address)
+    unlink_at(p.volume, locate(p, dirfd, address), flags)
+}
+
+fn unlink_at(v: *Volume, at: Location, flags: i64) -> i64 {
     if at.error != 0 { return at.error }
     let n = at.node
     if n == null { return -2 }
@@ -59,7 +62,7 @@ fn unlink(p: *Process, dirfd: i64, address: i64, flags: i64) -> i64 {
         if at.leaf.len == 0 || n.refs != 0 { return -16 }
         if n.first != null { return -39 }
     } else if directory(n) { return -21 }
-    remove(p.volume, n)
+    remove(v, n)
     0
 }
 
@@ -86,7 +89,11 @@ fn rename(p: *Process, from: i64, source: i64, to: i64, dest: i64, flags: i64) -
     if src.leaf.len == 0 { return -16 } // Root, . or ..
     let tree = directory(src.node)
     if tree && flags == 0 { return -21 }
-    let dst = locate(p, to, dest)
+    move_at(p.volume, src, locate(p, to, dest), flags)
+}
+
+fn move_at(v: *Volume, src: Location, dst: Location, flags: i64) -> i64 {
+    let tree = directory(src.node)
     if dst.error != 0 { return dst.error }
     if dst.leaf.len == 0 { return -16 }
     if dst.trailing && !tree { return -20 }
@@ -100,9 +107,10 @@ fn rename(p: *Process, from: i64, source: i64, to: i64, dest: i64, flags: i64) -
         return exchange_nodes(src.node, dst.node)
     }
     if dst.node != null && directory(dst.node) { return -21 }
-    if !set_name(src.node, dst.leaf) { return -36 }
-    if dst.node != null { remove(p.volume, dst.node) }
+    if dst.leaf.len > archive.NAME_MAX { return -36 }
+    if dst.node != null { remove(v, dst.node) }
     detach(src.node)
+    set_name(src.node, dst.leaf);
     attach(src.node, dst.dir)
     0
 }
