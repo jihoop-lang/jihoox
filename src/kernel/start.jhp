@@ -37,17 +37,17 @@ import "../memory/physical.jhp" as phys
 import "../process/user.jhp" as user
 import "schedule.jhp" as sched
 import "terminal.jhp" as terminal
-import "line.jhp" as line
-import "dubeol.jhp" as dubeol
+import "../ui/line.jhp" as line
+import "../ui/dubeol.jhp" as dubeol
 import "session.jhp" as session
 import "commands.jhp" as commands
 import "browse.jhp" as browse
 import "invocation.jhp" as invocation
 import "commands.jhp" { JOB_SLOTS }
-import "editor.jhp" as editor
-import "editor/prompt.jhp" as edit_prompt
-import "editor/target.jhp" as edit_target
-import "syntax.jhp" as syntax
+import "../ui/editor.jhp" as editor
+import "../ui/editor/prompt.jhp" as edit_prompt
+import "edit_target.jhp" as edit_target
+import "../ui/syntax.jhp" as syntax
 import std.bytes { IntBuffer, format_int_text, copy_into }
 import std.repl as repl
 import "log.jhp" { Log, write, styled, transcript, number, hex, panic, emergency }

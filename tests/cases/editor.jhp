@@ -4,13 +4,13 @@ import std.slice { clone }
 import std.bytes { copy_into }
 import std.repl as repl
 import "../../src/fs/ramfs.jhp" as fs
-import "../../src/kernel/editor/target.jhp" as target
-import "../../src/kernel/editor/prompt.jhp" as prompt
+import "../../src/kernel/edit_target.jhp" as target
+import "../../src/ui/editor/prompt.jhp" as prompt
 import std.testing { expect, expect_equal }
 import "../../src/drivers/keys.jhp" as keys
-import "../../src/kernel/editor.jhp" as ed
-import "../../src/kernel/search.jhp" as search
-import "../../src/kernel/syntax.jhp" as syntax
+import "../../src/ui/editor.jhp" as ed
+import "../../src/ui/search.jhp" as search
+import "../../src/ui/syntax.jhp" as syntax
 import "../../src/drivers/framebuffer.jhp" as fb
 
 const OVERSIZED = ed.CAPACITY + 1

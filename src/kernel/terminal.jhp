@@ -8,8 +8,8 @@ import "../drivers/framebuffer.jhp" as fb
 import "../drivers/serial.jhp" as serial
 import "../arch/x86_64/cpu.jhp" as cpu
 import "log.jhp" { Log }
-import "line.jhp" as line
-import "syntax.jhp" as syntax
+import "../ui/line.jhp" as line
+import "../ui/syntax.jhp" as syntax
 import "tty.jhp" as tty
 
 const CAPACITY = 513

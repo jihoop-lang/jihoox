@@ -4,7 +4,7 @@
 import libjihoop.jihoox as jx
 import std.bytes { ascii_space }
 import "session.jhp" { trim }
-import "line.jhp" { WIDTH }
+import "../ui/line.jhp" { WIDTH }
 
 const MAX = jx.LAUNCH_WORDS - 1
 

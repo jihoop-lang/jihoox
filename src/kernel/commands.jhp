@@ -4,7 +4,7 @@ import std.bytes { ascii_space, copy_into, IntBuffer, format_int_text }
 import std.repl as repl
 import "session.jhp" { left, trim }
 import "session.jhp" as session
-import "line.jhp" as line
+import "../ui/line.jhp" as line
 import "invocation.jhp" as invocation
 import "bindings.jhp" as bindings
 pub import "bindings.jhp" { JOB_SLOTS }

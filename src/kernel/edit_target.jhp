@@ -1,5 +1,6 @@
+pub import "../ui/document.jhp" { source }
 import std.bytes { ascii_digit }
-import "../../fs/ramfs.jhp" as fs
+import "../fs/ramfs.jhp" as fs
 
 pub struct Target { path: str, location: str, exists: bool }
 
@@ -25,8 +26,4 @@ pub fn resolve(disk: *fs.Volume, name: str) -> Target {
         path = path[..at]
     }
     Target { path: name, location: "", exists: false }
-}
-
-pub fn source(path: str) -> bool {
-    path.len >= 4 && path[path.len - 4..] == ".jhp"
 }

@@ -1,0 +1,42 @@
+// Jihoox raw reads return at most one key. With a four-byte buffer on
+// a fresh raw reader, a complete navigation sequence fits in one read.
+// The private numeric codes never appear as the first byte of UTF-8.
+import std.bytes { copy_into }
+import "../text.jhp" as cells
+
+pub const LEFT: u8 = 128
+pub const RIGHT: u8 = 129
+pub const UP: u8 = 130
+pub const DOWN: u8 = 131
+pub const HOME: u8 = 132
+pub const END: u8 = 133
+pub const DELETE: u8 = 134
+pub const PAGE_UP: u8 = 135
+pub const PAGE_DOWN: u8 = 136
+pub const TEXT: u8 = 137
+
+const NAVIGATION: [9]str = ["\x1b[D", "\x1b[C", "\x1b[A", "\x1b[B", "\x1b[H", "\x1b[F", "\x1b[3~", "\x1b[5~", "\x1b[6~"]
+
+pub fn encode(ch: u8, out: [var]u8) -> i64 {
+    if ch == 0 || out.len == 0 { return 0 }
+    if ch < 128 {
+        out[0] = if ch == 10 { 13u8 } else { ch }
+        return 1
+    }
+    let index = ch as i64 - LEFT as i64
+    if index < 0 || index >= NAVIGATION.len { return 0 }
+    let bytes = NAVIGATION[index]
+    if !copy_into(out, bytes) { return 0 }
+    bytes.len
+}
+
+pub fn decode(data: str) -> u8 {
+    if data.len == 1 && data[0] < 128 {
+        return if data[0] == 13 { 10u8 } else { data[0] }
+    }
+    if data.len < 3 || data.len > 4 { return 0 }
+    if data[0] == 27 {
+        for i, code in NAVIGATION { if code == data { return LEFT + (i as u8) } }
+    } else if data.len == 3 && data[0] >= 128 && cells.printable(data) { return TEXT }
+    0
+}

@@ -4,7 +4,7 @@
 import std.arena { arena, alloc_one, alloc_slice, release }
 import std.bytes { copy_into }
 import std.time { monotonic_ns }
-import "../src/kernel/editor.jhp" as ed
+import "../src/ui/editor.jhp" as ed
 import "../src/drivers/keys.jhp" as keys
 
 const MOVES = 2048

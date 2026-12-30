@@ -1,8 +1,8 @@
 import std.testing { expect, expect_equal }
 import std.option { value_or }
 import std.text { index_of }
-import "../../src/kernel/search.jhp" as search
-import "../../src/kernel/line.jhp" { WIDTH }
+import "../../src/ui/search.jhp" as search
+import "../../src/ui/line.jhp" { WIDTH }
 
 const TOO_LONG = WIDTH + 1
 

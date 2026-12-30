@@ -1,12 +1,12 @@
-// A source buffer belongs to init, including the original version. Running
-// the file can change or unlink it, so no borrowed inode survives a run.
+// The editor owns its text and its last saved version. File operations
+// must compare that version with the current bytes before replacing it.
 import std.bytes { ascii_digit, copy_into, move_within }
 import std.repl as repl
-import "../drivers/keys.jhp" as keys
+import "../api/keys.jhp" as keys
 import "../text.jhp" as cells
 import "search.jhp" as search
 
-pub const CAPACITY = 65536
+pub import "document.jhp" { CAPACITY, editable, advance }
 const DEPTH = 256
 const BYTES = 131072 // Both versions of a 64 KiB file
 
@@ -61,23 +61,6 @@ pub fn open(b: *Buffer, data: str, exists: bool) -> bool {
 
 pub fn plain(b: *Buffer) -> bool { b.plain }
 
-pub fn editable(data: str) -> bool {
-    if data.len > CAPACITY { return false }
-    var i = 0
-    while i >= 0 && i < data.len {
-        let ch = data[i]
-        if ch < 128 {
-            if ch != 10 && ch != 9 && (ch < 32 || ch > 126) { return false }
-            i += 1
-        } else {
-            let end = cells.next(data, i)
-            if end <= i || end > data.len || !cells.printable(data[i..end]) { return false }
-            i = end
-        }
-    }
-    i == data.len
-}
-
 pub fn load(b: *Buffer, data: str, exists: bool, plain: bool) -> bool {
     if !editable(data) { return false }
     if !copy_into(b.data[..], data) { return false }
@@ -112,11 +95,6 @@ fn end(s: str, at: i64) -> i64 {
 
 // For validated source, every non-ASCII scalar occupies two cells.
 // Charge both to its leading byte so token and column scans agree.
-pub fn advance(col: i64, ch: u8) -> i64 {
-    if ch < 128 { return if ch == 9 { col + 4 - (col & 3) } else { col + 1 } }
-    if (ch & 0xc0) == 0x80 { col } else { col + 2 }
-}
-
 fn column(s: str, start: i64, at: i64) -> i64 {
     var col = 0
     for i in start..at {

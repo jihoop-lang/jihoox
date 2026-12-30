@@ -1,7 +1,7 @@
 import std.bytes { copy_into }
 import std.testing { expect, expect_equal, fail }
 import std.utf8 { decode_slice }
-import "../../src/kernel/dubeol.jhp" as dubeol
+import "../../src/ui/dubeol.jhp" as dubeol
 
 fn step(input: *dubeol.Input, key: u8, handled: bool, remove: i64, text: str) {
     let change = dubeol.press(input, key)

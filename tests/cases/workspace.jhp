@@ -5,7 +5,7 @@ import std.slice { clone }
 import "../../src/fs/ramfs.jhp" as fs
 import "../../tools/media.jhp" { toolchain_lib }
 import "../../src/drivers/keys.jhp" as keys
-import "../../src/kernel/line.jhp" as line
+import "../../src/ui/line.jhp" as line
 import "../../src/kernel/session.jhp" as session
 import "../../src/kernel/commands.jhp" as cmd
 import "../../src/kernel/bindings.jhp" as bindings

@@ -1,5 +1,6 @@
 // x86-64 terminal requests used by std.terminal. Each program keeps its
 // own saved settings. An interrupted program cannot leave init in raw mode.
+pub import "../api/keys.jhp" { encode }
 import std.bytes { copy_bytes, copy_into }
 import libjihoop.termios as term
 import "../drivers/keys.jhp" as keys
@@ -58,18 +59,4 @@ pub fn read_key(q: *keys.Keys, out: [var]u8) -> i64 {
     let text = keys.text(q)
     if !copy_into(out, text) { return 0 }
     text.len
-}
-
-pub fn encode(ch: u8, out: [var]u8) -> i64 {
-    if ch == 0 || out.len == 0 { return 0 }
-    if ch < 128 {
-        out[0] = if ch == 10 { 13u8 } else { ch }
-        return 1
-    }
-    let sequences = ["\x1b[D", "\x1b[C", "\x1b[A", "\x1b[B", "\x1b[H", "\x1b[F", "\x1b[3~", "\x1b[5~", "\x1b[6~"]
-    let index = ch as i64 - keys.LEFT as i64
-    if index < 0 || index >= sequences.len { return 0 }
-    let bytes = str(sequences[index])
-    if !copy_into(out, bytes) { return 0 }
-    bytes.len
 }

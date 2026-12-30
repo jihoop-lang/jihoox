@@ -1,3 +1,4 @@
+import "../../src/api/keys.jhp" as raw
 import std.testing { expect, expect_equal }
 import libjihoop.termios as term
 import "../../src/kernel/tty.jhp" as tty
@@ -124,4 +125,21 @@ pub fn test_hangul() {
         expect_equal(str(out[..3]), expected)
     }
     expect_equal(tty.read_key(&q, out[..]), 0)
+}
+
+// A complete raw read is unambiguous even for a lone Esc or Korean text.
+pub fn test_decode() {
+    var out = zeroed([4]u8)
+    for i in 1..137 {
+        let ch = i as u8
+        let n = tty.encode(ch, out[..])
+        expect(n > 0 && n <= out.len)
+        if n > 0 && n <= out.len {
+            expect_equal(raw.decode(str(out[..n])), if ch == 13 { 10u8 } else { ch })
+        }
+    }
+    for text in ["한", "힣", "ㅣ"] { expect_equal(raw.decode(text), raw.TEXT) }
+    for bad in ["", "ab", "abc", "\x1b[", "\x1b[9~", "\x1b[A!", "\x80", "\xea\xb0", "☃"] {
+        expect_equal(raw.decode(bad), 0u8)
+    }
 }

@@ -3,20 +3,9 @@
 import std.utf8 as utf8
 import "../text.jhp" as cells
 
-pub const CAPACITY = 256
+pub import "../api/keys.jhp" { LEFT, RIGHT, UP, DOWN, HOME, END, DELETE, PAGE_UP, PAGE_DOWN, TEXT }
 
-// These are private key codes. A multibyte character takes one queue
-// slot, and can never be mistaken for a navigation code or interrupt.
-pub const LEFT: u8 = 128
-pub const RIGHT: u8 = 129
-pub const UP: u8 = 130
-pub const DOWN: u8 = 131
-pub const HOME: u8 = 132
-pub const END: u8 = 133
-pub const DELETE: u8 = 134
-pub const PAGE_UP: u8 = 135
-pub const PAGE_DOWN: u8 = 136
-pub const TEXT: u8 = 137
+pub const CAPACITY = 256
 
 pub struct Keys {
     private data: [CAPACITY]u16

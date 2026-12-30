@@ -2,7 +2,7 @@
 // program's address space or an edited view into an older history entry.
 import std.bytes { copy_into, move_within }
 import std.repl as prompt
-import "../drivers/keys.jhp" as keys
+import "../api/keys.jhp" as keys
 import "../text.jhp" as cells
 import "dubeol.jhp" as dubeol
 

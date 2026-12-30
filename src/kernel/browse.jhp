@@ -4,10 +4,10 @@ import libjihoop.file { OS_DIRECTORY }
 import std.bytes { IntBuffer, format_int_text }
 import std.repl { printable }
 import "../fs/ramfs.jhp" as fs
-import "line.jhp" as line
-import "editor.jhp" as editor
+import "../ui/line.jhp" as line
+import "../ui/document.jhp" as document
 import "commands.jhp" as commands
-import "search.jhp" as search
+import "../ui/search.jhp" as search
 import "../text.jhp" as cells
 
 pub struct Hit {
@@ -99,7 +99,7 @@ fn collect(s: *Scan, relative: str, mode: i64, data: []u8) -> bool {
         return add(s, 0, "", 0)
     }
     // Keep the locations directly usable in the editor. One hit per line.
-    if !editor.editable(str(data)) { return true }
+    if !document.editable(str(data)) { return true }
     var start = 0
     var row = 1
     while start >= 0 && start < data.len {

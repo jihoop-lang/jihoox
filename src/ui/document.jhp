@@ -1,0 +1,30 @@
+// Searching a file and opening it use the same size, byte and column rules.
+import "../text.jhp" as cells
+
+pub const CAPACITY = 65536
+
+pub fn source(path: str) -> bool {
+    path.len >= 4 && path[path.len - 4..] == ".jhp"
+}
+
+pub fn editable(data: str) -> bool {
+    if data.len > CAPACITY { return false }
+    var i = 0
+    while i >= 0 && i < data.len {
+        let ch = data[i]
+        if ch < 128 {
+            if ch != 10 && ch != 9 && (ch < 32 || ch > 126) { return false }
+            i += 1
+        } else {
+            let end = cells.next(data, i)
+            if end <= i || end > data.len || !cells.printable(data[i..end]) { return false }
+            i = end
+        }
+    }
+    i == data.len
+}
+
+pub fn advance(col: i64, ch: u8) -> i64 {
+    if ch < 128 { return if ch == 9 { col + 4 - (col & 3) } else { col + 1 } }
+    if (ch & 0xc0) == 0x80 { col } else { col + 2 }
+}

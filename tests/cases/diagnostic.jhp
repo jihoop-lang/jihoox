@@ -4,7 +4,7 @@ import std.arena { alloc_one }
 import std.bytes { copy_into }
 import std.text { contains }
 import "../../src/process/diagnostic.jhp" as diag
-import "../../src/kernel/editor.jhp" as editor
+import "../../src/ui/editor.jhp" as editor
 
 fn client(ctx: *Context) -> str {
     let exe = format(ctx.mem, f"{ctx.tmp}/jcheck")

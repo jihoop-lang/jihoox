@@ -6,7 +6,7 @@ import "../../src/fs/ramfs.jhp" as fs
 import "../../src/kernel/commands.jhp" as commands
 import "../../src/kernel/browse.jhp" as browse
 import "../../src/kernel/session.jhp" as session
-import "../../src/kernel/line.jhp" as line
+import "../../src/ui/line.jhp" as line
 
 fn fixture(ctx: *Context) -> *fs.Volume {
     let image = clone(u8, ctx.mem, "JXFS\x01\0\0\0\0\0\0\0")

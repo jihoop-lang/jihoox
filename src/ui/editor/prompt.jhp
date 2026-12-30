@@ -1,7 +1,7 @@
 // One prompt belongs to an open file. Reuse the workspace's line editor
 // so Home, Delete and Ctrl+U have the same behavior here and at jihoox>.
 import std.bytes { copy_into, IntBuffer, format_int_text }
-import "../../drivers/keys.jhp" as keys
+import "../../api/keys.jhp" as keys
 import "../../text.jhp" as cells
 import "../line.jhp" as line
 import "../search.jhp" as search
