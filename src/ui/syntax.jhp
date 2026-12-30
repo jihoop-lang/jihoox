@@ -1,7 +1,7 @@
 // Display policy for Jihoop source. The compiler's prompt scanner owns
 // quoting, nested comments and line continuations.
 import std.repl as repl
-import "../drivers/framebuffer.jhp" as fb
+import "../api/styles.jhp" as fb
 import "document.jhp" { advance }
 
 fn word(token: str) -> u8 {

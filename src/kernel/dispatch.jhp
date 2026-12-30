@@ -15,10 +15,27 @@ fn wake_readers(k: *Kernel) {
     }
 }
 
-fn keyboard_signals(k: *Kernel) -> bool {
+// A raw terminal application can run an interactive program in its own
+// process group. While its only thread waits for that group, Ctrl+C and
+// Esc should interrupt the program. Recompute this from the wait on each
+// poll so reaping a child immediately restores the parent's raw keys.
+fn interrupt_target(k: *Kernel, host: *user.Process) -> *user.Process {
+    if host == null || host.threads != 1 || user.signals(host) { return host }
+    for i in sched.FIRST..COUNT {
+        let t = &k.queue.tasks[i]
+        if t.state != sched.Child || t.deadline != 0 || process_at(k, t.process) != host { continue }
+        let child = find_pid(k, t.key)
+        if child != null && !child.exited && child.parent == host.pid && child.group == child.pid {
+            return child
+        }
+    }
+    host
+}
+
+fn keyboard_signals(k: *Kernel, waiting: *user.Process) -> bool {
     for i in 0..k.processes.len {
         let p = &k.processes[i]
-        if p.pid != 0 && !p.exited && user.attached(p) && !user.signals(p) { return false }
+        if p != waiting && p.pid != 0 && !p.exited && user.attached(p) && !user.signals(p) { return false }
     }
     true
 }
@@ -27,11 +44,14 @@ fn handle_keys(k: *Kernel) {
     if !keys.pending(&k.input) { return }
     let initial = &k.queue.tasks[sched.INIT]
     if initial.state == sched.Reading { initial.state = sched.Ready; return }
-    if k.waiting != 0 && keyboard_signals(k) && keys.interrupted(&k.input) {
-        let p = find_pid(k, k.foreground)
-        if p != null { stop_process(p, 130, 2); collect(k) }
-        else { k.waiting = 0; initial.state = sched.Ready }
-        return
+    if k.waiting != 0 {
+        let host = find_pid(k, k.foreground)
+        let target = interrupt_target(k, host)
+        if keyboard_signals(k, if host != target { host } else { null }) && keys.interrupted(&k.input) {
+            if target != null { stop_process(target, 130, 2); collect(k) }
+            else { k.waiting = 0; initial.state = sched.Ready }
+            return
+        }
     }
     wake_readers(k)
 }
