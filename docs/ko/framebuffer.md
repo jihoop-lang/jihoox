@@ -65,6 +65,26 @@
 사용자 메모리 범위 전체를 확인하고 복사한 뒤 글자와 좌표, 색상 값을
 검사하고 화면을 그립니다. 사용자 메모리 주소는 저장하지 않습니다.
 
+## 프롬프트와 색상 출력
+
+[콘솔 모듈](../../src/client/console.jhp)은 현재 출력에 글을 덧붙입니다.
+`styled`로 색상을 지정하고 `partial`로 마지막 출력이 줄바꿈 없이
+끝났는지 확인할 수 있습니다. `clear`는 화면과 COM1을 함께 지웁니다.
+`edit`를 호출하기 전에 `std.terminal.raw`로 입력 모드를 바꾸고 입력이
+끝나면 저장한 모드를 복원하세요. 셸에서 이전 입력을 불러오거나 검색하고
+추천 문구를 표시하려면 `line.History`를, 간단한 확인에는 `null`을 넘깁니다.
+
+셸에서 Tab이나 Ctrl+L을 누르면 입력 중인 줄을 그대로 돌려줍니다.
+자동 완성 뒤에는 `changed`로 달라진 부분을 COM1에 표시하세요.
+후보를 나열하거나 다른 프로세스에 터미널을 넘기기 전에 `finish`로
+줄을 마치세요. [콘솔 프로토콜](../../src/api/console.jhp)은 시스템 호출
+`0x4a580051`을 사용하며 전체 화면과 마찬가지로 포그라운드 프로세스인지,
+`CONSOLE` 권한이 있는지 검사합니다. 수정할 때마다 새 내용과 색상,
+추천 문구, 이전 내용을 한 번에 보냅니다. 각 항목은 최대 512바이트입니다.
+COM1은 바뀐 지점부터 줄 끝까지만 다시 출력하고 화면 칸 수에 맞춰
+커서를 움직입니다. 입력 도중 프로그램이 종료되면 다음 프롬프트가 뜨기
+전에 추천 문구와 커서도 사라집니다.
+
 ## 출력이 화면에 표시되는 과정
 
 [콘솔](../../src/drivers/framebuffer.jhp)은 화면의 각 칸을 2바이트로
@@ -96,7 +116,7 @@
 받습니다. 기본 입력은 `src/kernel/workspace.jhp`입니다.
 
 ```sh
-jihoop test --offline -O3 framebuffer screen
+jihoop test --offline -O3 framebuffer screen console
 jihoop run --offline -O3 tools/framebuffer.jhp
 jihoop run --offline -O3 tools/framebuffer.jhp -- root/examples/greet.jhp
 ```

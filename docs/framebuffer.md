@@ -63,6 +63,24 @@ and supported Hangul. The [kernel](../src/kernel/screen.jhp) validates
 the whole user range, copies it and checks the text, coordinates and
 styles before drawing. It retains no user pointer.
 
+## Prompts and styled output
+
+The [console client](../src/client/console.jhp) writes to the live
+transcript. Call `styled` for colored text and `partial` to check whether
+the last write left the line open. `clear` resets both the grid and COM1.
+Use `std.terminal.raw` before `edit` and restore the saved mode afterwards.
+Pass a `line.History` for the shell's recall, search and suggestions, or
+`null` for an ordinary confirmation.
+
+Tab and Ctrl+L return the unfinished shell line. After a completion,
+`changed` echoes the difference on COM1. Call `finish` before listing
+choices or giving another process the terminal. The [protocol](../src/api/console.jhp)
+uses `0x4a580051` with the same foreground and `CONSOLE` checks as the
+full-screen view. Each edit sends the new text, styles, suggestion and
+old text in a single call. Each part can hold up to 512 bytes. COM1
+redraws only the changed tail and moves by display columns. An interrupted
+draft loses its suggestion and caret before the next prompt appears.
+
 ## How a write reaches the screen
 
 The [console](../src/drivers/framebuffer.jhp) keeps two bytes per cell.
@@ -94,7 +112,7 @@ revisions. The [host tool](../tools/framebuffer.jhp) accepts a file up
 to 64 KiB and defaults to `src/kernel/workspace.jhp`.
 
 ```sh
-jihoop test --offline -O3 framebuffer screen
+jihoop test --offline -O3 framebuffer screen console
 jihoop run --offline -O3 tools/framebuffer.jhp
 jihoop run --offline -O3 tools/framebuffer.jhp -- root/examples/greet.jhp
 ```
