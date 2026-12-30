@@ -1,18 +1,32 @@
-// One PC-compatible interrupt controller pair. Remap IRQ0..15 to 32..47
-// before enabling interrupts. Only the PIT and PS/2 keyboard are unmasked.
+// Use the PIT through a PC-compatible PIC pair when IRQ0 works. Some
+// machines only deliver interrupts through the processor's local APIC.
 import "cpu.jhp" { in8, out8 }
+import "cpu.jhp" as cpu
+import "mmio.jhp" as mmio
+import "timer.jhp" { APIC_BASE, valid_tick, reload }
+pub import "timer.jhp" { HZ }
 
-pub const HZ: i64 = 100
+pub struct Timer {
+    local: bool
+    private x2: bool
+}
+
+const VECTOR = 32
+const EOI = 0xb0
+const LVT_TIMER = 0x320
+const INITIAL = 0x380
+const CURRENT = 0x390
+const DIVIDE = 0x3e0
 
 fn command(port: i64, value: i64) {
     out8(port, value)
     out8(0x80, 0)
 }
 
-pub fn init() {
+fn legacy() {
     command(0x20, 0x11)
     command(0xa0, 0x11)
-    command(0x21, 32)
+    command(0x21, VECTOR)
     command(0xa1, 40)
     command(0x21, 4)
     command(0xa1, 2)
@@ -26,7 +40,95 @@ pub fn init() {
     out8(0x40, period >> 8)
 }
 
-pub fn acknowledge(vector: i64) {
+// Preserve the mode chosen by firmware. In x2APIC mode the same registers
+// use MSRs instead of the uncached 4 KiB xAPIC page.
+fn read(t: *Timer, offset: i64) -> i64 {
+    if t.x2 { return cpu.read_msr(0x800 + (offset >> 4)) }
+    mmio.read((APIC_BASE + offset) as *u8)
+}
+
+fn write(t: *Timer, offset: i64, value: i64) {
+    if t.x2 { cpu.write_msr(0x800 + (offset >> 4), value) }
+    else { mmio.write((APIC_BASE + offset) as *u8, value) }
+}
+
+fn prepare(t: *Timer) -> bool {
+    let config = cpu.read_msr(0x1b)
+    if (config & 0x800) == 0 { return false }
+    t.x2 = (config & 0x400) != 0
+    if !t.x2 && (config & -4096) != APIC_BASE { return false }
+    write(t, LVT_TIMER, 0x10000 | VECTOR) // Mask any old firmware timer.
+    write(t, INITIAL, 0)
+    write(t, 0xf0, 0x1ff) // Software enable, spurious vector 255
+    write(t, 0x80, 0) // Clear the task priority (CR8).
+    // Route the legacy PIC through LINT0 on the boot processor. Preserve
+    // an active platform-specific assignment such as NMI.
+    let lint = read(t, 0x350)
+    if (lint & 0x10000) != 0 || (lint & 0x700) == 0x700 { write(t, 0x350, 0x700) }
+    true
+}
+
+// HLT is safe only after proving repeated delivery. A single pending
+// interrupt left over from firmware must not pass this probe.
+fn running(ticks: *i64, cycles: i64) -> bool {
+    let limit = if valid_tick(cycles) { cycles * 8 } else { 400000000 }
+    let first = *ticks
+    let start = cpu.tsc()
+    cpu.enable()
+    for i in 0..10000000 {
+        asm { pause }
+        if *ticks - first >= 2 || cpu.tsc() - start >= limit { break }
+    }
+    cpu.disable()
+    *ticks - first >= 2
+}
+
+// Firmware measured a tick in TSC units before handing over the CPU.
+// Count down once with the local interrupt masked to measure its clock.
+fn calibrate(t: *Timer, cycles: i64) -> i64 {
+    if !valid_tick(cycles) { return 0 }
+    write(t, DIVIDE, 3) // APIC input clock divided by 16
+    write(t, INITIAL, 0xffffffff)
+    let start = cpu.tsc()
+    for i in 0..10000000 {
+        asm { pause }
+        let elapsed = cpu.tsc() - start
+        if elapsed >= cycles { return reload(read(t, CURRENT), elapsed, cycles) }
+    }
+    0
+}
+
+// Return with interrupts masked, including if both timer sources fail.
+pub fn init(t: *Timer, ticks: *i64, cycles: i64) -> bool {
+    *t = zeroed(Timer)
+    legacy()
+    let available = prepare(t)
+    if in8(0x21) == 0xfc && running(ticks, cycles) { return true }
+    out8(0x21, 0xfd) // Mask IRQ0, leaving the PS/2 keyboard on IRQ1.
+    if !available { return false }
+    let period = calibrate(t, cycles)
+    if period == 0 { return false }
+    t.local = true
+    write(t, LVT_TIMER, 0x20000 | VECTOR) // Periodic mode
+    write(t, INITIAL, period)
+    running(ticks, cycles)
+}
+
+pub fn acknowledge(t: *Timer, vector: i64) {
+    if vector == VECTOR && t.local {
+        write(t, EOI, 0)
+        return
+    }
+    // An unclaimed IRQ7 needs no EOI. For a spurious IRQ15 the master
+    // still has its cascade in service.
+    if vector == 39 || vector == 47 {
+        let port = if vector == 39 { 0x20 } else { 0xa0 }
+        out8(port, 0x0b)
+        if (in8(port) & 0x80) == 0 {
+            if vector == 47 { out8(0x20, 0x20) }
+            return
+        }
+    }
     if vector >= 40 { out8(0xa0, 0x20) }
     out8(0x20, 0x20)
 }

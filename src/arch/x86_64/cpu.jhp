@@ -1,4 +1,6 @@
 // Every block is effectful. Port accesses cannot be moved through memory I/O.
+pub import "timer.jhp" { tsc }
+
 pub fn out8(port: i64, value: i64) {
     asm { in rdx = port; in rax = value; outb dx, al }
 }

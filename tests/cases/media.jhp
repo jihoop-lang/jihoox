@@ -1,8 +1,12 @@
-import std.build { Context, cd, files, jihoop, mkdir, read, set_env, write }
+import std.build { Context, cd, entries, files, jihoop, mkdir, read, set_env, write }
 import std.path as path
+import std.slice { clone }
 import std.string { from_c, to_c }
 import std.text { contains }
-import std.testing { AnyOutput, expect, expect_command, expect_image, includes }
+import std.testing { AnyOutput, expect, expect_equal, expect_command, expect_image, includes }
+import std.vec as vec
+import "../../src/fs/archive.jhp" as archive
+import "../../tools/media.jhp" as media
 
 fn stage(ctx: *Context, dest: str, source: str) {
     let file = format(ctx.mem, f"{dest}/{source}")
@@ -10,8 +14,7 @@ fn stage(ctx: *Context, dest: str, source: str) {
     write(ctx, file, read(ctx, source))
 }
 
-// A rejected archive must leave the last working EFI and filesystem together.
-pub fn test_publish(ctx: *Context) {
+fn fixture(ctx: *Context) {
     let project = format(ctx.mem, f"{ctx.tmp}/Jihoox test project")
     stage(ctx, project, "project.jhp")
     stage(ctx, project, "build.jhp")
@@ -20,6 +23,11 @@ pub fn test_publish(ctx: *Context) {
     }
     cd(ctx, project)
     set_env(ctx, "JIHOOX_COMPILER", ctx.compiler)
+}
+
+// A rejected archive must leave the last working EFI and filesystem together.
+pub fn test_publish(ctx: *Context) {
+    fixture(ctx)
     jihoop(ctx, ["build", "--offline", ctx.opt])
     let efi: str = "out/esp/EFI/BOOT/BOOTX64.EFI"
     let fs: str = "out/esp/EFI/BOOT/JIHOOX.FS"
@@ -34,4 +42,59 @@ pub fn test_publish(ctx: *Context) {
         1, AnyOutput, includes("guest root overlaps"))
     expect(read(ctx, efi) == prior)
     expect(read(ctx, fs) == archive)
+}
+
+struct Entry { name: str, contents: str }
+struct Volume { files: *vec.Vec(Entry), mode: str, original: str }
+
+fn collect(v: *Volume, name: str, data: *u8, size: i64) -> bool {
+    if data == null || size < 0 { return false }
+    let contents = str(slice_from(data, size))
+    if name == "/boot/mode" {
+        if v.mode != "" || contents == "" { return false }
+        v.mode = contents
+    } else {
+        if name == "/boot/original.efi" { v.original = contents }
+        vec.push(v.files, Entry { name, contents })
+    }
+    true
+}
+
+fn volume(ctx: *Context, dir: str, efi: str, mode: str) -> []Entry {
+    let base = format(ctx.mem, f"{dir}/EFI/BOOT")
+    expect_equal(files(ctx, dir).len, 2)
+    expect(read(ctx, format(ctx.mem, f"{base}/BOOTX64.EFI")) == efi)
+    let data = clone(u8, ctx.mem, read(ctx, format(ctx.mem, f"{base}/JIHOOX.FS")))
+    var v = Volume { files: vec.new(Entry, ctx.mem), mode: "", original: "" }
+    expect(archive.unpack(data.data, data.len, &v, collect))
+    expect_equal(v.mode, mode)
+    expect(v.original == efi)
+    vec.view(v.files)
+}
+
+// All three volumes contain identical kernels and differ only in /boot/mode.
+pub fn test_modes(ctx: *Context) {
+    fixture(ctx)
+    jihoop(ctx, ["build", "--offline", ctx.opt])
+    let efi = read(ctx, "out/esp/EFI/BOOT/BOOTX64.EFI")
+    jihoop(ctx, ["build", "hardware", "--offline", ctx.opt])
+    let expected = volume(ctx, "out/esp", efi, "interactive")
+    expect(volume(ctx, "out/hardware", efi, "hardware") == expected)
+    media.prepare(ctx, "out/check", media.Verify)
+    expect(volume(ctx, "out/check", efi, "verify") == expected)
+}
+
+// A direct hardware staging request requires a fresh directory immediately below out.
+pub fn test_stage(ctx: *Context) {
+    fixture(ctx)
+    mkdir(ctx, "out/used")
+    write(ctx, "out/used/keep", "original")
+    mkdir(ctx, "outside")
+    for dir in ["outside", "out/used", "out/../outside"] {
+        expect_command(ctx, [ctx.compiler, "tools/stage.jhp", "hardware", ctx.opt, str(dir)],
+            1, AnyOutput, includes("fresh output directory"))
+    }
+    expect_equal(read(ctx, "out/used/keep"), "original")
+    expect_equal(entries(ctx, "out/used").len, 1)
+    expect_equal(entries(ctx, "outside").len, 0)
 }

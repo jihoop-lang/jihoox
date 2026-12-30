@@ -19,6 +19,7 @@ pub struct BootInfo {
     fs: *u8, fs_size: u64
     image_base: u64, image_size: u64
     screen: Screen
+    tsc_per_tick: i64
 }
 
 // Only inspect complete descriptors. The firmware's stride includes any

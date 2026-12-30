@@ -1,0 +1,22 @@
+// The xAPIC register page is shared by the kernel and user page tables.
+pub const APIC_BASE: i64 = 0xfee00000
+pub const HZ: i64 = 100
+
+pub fn tsc() -> i64 {
+    asm { rdtsc; shl rdx, 32; or rax, rdx; out rax }
+}
+
+// Bound even a corrupt firmware timing sample. At 100 Hz these limits
+// span a 1 MHz to 10 GHz timestamp clock. They also bound multiplication
+// by the 32-bit APIC countdown below.
+pub fn valid_tick(cycles: i64) -> bool {
+    cycles >= 1000000 / HZ && cycles <= 10000000000 / HZ
+}
+
+// Measure one tick on a masked, one-shot local timer. Correct for late
+// sampling and reject an expired or stationary counter.
+pub fn reload(remaining: i64, elapsed: i64, cycles: i64) -> i64 {
+    if elapsed <= 0 || !valid_tick(cycles) || elapsed < cycles || elapsed > 8 * cycles ||
+        remaining <= 0 || remaining >= 0xffffffff { return 0 }
+    ((0xffffffff - remaining) * cycles + elapsed / 2) / elapsed
+}

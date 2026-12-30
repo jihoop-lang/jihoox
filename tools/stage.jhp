@@ -3,18 +3,20 @@
 import std.build { context, fresh_directory }
 import std.arena { release }
 import std.io { fatal }
-import "media.jhp" { prepare, disk }
+import "media.jhp" { prepare, disk, Hardware, Interactive }
 
 fn main(argc: i64, argv: **u8) {
     let ctx = context(argc, argv)
     defer release(ctx.mem)
     let args = ctx.args
-    if args.len != 3 || (args[0] != "esp" && args[0] != "image") ||
+    if args.len != 3 || (args[0] != "esp" && args[0] != "image" && args[0] != "hardware") ||
         (args[1] != "-O0" && args[1] != "-O3") || !fresh_directory(ctx, "out", args[2]) {
-        fatal("expected esp or image, an optimization level and a fresh output directory")
+        fatal("expected esp, image or hardware, an optimization level and a fresh output directory")
     }
     ctx.opt = args[1]
-    let esp = format(ctx.mem, f"{args[2]}/esp")
-    prepare(ctx, esp, false)
+    let hardware = args[0] == "hardware"
+    let volume = if hardware { "hardware" } else { "esp" }
+    let esp = format(ctx.mem, f"{args[2]}/{volume}")
+    prepare(ctx, esp, if hardware { Hardware } else { Interactive })
     if args[0] == "image" { disk(ctx, esp, format(ctx.mem, f"{args[2]}/jihoox.img")) }
 }

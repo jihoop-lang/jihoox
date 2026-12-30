@@ -1,6 +1,6 @@
-// Drive the regular boot image through the emulated keyboard. The monitor
-// receives only keys and quit. All assertions read the guest's COM1 output.
-import libjihoop.platform { Pipe, os_pipe, os_write_pipe, os_close, os_millis }
+// Keyboard tests send keys through the monitor. The keyboardless test
+// talks to COM1 directly. All assertions read the guest's COM1 output.
+import libjihoop.platform { Pipe, os_pipe, os_write_pipe, os_close, os_millis, os_create_mode }
 import std.task { Context, command }
 import std.string { to_c, view }
 import std.text { contains, replace }
@@ -11,73 +11,180 @@ import "../../tools/media.jhp" as media
 
 struct Session {
     child: process.Child
-    monitor: i64
+    input: i64
     serial: *u8
     deadline: i64
     log: str
+    waiting: str
 }
 
 fn await_text(ctx: *Context, vm: *Session, text: str) -> bool {
+    // Each action needs a fresh reply. In particular, the hardware boot
+    // already prints a successful kernel comparison before we run :kernel.
+    let start = vm.log.len
+    vm.waiting = text
     var status = zeroed(process.Exit)
     while os_millis() < vm.deadline {
         if process.wait(&vm.child, 50, &status) != 0 { return false }
         let data = file.read(ctx.mem, vm.serial, 65536)
         if data == null { continue }
         vm.log = str(view(data))
-        if contains(vm.log, "[panic]") || contains(vm.log, "[fail]") { return false }
-        if contains(vm.log, text) { return true }
+        if contains(vm.log, "[panic]") || contains(vm.log, "[fail]") ||
+            contains(vm.log, "Unsupported system call") { return false }
+        let log = vm.log
+        if start >= 0 && start <= log.len && contains(log[start..], text) { return true }
     }
     false
 }
 
 fn send(ctx: *Context, vm: *Session, message: str) -> bool {
-    os_write_pipe(vm.monitor, to_c(ctx.mem, message), message.len) == message.len
+    os_write_pipe(vm.input, to_c(ctx.mem, message), message.len) == message.len
 }
 
-fn exercise(ctx: *Context, vm: *Session) -> bool {
-    if !await_text(ctx, vm, "E Eval") { return false }
-    if !send(ctx, vm, "sendkey e\nsendkey 6\nsendkey shift-8\nsendkey 8\nsendkey backspace\nsendkey 7\nsendkey ret\n") ||
-        !await_text(ctx, vm, "eval> 6*8\x08 \x087\n42\n") { return false }
-    if !send(ctx, vm, "sendkey e\nsendkey 1\nsendkey slash\nsendkey 0\nsendkey ret\n") ||
-        !await_text(ctx, vm, "Exit status 1\n") { return false }
-    if !send(ctx, vm, "sendkey r\nsendkey ret\n") || !await_text(ctx, vm, "Name> ") ||
-        !send(ctx, vm, "sendkey shift-j\nsendkey i\nsendkey h\nsendkey o\nsendkey o\nsendkey ret\n") ||
-        !await_text(ctx, vm, "Welcome to Jihoox, Jihoo\n") { return false }
-    send(ctx, vm, "sendkey k\n") && await_text(ctx, vm, "Identical kernel image")
+// Wait for each echo before sending the next key. USB interrupt reports
+// can arrive on separate ticks, especially for Shift and repeated letters.
+fn keys(ctx: *Context, vm: *Session, steps: [][2]str) -> bool {
+    for step in steps {
+        let key = step[0]
+        if !send(ctx, vm, format(ctx.mem, f"sendkey {key} 20\n")) || !await_text(ctx, vm, step[1]) {
+            return false
+        }
+    }
+    true
 }
 
-// After a PS/2 edit and a compiler error the normal FAT boot can still rebuild itself.
-pub fn test_disk(ctx: *Context) {
+// Each pair produces four HID reports (press, release, press, release).
+// Cross the 256-entry event ring without ever filling the input line.
+fn wrap_rings(ctx: *Context, vm: *Session) -> bool {
+    for i in 0..64 {
+        if !keys(ctx, vm, [["1", "1"], ["backspace", "\x08 \x08"]]) { return false }
+    }
+    keys(ctx, vm, [["6", "6"], ["shift-8", "*"], ["7", "7"], ["ret", "\n42\n"]])
+}
+
+fn serial(ctx: *Context, vm: *Session, steps: [][2]str) -> bool {
+    for step in steps {
+        if !send(ctx, vm, step[0]) || !await_text(ctx, vm, step[1]) { return false }
+    }
+    true
+}
+
+fn console(ctx: *Context, vm: *Session) -> bool {
+    // A fresh compiler reads each submission to EOF. Declarations survive
+    // an invalid line, but a file does not execute on :load.
+    if !serial(ctx, vm, [
+            ["let x = 6\r", "Defined.\njihoox> "], ["x * 7\r", "\n42\njihoox> "],
+            ["var t = 2\r", "Keep var in one block."],
+            ["let x = 9\r", "duplicate declaration"], ["x\r", "\n6\njihoox> "],
+            ["fn twice(n) = n+n\r", "Defined.\njihoox> "], ["twice(x)\r", "\n12\njihoox> "],
+            [":type x\r", "\ni64\njihoox> "], [":save two words.jhp\r", "Saved in RAM."],
+            [":save two words.jhp\r", "File exists."], [":undo\r", "Removed the last declaration."],
+            [":show\r", "\nconst x = 6\njihoox> "], [":reset\r", "Session cleared."],
+            [":load two words.jhp\r", "Declarations loaded."], ["twice(x)\r", "\n12\njihoox> "],
+            [":begin\rlet n = 5\rn * x\r:end\r", "\n30\njihoox> "],
+            ["(x +\r", "    ... "], ["1)\r", "\n7\njihoox> "],
+            ["(\r:cancel\r", "    ... :cancel\njihoox> "],
+            [":ls /exa\t\r", "greet.jhp\n"], [":ru\t/exa\tgr\t\r", "Name> "],
+            ["Jihoo\r", "Welcome to Jihoox, Jihoo\njihoox> "],
+            ["6*8\x1b[D\x1b[3~7\r", "\n42\njihoox> "],
+            ["\x1b[A\r", "6*7\n42\njihoox> "],
+            [":edit /missing/hi.jhp\r", "Cannot create a file here."],
+            [":edit hi.jhp\r", "Ctrl+S save"], ["fn main() {\rprintln(42)\r}\x12", "Running hi.jhp\n42\n"],
+            ["x", "Modified"], ["\x1b", "Discard unsaved changes?"], ["y", "Unsaved changes discarded."],
+            [":cat hi.jhp\r", "fn main() {\n    println(42)\n}\njihoox> "],
+            ["x\r", "\n6\njihoox> "], [":shutdown\r", "[y/N] "], ["\r", "Shutdown cancelled."],
+            [":shu\t\r", "Power off Jihoox?"]]) { return false }
+    send(ctx, vm, "y\r")
+}
+
+fn exercise(ctx: *Context, vm: *Session, devices: media.Devices) -> bool {
+    if !await_text(ctx, vm, "jihoox> ") { return false }
+    vm.waiting = "expected boot devices"
+    if contains(vm.log, "[ok] PS/2 keyboard online") != (devices == media.Ps2) ||
+        contains(vm.log, "No keyboard detected") != (devices == media.UsbSerial) ||
+        contains(vm.log, "[ok] USB keyboard online") != (devices == media.UsbKeyboard) { return false }
+    if devices != media.Ps2 {
+        vm.waiting = "automatic hardware checks and local APIC timer"
+        for line in ["[ok] Local APIC timer", "[run] xHCI PCI", "[ok] Identical kernel image",
+            "[ok] Hardware boot complete"] {
+            if !contains(vm.log, line) { return false }
+        }
+    }
+    if devices == media.UsbSerial { return console(ctx, vm) }
+    if !keys(ctx, vm, [
+            ["6", "6"], ["shift-8", "*"], ["8", "8"],
+            ["backspace", "\x08 \x08"], ["7", "7"], ["ret", "\n42\n"],
+            ["up", "6*7"], ["ret", "\n42\n"],
+            ["1", "1"], ["slash", "/"], ["0", "0"], ["ret", "divisor is nonzero"],
+            ["shift-semicolon", ":"], ["r", "r"], ["u", "u"], ["tab", "n "], ["ret", "Name> "],
+            ["shift-j", "J"], ["i", "i"], ["h", "h"], ["o", "o"], ["o", "o"],
+            ["ret", "Welcome to Jihoox, Jihoo\n"]]) { return false }
+    if devices == media.UsbKeyboard && !wrap_rings(ctx, vm) { return false }
+    if !keys(ctx, vm, [["shift-semicolon", ":"], ["k", "k"], ["tab", "ernel"],
+            ["ret", "[ok] Identical kernel image"], ["shift-semicolon", ":"], ["s", "s"],
+            ["h", "h"], ["u", "u"], ["tab", "tdown"], ["ret", "[y/N] "], ["y", "y"]]) { return false }
+    send(ctx, vm, "sendkey ret 20\n")
+}
+
+fn boot(ctx: *Context, devices: media.Devices) {
     let esp = format(ctx.mem, f"{ctx.tmp}/Boot files")
     let disk = format(ctx.mem, f"{ctx.tmp}/Jihoox volume.img")
     let serial = format(ctx.mem, f"{ctx.tmp}/COM1.log")
     let log = replace(ctx.mem, serial, ",", ",,")
-    media.prepare(ctx, esp, false)
+    media.prepare(ctx, esp, if devices == media.Ps2 { media.Interactive } else { media.Hardware })
     media.disk(ctx, esp, disk)
-    var cmd = command(ctx, media.qemu(ctx, disk, "512M",
-            ["-display", "none", "-monitor", "stdio", "-serial", format(ctx.mem, f"file:{log}")]))
+    let via_serial = devices == media.UsbSerial
+    var cmd = if via_serial {
+        command(ctx, media.qemu(ctx, disk, "512M", devices, ["-display", "none", "-serial", "mon:stdio"]))
+    } else {
+        command(ctx, media.qemu(ctx, disk, "512M", devices,
+                ["-display", "none", "-monitor", "stdio", "-serial", format(ctx.mem, f"file:{log}")]))
+    }
     var input = zeroed(Pipe)
     expect_equal(os_pipe(&input), 0)
     cmd.stdin = input.read_fd
-    cmd.stdout = process.scratch(ctx.mem, cmd.env)
+    let path = to_c(ctx.mem, serial)
+    cmd.stdout = if via_serial { os_create_mode(path, 0o600) } else { process.scratch(ctx.mem, cmd.env) }
     expect(cmd.stdout >= 0)
     cmd.group = true
     var vm = zeroed(Session)
-    vm.monitor = input.write_fd
-    vm.serial = to_c(ctx.mem, serial)
+    vm.input = input.write_fd
+    vm.serial = path
     vm.deadline = os_millis() + 90000
     expect_equal(process.start(ctx.mem, &cmd, &vm.child), 0)
     os_close(input.read_fd)
     os_close(cmd.stdout)
-    let passed = exercise(ctx, &vm)
+    let passed = exercise(ctx, &vm, devices)
     var status = zeroed(process.Exit)
-    let stopped = vm.child.pid > 0 && send(ctx, &vm, "quit\n") && process.wait(&vm.child, 5000, &status) == 1
+    // Never quit via the monitor on success. Leave reboots enabled so
+    // that a reset cannot satisfy the expected exit on ACPI shutdown.
+    let stopped = passed && vm.child.pid > 0 && process.wait(&vm.child, 5000, &status) == 1
+    if passed {
+        vm.waiting = "ACPI shutdown"
+        let data = file.read(ctx.mem, path, 65536)
+        if data != null { vm.log = str(view(data)) }
+    }
     os_close(input.write_fd)
     if vm.child.pid > 0 {
         process.terminate(&vm.child, true)
         process.wait(&vm.child, -1, &status)
     }
-    if !passed || !stopped || status.code != 0 || status.signal != 0 {
-        fail(format(ctx.mem, f"Interactive boot failed\n{vm.log}"))
+    if !passed || !stopped || status.code != 0 || status.signal != 0 || !contains(vm.log, "Powering off...") {
+        fail(format(ctx.mem, f"Interactive boot failed while waiting for '{vm.waiting}'\n{vm.log}"))
     }
+}
+
+// After a PS/2 edit and a compiler error the normal FAT boot can still rebuild itself.
+pub fn test_disk(ctx: *Context) {
+    boot(ctx, media.Ps2)
+}
+
+// Boot without i8042 or PIT and keep editing through an xHCI ring wrap before :kernel.
+pub fn test_usb(ctx: *Context) {
+    boot(ctx, media.UsbKeyboard)
+}
+
+// Run a continuous session on COM1, edit a file and confirm shutdown without a keyboard.
+pub fn test_usb_serial(ctx: *Context) {
+    boot(ctx, media.UsbSerial)
 }

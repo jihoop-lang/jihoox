@@ -4,13 +4,16 @@
 // from the shared supervisor tables when a process exits.
 import "physical.jhp" as phys
 import "regions.jhp" as region
-import "../arch/x86_64/cpu.jhp" as cpu
-import "../arch/x86_64/trap.jhp" { LOCAL_ADDRESS }
+import "layout.jhp" { LOCAL_ADDRESS, MMIO_BASE, VIDEO_BASE }
+import "video.jhp" as display
+import "../arch/x86_64/tlb.jhp" { invalidate }
+import "../arch/x86_64/timer.jhp" { APIC_BASE }
 import "../boot/info.jhp" { BootInfo }
 
 const P = 1
 const RW = 2
 const USER = 4
+const UNCACHED = 0x18 // PCD and PWT
 const LARGE = 128
 const NX: i64 = -9223372036854775808
 const MASK: i64 = 0x000ffffffffff000
@@ -20,6 +23,8 @@ const DIRECT_END: i64 = phys.IDENTITY_END
 pub struct Space {
     pages: *phys.Allocator
     root: i64
+    video: *u32
+    private mmio_bytes: i64
     anonymous: region.Map
     private resident: i64
     peak: i64
@@ -56,11 +61,54 @@ fn leaf(s: *Space, address: i64, flags: i64, create: bool) -> *i64 {
     entries + ((address >> 12) & 511)
 }
 
+// Allocate all required tables before publishing any device page. Failed
+// allocations leave empty tables that the next request can reuse.
+fn device_pages(s: *Space, address: i64, first: i64, end: i64) -> bool {
+    var offset = 0
+    while first + offset < end {
+        let pte = leaf(s, address + offset, 0, true)
+        if pte == null || *pte != 0 { return false }
+        offset += region.PAGE
+    }
+    offset = 0
+    while first + offset < end {
+        let pte = leaf(s, address + offset, 0, false)
+        if pte == null { return false }
+        *pte = (first + offset) | P | RW | NX | UNCACHED
+        offset += region.PAGE
+    }
+    true
+}
+
+// Map a validated, page-aligned PCI BAR permanently in the active kernel.
+// Call with interrupts masked before launching the first user program.
+// A BAR below 4 GiB also has an identity alias. Match both cache types
+// and invalidate that translation before the driver touches a register.
+pub fn mmio(s: *Space, base: i64, size: i64) -> *u8 {
+    if s == null || s.root == 0 || (table(s.root)[0] & USER) != 0 ||
+        base < region.LIMIT || (base & (region.PAGE - 1)) != 0 ||
+        size <= 0 || size > 0x100000 || base > MASK + region.PAGE - size { return null }
+    let address = MMIO_BASE + s.mmio_bytes
+    let length = region.round(size)
+    if length == 0 || length > VIDEO_BASE - address { return null }
+    var at = base & -HUGE
+    while at < DIRECT_END && at < base + length {
+        let dir = directory(s, at, 0, false)
+        let index = (at >> 21) & 511
+        if dir == null || (dir[index] & (P | LARGE)) != (P | LARGE) { return null }
+        dir[index] = dir[index] | UNCACHED
+        invalidate(at)
+        at += HUGE
+    }
+    if !device_pages(s, address, base, base + length) { return null }
+    s.mmio_bytes += length
+    address as *u8
+}
+
 // The PE loader keeps headers and sections at their virtual offsets.
-// Mark executable pages according to the loaded section table. All other
-// direct mappings start non-executable, including page tables and stacks.
-fn protect_image(s: *Space, info: *BootInfo) -> bool {
-    let image = info.image_base as i64 as *u8
+// Set permissions inside the direct map and create only the section
+// mappings needed above it. Never extend the allocator's own window.
+fn protect_image(s: *Space, info: *BootInfo, image: *u8) -> bool {
     let size = info.image_size as i64
     if size < 4096 || *(image as *u16) != 0x5a4d { return false }
     let pe = *((image + 60) as *u32) as i64
@@ -77,12 +125,13 @@ fn protect_image(s: *Space, info: *BootInfo) -> bool {
         let exec = (flags & 0x20000000) != 0
         let write = (flags & 0x80000000) != 0
         if (base & 4095) != 0 || base > size - length || (exec && write) { return false }
-        if exec { text = true }
+        if exec && length > 0 { text = true }
         var offset = base
         while offset < base + length {
             let address = info.image_base as i64 + offset
-            let pte = leaf(s, address, 0, false)
-            if pte == null { return false }
+            let high = address >= DIRECT_END
+            let pte = leaf(s, address, 0, high)
+            if pte == null || (high && *pte != 0) { return false }
             *pte = address | P | (if write { RW } else { 0 }) | (if exec { 0 } else { NX })
             offset += region.PAGE
         }
@@ -91,10 +140,19 @@ fn protect_image(s: *Space, info: *BootInfo) -> bool {
 }
 
 pub fn kernel(s: *Space, pages: *phys.Allocator, info: *BootInfo) -> bool {
-    if !phys.direct(info.image_base, info.image_size) || !phys.direct(info.fs as i64 as u64, info.fs_size) ||
-        !phys.direct(info.map as i64 as u64, info.bytes) { return false }
-    let video = info.screen.base as i64
-    if video != 0 && !phys.direct(video as u64, info.screen.size) { return false }
+    kernel_from(s, pages, info, info.image_base as i64 as *u8)
+}
+
+// Build inactive tables from a borrowed, loaded PE image of image_size
+// bytes. Keeping its current pointer separate from the physical address
+// lets host checks inspect real mappings without placing memory at that VA.
+pub fn kernel_from(s: *Space, pages: *phys.Allocator, info: *BootInfo, image: *u8) -> bool {
+    if image == null || !region.kernel_image(info.image_base, info.image_size) ||
+        !phys.direct(info.fs as i64 as u64, info.fs_size) || !phys.direct(info.map as i64 as u64, info.bytes) {
+        return false
+    }
+    let video = display.window(&info.screen)
+    if info.screen.base != null && video.pixels == null { return false }
     s.pages = pages
     s.root = phys.alloc(pages, 1)
     if s.root == 0 { return false }
@@ -108,14 +166,20 @@ pub fn kernel(s: *Space, pages: *phys.Allocator, info: *BootInfo) -> bool {
         if base < last && base + HUGE > first {
             let pt = descend(s, dir, index, 0, true)
             if pt == null { return false }
-            for i in 0..512 { pt[i] = (base + i * region.PAGE) | P | RW | NX }
+            for i in 0..512 {
+                let addr = base + i * region.PAGE
+                let device = addr == APIC_BASE || (addr >= video.first && addr < video.end)
+                pt[i] = addr | P | RW | NX | (if device { UNCACHED } else { 0 })
+            }
         } else {
-            let display = video != 0 && base < video + info.screen.size as i64 && base + HUGE > video
-            dir[index] = base | P | RW | LARGE | NX | (if display { 0x18 } else { 0 })
+            let device = base == APIC_BASE || (base < video.end && base + HUGE > video.first)
+            dir[index] = base | P | RW | LARGE | NX | (if device { UNCACHED } else { 0 })
         }
         base += HUGE
     }
-    if !protect_image(s, info) { return false }
+    if !protect_image(s, info, image) { return false }
+    if !device_pages(s, VIDEO_BASE, video.first, video.end) { return false }
+    s.video = video.pixels
     let local = leaf(s, LOCAL_ADDRESS, 0, true)
     let page = phys.alloc(pages, 1)
     if local == null || page == 0 { return false }
@@ -153,10 +217,12 @@ pub fn user(s: *Space, kernel: *Space) -> bool {
     if dir == null { destroy(s); return false }
     let source = table(kernel.root)
     let target = table(s.root)
-    target[511] = source[511]
+    target[511] = source[511] // PCI, framebuffer and CPU entry page stay supervisor-only
     let pdp = table(target[0])
     let shared = table(source[0])
-    for i in 1..4 { pdp[i] = shared[i] }
+    // Keep the direct map and all EFI sections accessible to the kernel
+    // while it handles a trap in the process's address space.
+    for i in 1..(region.ANON >> 30) { pdp[i] = shared[i] }
     let low = table(shared[0])
     for i in 8..512 { dir[i] = low[i] }
     true
@@ -179,7 +245,7 @@ pub fn fault(s: *Space, address: i64) -> bool {
     if !region.anonymous(&s.anonymous, address) { return false }
     if allocate(s, address & -4096, true, false) == null { return false }
     s.faults += 1
-    cpu.invalidate(address)
+    invalidate(address)
     true
 }
 
@@ -209,7 +275,7 @@ pub fn unmap(s: *Space, start: i64, bytes: i64) -> i64 {
         if pte != null && (*pte & USER) != 0 {
             let page = *pte & MASK
             *pte = 0
-            cpu.invalidate(at)
+            invalidate(at)
             if !phys.free(s.pages, page, 1) { return -5 }
             s.resident -= 1
         }

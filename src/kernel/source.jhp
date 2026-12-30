@@ -1,0 +1,234 @@
+// The editor borrows a view of the display. Running a program temporarily
+// restores the full terminal, including stdin, then leaves its output in
+// the transcript and a short preview under the source.
+const GUTTER = 7
+const EDIT_KEYS: str = "Ctrl+S save    Ctrl+R run    Ctrl+Z undo    Esc close"
+
+struct SerialRow {
+    number: i64
+    bytes: [72]u8
+    size: i64
+}
+
+struct Panel {
+    path: str
+    message: str
+    title: str
+    rows: i64
+    output: i64
+    confirm: bool
+    serial: bool
+    alternate: bool
+    modified: bool
+    shown: str
+    last: str
+    cache: [22]SerialRow
+}
+
+fn locate_serial(row: i64, col: i64) {
+    var n = zeroed(IntBuffer)
+    serial.write("\x1b[")
+    serial.write(format_int_text(&n, row + 1))
+    serial.put(';')
+    serial.write(format_int_text(&n, col + 1))
+    serial.put('H')
+}
+
+fn close_panel(k: *Kernel, w: *Workspace, p: *Panel) {
+    if p.alternate {
+        serial.write("\x1b[?1049l")
+        p.alternate = false
+    }
+    fb.resume(&k.log.console)
+    fb.title(&k.log.console, "Workspace", w.devices)
+    p.title = ""
+}
+
+fn draw_panel(k: *Kernel, w: *Workspace, p: *Panel) {
+    let b = &w.buffer
+    let c = &k.log.console
+    let name: str = if editor.dirty(b) { "Modified   /   RAM" } else { "Editor   /   RAM" }
+    if p.title != name {
+        fb.title(c, p.path, name)
+        p.title = name
+    }
+    fb.hide(c)
+    let message = if p.message.len > 0 { p.message } else { EDIT_KEYS }
+    fb.field(c, 0, 0, fb.width(c), message, if p.message.len > 0 { fb.VALUE } else { fb.MUTED })
+    if p.output > 0 {
+        fb.field(c, p.rows + 1, 0, fb.width(c), "Output", fb.RUN)
+        fb.tail(c, p.output)
+    }
+    if p.serial { serial_title(p, name, message) }
+    draw_code(c, b, p)
+}
+
+// COM1 uses an 80 by 24 ANSI view only when a serial terminal is in use.
+// Avoid sending the full file over a slow UART for every arrow key.
+fn serial_title(p: *Panel, name: str, message: str) {
+    if !p.alternate {
+        serial.write("\x1b[?1049h\x1b[2J")
+        p.alternate = true
+        p.shown = ""
+        p.last = ""
+        for i in 0..p.cache.len { p.cache[i].number = -1 }
+    }
+    if p.shown != name {
+        serial.write("\x1b[H\x1b[K")
+        serial.write(name)
+        serial.write("   ")
+        let path = p.path
+        if path.len > 50 { serial.write(path[path.len - 50..]) }
+        else { serial.write(path) }
+        p.shown = name
+    }
+    if p.last != message {
+        serial.write("\x1b[2;1H\x1b[K")
+        serial.write(message)
+        p.last = message
+    }
+}
+
+fn serial_row(p: *Panel, row: i64, n: i64, label: str, text: str) {
+    if row < 0 || row >= p.cache.len { return }
+    let prev = &p.cache[row]
+    let count = prev.size
+    if n == prev.number && count >= 0 && count <= prev.bytes.len && text == str(prev.bytes[..count]) { return }
+    locate_serial(row + 2, 0)
+    serial.write("\x1b[K")
+    for i in 0..GUTTER - 2 - label.len { serial.put(' ') }
+    serial.write(label)
+    serial.write("  ")
+    serial.write(text)
+    if copy_into(prev.bytes[..], text) {
+        prev.number = n
+        prev.size = text.len
+    }
+}
+
+fn draw_code(c: *fb.Console, b: *editor.Buffer, p: *Panel) {
+    var width = fb.width(c) - GUTTER
+    if p.serial && (width < 1 || width > 72) { width = 72 }
+    var storage = zeroed([1024]u8)
+    var colors = zeroed([1024]u8)
+    if width > storage.len { width = storage.len }
+    if width <= 0 || width > storage.len { return }
+    let v = editor.view(b, width, p.rows)
+    var first = v.first
+    let s = editor.text(b)
+    var state = editor.before(s, first)
+    for row in 0..p.rows {
+        var n = zeroed(IntBuffer)
+        var label: str = ""
+        var text: str = ""
+        if first <= s.len {
+            label = format_int_text(&n, v.top + row + 1)
+            let old = first
+            text = editor.row(s, &first, v.left, storage[..width])
+            let last = first - 1
+            if old >= 0 && old <= last && last <= s.len {
+                syntax.styles(&state, s[old..last], v.left, colors[..])
+            }
+        }
+        let start = GUTTER - 2 - label.len
+        let active = row == v.y
+        fb.field(c, row + 1, 0, start, "", fb.PLAIN)
+        fb.field(c, row + 1, start, GUTTER - start, label, if active { fb.OKAY } else { fb.MUTED })
+        fb.colored_field(c, row + 1, GUTTER, fb.width(c) - GUTTER, text, fb.PLAIN, colors[..])
+        if p.serial { serial_row(p, row, if label.len == 0 { 0 } else { v.top + row + 1 }, label, text) }
+    }
+    fb.caret(c, GUTTER + v.x, 1 + v.y)
+    if p.serial { locate_serial(v.y + 2, GUTTER + v.x) }
+}
+
+fn open_panel(k: *Kernel, p: *Panel) -> bool {
+    let c = &k.log.console
+    let h = fb.height(c)
+    if h > 0 && (h < 4 || fb.width(c) <= GUTTER || !fb.suspend(c)) { return false }
+    if h < 1 && !p.serial { return false }
+    p.rows = if h > 0 { h - 1 } else { 22 }
+    if p.output > p.rows / 3 { p.output = p.rows / 3 }
+    if p.output > 0 { p.rows -= p.output + 1 }
+    if p.serial && p.rows > 22 { p.rows = 22 }
+    return true
+}
+
+fn save_buffer(k: *Kernel, w: *Workspace, p: *Panel) -> bool {
+    let b = &w.buffer
+    let path = p.path
+    let exists = fs.regular(k.disk, path)
+    if !editor.current(b, str(fs.file(k.disk, path)), exists) {
+        p.message = "File changed on disk. Esc closes without overwriting."
+        return false
+    }
+    if !exists || editor.dirty(b) {
+        if !fs.save(k.disk, path, editor.text(b), exists) {
+            p.message = "Cannot save. Check the directory or available RAM."
+            return false
+        }
+        editor.saved(b)
+        p.modified = true
+    }
+    p.message = "Saved in RAM."
+    true
+}
+
+fn edit_file(k: *Kernel, w: *Workspace, path: str) {
+    let log = &k.log
+    let b = &w.buffer
+    if path.len < 4 || path[path.len - 4..] != ".jhp" {
+        problem(log, "Use a .jhp file. Try :edit hello.jhp\n")
+        return
+    }
+    let exists = fs.regular(k.disk, path)
+    if !exists && !fs.creatable(k.disk, path) {
+        problem(log, "Cannot create a file here. Use :ls to check the directory.\n")
+        return
+    }
+    if !editor.open(b, str(fs.file(k.disk, path)), exists) {
+        problem(log, "The editor supports ASCII source with LF line endings up to 64 KiB.\n")
+        return
+    }
+    var p = zeroed(Panel)
+    p.path = path
+    p.serial = keys.serial_active(&k.input) || fb.height(&log.console) == 0
+    if !open_panel(k, &p) { problem(log, "Editor view unavailable.\n"); return }
+    var show = true
+    while true {
+        if show { draw_panel(k, w, &p) }
+        show = true
+        let ch = terminal.key(&k.input)
+        p.message = ""
+        if p.confirm {
+            if ch == 'y' || ch == 'Y' { break }
+            p.confirm = false
+            continue
+        }
+        if ch == 27 || ch == 3 {
+            if !editor.dirty(b) { break }
+            p.message = "Discard unsaved changes? [y/N]"
+            p.confirm = true
+        } else if ch == 19 || ch == 18 {
+            if !save_buffer(k, w, &p) || ch == 19 { continue }
+            close_panel(k, w, &p)
+            styled(log, "Running ", fb.RUN)
+            write(log, path)
+            write(log, "\n")
+            let first = fb.lines(&log.console)
+            run_file(k, path)
+            if log.partial { write(log, "\n") }
+            p.output = fb.lines(&log.console) - first
+            if !open_panel(k, &p) { problem(log, "Editor view unavailable.\n"); return }
+            p.message = ""
+            if p.serial {
+                serial.write("Editor active. Esc closes, any edit returns to source.\n")
+                show = false
+            }
+        } else if !editor.edit(b, ch, p.rows) {
+            p.message = "Buffer full. Remove text to continue."
+        }
+    }
+    close_panel(k, w, &p)
+    if p.modified { note(log, "Saved in RAM.\n") }
+    if p.confirm { note(log, "Unsaved changes discarded.\n") }
+}

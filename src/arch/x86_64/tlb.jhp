@@ -1,0 +1,2 @@
+// Host tests build page tables in ordinary memory and never load CR3.
+pub fn invalidate(page: i64) {}

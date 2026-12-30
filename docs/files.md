@@ -19,16 +19,23 @@ appears as `/examples/hello.jhp`. The [packer](../tools/pack.jhp) reserves
 It visits regular files in byte order, skips symlinks and omits empty
 directories. Changes to timestamps alone leave the archive unchanged.
 
-Press **R** to pass a guest path as one argument to `jihoop run --offline`.
+Use `:run path` to pass a guest path as one argument to `jihoop run --offline`.
 For example, `/examples/memory.jhp` tests page reuse across a timer tick.
 The default [greeting](../root/examples/greet.jhp) uses standard input.
 It reads one byte at a time, so the kernel retains the rest of each
 submitted line until the program asks for more.
 
-The **K** shortcut uses `/boot/opt` to match the host optimization level.
+The [workspace](workspace.md) lists guest paths with `:ls`. `:save`
+creates a new file containing the current declarations. The editor stages
+a complete replacement in RAM before publishing a save. Open handles
+still refer to the old inode. On failure the existing name is unchanged.
+
+`:kernel` uses `/boot/opt` to match the host optimization level.
 It writes a separate `/rebuilt.efi` and compares it with the boot-time copy
 at `/boot/original.efi`. The test volume sets `/boot/mode` to `verify`.
-Interactive volumes use `interactive`. Both run the same kernel. These files
+Interactive volumes use `interactive`. The [USB build](usb.md) selects
+`hardware` to run the comparison at startup and keep accepting input.
+All three modes run the same kernel. These files
 follow the ordinary RAM filesystem rules, so this is a reproducibility
 check for trusted inputs.
 

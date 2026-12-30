@@ -1,0 +1,58 @@
+// Fixed ACPI hardware on x86. Only a confirmed kernel command calls
+// this path. The caller keeps interrupts masked during the transition.
+import "../../drivers/acpi.jhp" as acpi
+import "timer.jhp" as timer
+import "cpu.jhp" as cpu
+
+fn read(port: i64) -> i64 {
+    asm { in rdx = port; inw ax, dx; out rax }
+}
+
+fn write(port: i64, value: i64) {
+    asm { in rdx = port; in rax = value; outw dx, ax }
+}
+
+// A floating I/O bus reads back all ones. Do not issue any command
+// when the advertised control ports do not respond.
+fn mode(p: *acpi.Power) -> i64 {
+    let a = read(p.pm1a)
+    let b = if p.pm1b == 0 { 0 } else { read(p.pm1b) }
+    if a == 0xffff || b == 0xffff { return -1 }
+    (a | b) & 1
+}
+
+fn enable(p: *acpi.Power, second: i64) -> bool {
+    let initial = mode(p)
+    if initial != 0 { return initial == 1 }
+    if p.command == 0 || p.enable == 0 { return false }
+    cpu.out8(p.command, p.enable as i64)
+    let start = timer.tsc()
+    for n in 0..10000000 {
+        let current = mode(p)
+        if current != 0 { return current == 1 }
+        if timer.tsc() - start >= 3 * second { break }
+        asm { pause }
+    }
+    false
+}
+
+// Select both sleep types before issuing SLP_EN. No firmware service is
+// callable here. Return to the prompt if the platform ignores the request.
+pub fn shutdown(p: *acpi.Power, cycles_per_tick: i64) {
+    let second = if timer.valid_tick(cycles_per_tick) { cycles_per_tick * timer.HZ } else { 3000000000 }
+    if !acpi.available(p) || !enable(p, second) { return }
+    let a = read(p.pm1a)
+    let b = if p.pm1b == 0 { 0 } else { read(p.pm1b) }
+    if a == 0xffff || b == 0xffff || ((a | b) & 1) == 0 { return }
+    let first = acpi.select_sleep(a, p.sleep.a)
+    let other = acpi.select_sleep(b, p.sleep.b)
+    write(p.pm1a, first)
+    if p.pm1b != 0 { write(p.pm1b, other) }
+    write(p.pm1a, first | acpi.SLP_EN)
+    if p.pm1b != 0 { write(p.pm1b, other | acpi.SLP_EN) }
+    let start = timer.tsc()
+    for n in 0..50000000 {
+        if timer.tsc() - start >= second { break }
+        asm { pause }
+    }
+}

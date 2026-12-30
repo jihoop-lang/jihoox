@@ -9,6 +9,12 @@ pub fn build(ctx: *Context) {
     println("Ready in out/esp/EFI/BOOT")
 }
 
+// Prepare the two removable-media files for a hardware boot with an automatic rebuild.
+pub fn hardware(ctx: *Context) {
+    publish(ctx, "out", ["hardware"], [ctx.compiler, "tools/stage.jhp", "hardware", ctx.opt])
+    println("Ready in out/hardware/EFI/BOOT")
+}
+
 // Start the interactive kernel. Pass additional QEMU arguments after --.
 pub fn boot(ctx: *Context) {
     build(ctx)

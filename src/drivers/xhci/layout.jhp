@@ -1,0 +1,98 @@
+// xHCI 1.2 sections 5.3 and 6.2. All offsets are bytes except the
+// context stride, which counts 32-bit words. DMA storage is below 4 GiB.
+pub const REGISTERS = 0x100000
+pub const FULL = 1
+pub const LOW = 2
+pub const HIGH = 3
+pub const MAX_KEYBOARDS = 4
+pub const MAX_PORTS = 255
+
+pub struct Capabilities {
+    operational: i64
+    ports: i64
+    slots: i64
+    scratchpads: i64
+    stride: i64
+    extended: i64
+    doorbells: i64
+    interrupter: i64
+}
+
+// Reject a truncated register block before following its offsets. Only
+// interrupter zero and the first few doorbells are used by this driver.
+pub fn capabilities(header: i64, params: i64, buffers: i64, features: i64,
+    db: i64, runtime: i64) -> Capabilities {
+    let none = zeroed(Capabilities)
+    let version = header >> 16
+    let op = header & 255
+    let ports = (params >> 24) & 255
+    let slots = params & 255
+    let bells = db & -4
+    let ir = (runtime & -32) + 32
+    if version < 0x90 || version >= 0x200 || op < 0x20 || (op & 3) != 0 ||
+        slots == 0 || ports == 0 || (params & 0x7ff00) == 0 ||
+        bells < op + 0x400 + 16 * ports || bells > REGISTERS - 4 * (slots + 1) ||
+        ir < op + 0x400 + 16 * ports + 32 || ir > REGISTERS - 32 { return none }
+    Capabilities {
+        operational: op, ports,
+        slots: if slots > MAX_KEYBOARDS { MAX_KEYBOARDS } else { slots },
+        scratchpads: ((buffers >> 16) & 0x3e0) | ((buffers >> 27) & 31),
+        stride: if (features & 4) == 0 { 8 } else { 16 },
+        extended: ((features >> 16) & 65535) * 4,
+        doorbells: bells, interrupter: ir
+    }
+}
+
+// Supported Protocol capabilities label *physical* ports starting at 1.
+// The controller can require a separate Enable Slot type for each range.
+pub struct Ports {
+    usb2: [256]bool
+    slot_type: [256]u8
+}
+
+pub fn protocol(p: *Ports, count: i64, version: i64, range: i64, slot: i64) -> bool {
+    let first = range & 255
+    let length = (range >> 8) & 255
+    if first == 0 || length == 0 || count > MAX_PORTS || first + length > count + 1 { return false }
+    for i in first..first + length {
+        if i < 1 || i >= p.usb2.len { return false }
+        p.usb2[i] = version == 2
+        p.slot_type[i] = (slot & 31) as u8
+    }
+    true
+}
+
+// Endpoint Context Interval is an exponent in 125 microsecond units.
+// Low/full speed bInterval is a number of ms, rounded down to a power of two.
+pub fn interval(speed: i64, value: i64, packet: i64) -> i64 {
+    if value < 1 || value > 255 || packet < 8 || packet > 1024 { return -1 }
+    if speed == HIGH { return if value <= 16 { value - 1 } else { -1 } }
+    if (speed != LOW && speed != FULL) || packet > 64 || (speed == LOW && packet != 8) { return -1 }
+    var n = 3
+    while (1 << (n - 2)) <= value { n += 1 }
+    n
+}
+
+pub fn control_packet(speed: i64, packet: i64) -> bool {
+    if speed == LOW { return packet == 8 }
+    if speed == HIGH { return packet == 64 }
+    speed == FULL && (packet == 8 || packet == 16 || packet == 32 || packet == 64)
+}
+
+// A cleared input context page begins with a control context. The slot
+// follows it, then the endpoint contexts at their Device Context Indices.
+pub fn slot(input: *u32, stride: i64, port: i64, speed: i64, dci: i64) {
+    input[1] = (1 | (1 << dci)) as u32
+    input[stride] = ((speed << 20) | (dci << 27)) as u32
+    input[stride + 1] = (port << 16) as u32
+}
+
+pub fn endpoint(input: *u32, stride: i64, dci: i64, ring: i64, packet: i64, period: i64) {
+    let context = input + ((1 + dci) * stride)
+    let kind = if dci == 1 { 4 } else { 7 } // control or interrupt IN
+    context[0] = (period << 16) as u32
+    context[1] = ((packet << 16) | (kind << 3) | (3 << 1)) as u32
+    context[2] = (ring | 1) as u32 // Initial Dequeue Cycle State
+    context[3] = (ring >> 32) as u32
+    context[4] = (if dci == 1 { 8 } else { (packet << 16) | 8 }) as u32
+}

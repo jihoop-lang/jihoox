@@ -5,7 +5,7 @@ import "../../tools/media.jhp" as media
 
 fn boot(ctx: *Context, memory: str, extra: []str, graphics: bool) {
     let esp = format(ctx.mem, f"{ctx.tmp}/Jihoox ESP")
-    media.prepare(ctx, esp, true)
+    media.prepare(ctx, esp, media.Verify)
     let file = format(ctx.mem, f"{esp}/EFI/BOOT/BOOTX64.EFI")
     expect_image(file, "uefi")
     let size = read(ctx, file).len

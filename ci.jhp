@@ -7,7 +7,7 @@ pub fn ci(ctx: *Context) {
     jihoop(ctx, ["build", "--offline", "-O3"])
 }
 
-// Boot both QEMU configurations, then drive the standalone disk with PS/2 keys.
+// Boot with and without graphics, then exercise PS/2, USB and serial input.
 pub fn guest(ctx: *Context) {
     jihoop(ctx, ["test", "--offline", ctx.opt, "guest", "interactive"])
 }

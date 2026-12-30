@@ -4,7 +4,10 @@ import "../boot/info.jhp" { BootInfo }
 import "../drivers/framebuffer.jhp" as fb
 import "../drivers/serial.jhp" as serial
 import "../drivers/keyboard.jhp" as keyboard
+import "../drivers/xhci.jhp" as xhci
 import "../drivers/keys.jhp" as keys
+import "../drivers/acpi.jhp" as acpi
+import "../arch/x86_64/power.jhp" as power
 import "../arch/x86_64/cpu.jhp" as cpu
 import "../arch/x86_64/pic.jhp" as pic
 import "../arch/x86_64/trap.jhp" as trap
@@ -14,7 +17,14 @@ import "../memory/physical.jhp" as phys
 import "../process/user.jhp" as user
 import "schedule.jhp" as sched
 import "terminal.jhp" as terminal
-import "log.jhp" { Log, write, number, hex, panic }
+import "line.jhp" as line
+import "session.jhp" as session
+import "commands.jhp" as commands
+import "editor.jhp" as editor
+import "syntax.jhp" as syntax
+import std.bytes { IntBuffer, format_int_text, copy_into }
+import std.repl as repl
+import "log.jhp" { Log, write, styled, transcript, number, hex, panic, emergency }
 
 struct Kernel {
     info: BootInfo
@@ -22,9 +32,13 @@ struct Kernel {
     kernel: paging.Space
     tables: trap.Tables
     log: Log
+    boot_log: [8192]u8
+    power: acpi.Power
     disk: *fs.Volume
     ticks: i64
+    timer: pic.Timer
     input: keys.Keys
+    usb: *xhci.Controller
     polls: i64
     queue: sched.Queue
     frames: [sched.COUNT]*trap.Frame
@@ -39,21 +53,18 @@ fn frame_pages(k: *Kernel, count: i64) -> i64 {
     p
 }
 
-fn update(k: *Kernel) {
-    fb.memory(&k.log.console, k.pages.available, k.pages.total - k.pages.available)
-}
-
-// A real kernel thread with its own stack. The PIT wakes it even when
-// the foreground process is busy compiling and never reads the keyboard.
+// The timer wakes this thread even when a busy process never reads stdin.
 fn poll_input(context: *u8) -> never {
     let k = context as *Kernel
     while true {
         cpu.disable()
+        xhci.poll(k.usb, &k.input)
         for i in 0..64 {
             let byte = serial.read()
             if byte == 0 { break }
             keys.serial(&k.input, byte)
         }
+        keys.serial_tick(&k.input)
         k.polls += 1
         k.queue.ready[sched.INPUT] = false
         cpu.schedule()
@@ -91,10 +102,9 @@ fn dispatch(f: *trap.Frame, context: *u8) -> *trap.Frame {
         if f.vector == 32 {
             k.ticks += 1
             k.queue.ready[sched.INPUT] = true
-            if user_mode && k.ticks % 10 == 0 { update(k) }
         }
         if f.vector == 33 { keyboard.interrupt(&k.input) }
-        pic.acknowledge(f.vector)
+        pic.acknowledge(&k.timer, f.vector)
         if user_mode && keys.interrupted(&k.input) { return finish(k, f, 130) }
         if f.vector == 32 { return switch(k, f) }
         return f
@@ -123,20 +133,28 @@ fn dispatch(f: *trap.Frame, context: *u8) -> *trap.Frame {
 }
 
 include "init.jhp"
+include "workspace.jhp"
+include "source.jhp"
 
 fn kernel_main(context: *u8) -> never {
     let k = context as *Kernel
     let log = &k.log
-    fb.init(&log.console, &k.info)
+    fb.start(&log.console, &k.info, &k.pages)
+    log.history = k.boot_log[..]
+    log.recording = true
+    fb.styled(&log.console, "Starting Jihoox...\n", fb.MUTED)
     write(log, "[ok] Boot services terminated\n")
     if k.info.screen.base != null { write(log, "[ok] Framebuffer online\n") }
     if k.info.rsdp != null { write(log, "[ok] ACPI root discovered\n") }
+    k.power = acpi.discover(&k.info)
+    if acpi.available(&k.power) { write(log, "[ok] ACPI power off available\n") }
     write(log, "[ok] Physical memory   ")
     number(log, k.pages.total >> 8)
     write(log, " MiB available at handoff\n")
     if !paging.kernel(&k.kernel, &k.pages, &k.info) { panic(log, "Cannot map the boot image") }
     cpu.prepare()
     cpu.activate(k.kernel.root)
+    fb.remap(&log.console, k.kernel.video)
     write(log, "[ok] Kernel page tables active\n")
     let top = frame_pages(k, 64) + 64 * phys.PAGE_SIZE
     k.top = top
@@ -153,17 +171,25 @@ fn kernel_main(context: *u8) -> never {
     frame.rcx = context as i64
     frame.flags = 2
     k.frames[sched.INPUT] = frame
-    if keyboard.init() { write(log, "[ok] PS/2 keyboard online\n") }
-    pic.init()
-    while k.ticks == 0 || k.polls == 0 { cpu.wait(); cpu.disable() }
+    let ps2 = keyboard.init()
+    if !pic.init(&k.timer, &k.ticks, k.info.tsc_per_tick) || k.polls == 0 {
+        panic(log, "No timer interrupt")
+    }
+    if k.timer.local { write(log, "[ok] Local APIC timer\n") }
     write(log, "[ok] Timer and input thread\n")
+    fb.styled(&log.console, "Connecting keyboards...\n", fb.MUTED)
+    k.usb = xhci.init(&k.kernel, k.info.tsc_per_tick, log)
     let scratch = frame_pages(k, 4096)
     k.disk = fs.mount(k.info.fs, k.info.fs_size as i64, scratch as *u8, 4096 * phys.PAGE_SIZE)
     if k.disk == null { panic(log, "Cannot mount the boot archive") }
     log.testing = str(fs.file(k.disk, "/boot/mode")) == "verify"
     write(log, "[ok] Mounted Jihoox RAM disk\n")
-    update(k)
-    init(k)
+    init(k, ps2)
+}
+
+fn early_failure(info: *BootInfo, message: str) -> never {
+    var log = emergency(&info.screen)
+    panic(&log, message)
 }
 
 pub fn boot(image: *u8, system: *efi.SystemTable) -> u64 {
@@ -174,16 +200,10 @@ pub fn boot(image: *u8, system: *efi.SystemTable) -> u64 {
     serial.init()
     serial.write("Jihoox entered after ExitBootServices\n")
     var pages = zeroed(phys.Allocator)
-    if !phys.init(&pages, &info) {
-        serial.write("[panic] Invalid physical memory map\n")
-        cpu.stop()
-    }
+    if !phys.init(&pages, &info) { early_failure(&info, "Invalid physical memory map") }
     let addr = phys.alloc(&pages, (size_of(Kernel) + 4095) / 4096)
     let stack = phys.alloc(&pages, 128)
-    if addr == 0 || stack == 0 {
-        serial.write("[panic] No space for the kernel stack\n")
-        cpu.stop()
-    }
+    if addr == 0 || stack == 0 { early_failure(&info, "No space for the kernel stack") }
     let k = addr as *Kernel
     k.info = info
     k.pages = pages

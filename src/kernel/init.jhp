@@ -1,6 +1,10 @@
 // Run a foreground process while the init thread sleeps. Reaping happens
 // on the original kernel stack and with the kernel page tables active.
 fn run(k: *Kernel, argv: []str) -> i64 {
+    run_input(k, argv, "")
+}
+
+fn run_input(k: *Kernel, argv: []str, source: str) -> i64 {
     let before = k.pages.available
     k.next_pid += 1
     let f = user.launch(&k.program, &k.kernel, k.disk, &k.log, &k.input, k.next_pid, argv, k.top)
@@ -8,14 +12,15 @@ fn run(k: *Kernel, argv: []str) -> i64 {
         write(&k.log, "[fail] Cannot load program\n")
         return -1
     }
+    k.program.source = source
     k.frames[sched.PROGRAM] = f
     k.queue.ready[sched.PROGRAM] = true
     k.queue.ready[sched.INIT] = false
     cpu.schedule()
     if !k.program.exited { panic(&k.log, "Unexpected init wakeup") }
     user.reap(&k.program)
+    k.program.source = ""
     if k.pages.available != before { panic(&k.log, "Process left physical pages allocated") }
-    update(k)
     k.program.status
 }
 
@@ -71,51 +76,11 @@ fn rebuild(k: *Kernel) -> bool {
     true
 }
 
-fn hint(log: *Log, text: str) {
-    if fb.hint(&log.console, text) {
-        serial.write(text)
-        serial.write("\n")
-    } else {
-        write(log, text)
-        write(log, "\n")
-    }
-}
-
-// The expression or filename is a single argv entry, including spaces.
-// The guest compiler reads it, emits an ELF and executes it via execveat.
-fn prompt(k: *Kernel, file: bool) {
-    let log = &k.log
-    hint(log, "Enter Run    Esc Cancel")
-    if file { write(log, "Source path (Enter for /examples/greet.jhp)\nfile> ") }
-    else { write(log, "eval> ") }
-    var line = zeroed([terminal.CAPACITY]u8)
-    var n = terminal.line(log, &k.input, line[..])
-    if n <= 0 || n > line.len { return }
-    if line[n - 1] == 10 { n -= 1 }
-    if n < 0 || n > line.len { return }
-    let text = str(line[..n])
-    var status = 0
-    if file {
-        let path = if text == "" { "/examples/greet.jhp" } else { text }
-        if path.len == 0 || path[0] != '/' { write(log, "Use an absolute guest path\n"); return }
-        status = run(k, ["/bin/jihoop", "run", "--offline", path])
-    } else {
-        if n == 0 { return }
-        status = run(k, ["/bin/jihoop", "eval", text])
-    }
-    if status != 0 {
-        write(log, "Exit status ")
-        number(log, status)
-        write(log, "\n")
-    }
-}
-
-const SHORTCUTS: str = "Enter Build    E Eval    R Run    K Kernel    V Ver    F Files"
-
-fn init(k: *Kernel) -> never {
+fn init(k: *Kernel, ps2: bool) -> never {
     let log = &k.log
     k.next_pid = 1
-    if version(k) && compile(k) && files(k) {
+    let ready = version(k) && compile(k) && files(k)
+    if ready {
         write(log, "[ok] All process pages reclaimed\n")
     } else if log.testing { panic(log, "Guest program failed") }
     else { write(log, "[fail] Guest program failed\n") }
@@ -136,16 +101,14 @@ fn init(k: *Kernel) -> never {
         cpu.report(16)
         cpu.stop()
     }
-    hint(log, SHORTCUTS)
-    while true {
-        let ch = terminal.key(&k.input)
-        var ok = true
-        if ch == 10 || ch == 13 { ok = compile(k) }
-        if ch == 'v' || ch == 'V' { ok = version(k) }
-        if ch == 'f' || ch == 'F' { ok = files(k) }
-        if ch == 'k' || ch == 'K' { ok = rebuild(k) }
-        if ch == 'e' || ch == 'E' { prompt(k, false); hint(log, SHORTCUTS) }
-        if ch == 'r' || ch == 'R' { prompt(k, true); hint(log, SHORTCUTS) }
-        if !ok { write(log, "[fail] Guest program failed\n") }
+    var checked = ready
+    if str(fs.file(k.disk, "/boot/mode")) == "hardware" {
+        checked = ready && rebuild(k)
+        if checked { write(log, "[ok] Hardware boot complete\n") }
+        else { write(log, "[fail] Hardware boot check failed\n") }
     }
+    let usb = xhci.keyboards(k.usb, log)
+    if ps2 { write(log, "[ok] PS/2 keyboard online\n") }
+    if !ps2 && !usb { write(log, "No keyboard detected. Use COM1 for input.\n") }
+    workspace(k, usb, ps2, checked)
 }

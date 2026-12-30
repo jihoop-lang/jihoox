@@ -1,0 +1,322 @@
+// Poll the primary event ring from the input thread. All enumeration and
+// allocation finish on the init stack before the first user process starts.
+// Only USB 2 root ports and HID boot keyboard interfaces are claimed.
+import "../arch/x86_64/mmio.jhp" as mmio
+import "../arch/x86_64/pci.jhp" as pci
+import "../arch/x86_64/timer.jhp" as timer
+import "../kernel/log.jhp" { Log, write, number, hex_digits }
+import "../memory/physical.jhp" as phys
+import "../memory/paging.jhp" as vm
+import "../memory/words.jhp" { clear }
+import "keys.jhp" { Keys }
+import "hid.jhp" as hid
+import "xhci/layout.jhp" as layout
+import "xhci/ring.jhp" as ring
+
+const PAGE = phys.PAGE_SIZE
+const DEVICES = 7 * PAGE
+const DEVICE_PAGES = 4
+const SCRATCH = DEVICES + layout.MAX_KEYBOARDS * DEVICE_PAGES * PAGE
+
+// Pages 5 and 6 of the pinned allocation. Endpoint zero is synchronous,
+// so these two buffers can be shared across devices during enumeration.
+struct Request {
+    input: [phys.PAGE_SIZE]u8
+    data: [phys.PAGE_SIZE]u8
+}
+
+struct Device {
+    slot: i64
+    port: i64
+    vendor: i64
+    product: i64
+    dci: i64
+    packet: i64
+    transfers: ring.Ring
+    reports: *u8
+    pending: [4]i64
+    state: hid.State
+}
+
+pub struct Controller {
+    private next: *Controller
+    private bdf: i64
+    private caps: layout.Capabilities
+    private ports: layout.Ports
+    private cycles_ms: i64
+    private op: *u8
+    private bells: *u8
+    private ir: *u8
+    private dma: i64
+    private request: *Request
+    private commands: ring.Ring
+    private events: ring.Ring
+    private devices: [layout.MAX_KEYBOARDS]Device
+    private count: i64
+    private failed: bool
+}
+
+// The host controller latches a 64-bit register after its high dword.
+fn pair(address: *u8, value: i64) {
+    mmio.write(address, value)
+    mmio.write(address + 4, value >> 32)
+}
+
+fn wait_for(c: *Controller, reg: *u8, mask: i64, desired: i64, ms: i64) -> bool {
+    let start = timer.tsc()
+    for attempt in 0..50000000 {
+        let value = mmio.read(reg)
+        if value == 0xffffffff { return false }
+        if (value & mask) == desired { return true }
+        if timer.tsc() - start >= c.cycles_ms * ms { break }
+        asm { pause }
+    }
+    false
+}
+
+fn delay(c: *Controller, ms: i64) {
+    let start = timer.tsc()
+    for attempt in 0..50000000 {
+        if timer.tsc() - start >= c.cycles_ms * ms { return }
+        asm { pause }
+    }
+}
+
+// Claim the OS semaphore before touching operational registers. If
+// firmware still owns the controller, leave it alone on timeout.
+fn ownership(c: *Controller, regs: *u8) -> bool {
+    var off = c.caps.extended
+    for n in 0..256 {
+        if off == 0 { return true }
+        if off < 32 || off > layout.REGISTERS - 16 { return false }
+        let ext = regs + off
+        let word = mmio.read(ext)
+        if word == 0xffffffff { return false }
+        let id = word & 255
+        if id == 1 {
+            mmio.write(ext, word | (1 << 24))
+            if !wait_for(c, ext, (1 << 24) | (1 << 16), 1 << 24, 1000) { return false }
+            // Clear SMI enables, preserve reserved bits and acknowledge
+            // the three write-one-to-clear ownership/PCI change flags.
+            mmio.write(ext + 4, (mmio.read(ext + 4) & 0xe1fee) | 0xe0000000)
+        }
+        if id == 2 && mmio.read(ext + 4) == 0x20425355 {
+            if !layout.protocol(&c.ports, c.caps.ports, word >> 24,
+                mmio.read(ext + 8), mmio.read(ext + 12)) { return false }
+        }
+        let step = (word >> 8) & 255
+        if step == 0 { return true }
+        off += step * 4
+    }
+    false
+}
+
+fn halt(c: *Controller) -> bool {
+    mmio.write(c.op, 0)
+    wait_for(c, c.op + 4, 1, 1, 100)
+}
+
+fn reset(c: *Controller) -> bool {
+    if !wait_for(c, c.op + 4, 0x800, 0, 1000) || !halt(c) { return false }
+    mmio.write(c.op, 2)
+    delay(c, 1)
+    wait_for(c, c.op, 2, 0, 1000) && wait_for(c, c.op + 4, 0x800, 0, 1000) &&
+        (mmio.read(c.op + 8) & 1) != 0
+}
+
+// One pinned allocation per controller. Page 0 holds the DCBAA and ERST,
+// pages 1 and 2 the command and event rings, pages 3 and 4 up to 1023
+// scratchpad pointers. Pages 5 and 6 serve one synchronous request at a
+// time. Each keyboard then has private contexts, two rings and report data.
+fn start(c: *Controller) -> bool {
+    let base = c.dma
+    let dcbaa = base as *i64
+    let erst = (base + 2048) as *i64
+    c.commands = ring.start(base + PAGE)
+    c.events = ring.start(base + 2 * PAGE)
+    erst[0] = ring.address(&c.events)
+    erst[1] = ring.ENTRIES
+    if c.caps.scratchpads > 0 {
+        dcbaa[0] = base + 3 * PAGE
+        let pointers = dcbaa[0] as *i64
+        for i in 0..c.caps.scratchpads { pointers[i] = base + SCRATCH + i * PAGE }
+    }
+    mmio.fence()
+    mmio.write(c.op + 0x38, c.caps.slots)
+    pair(c.op + 0x30, base)
+    pair(c.op + 0x18, ring.address(&c.commands) | 1)
+    mmio.write(c.ir, 0) // Poll events without generating hardware interrupts.
+    mmio.write(c.ir + 8, 1)
+    pair(c.ir + 0x18, erst[0])
+    pair(c.ir + 0x10, erst as i64)
+    mmio.write(c.op, 1)
+    wait_for(c, c.op + 4, 1, 0, 100)
+}
+
+fn port_status(c: *Controller, port: i64) -> *u8 {
+    c.op + (0x400 + 16 * (port - 1))
+}
+
+fn take(c: *Controller, e: *ring.Trb) -> bool {
+    if !ring.take(&c.events, e) { return false }
+    pair(c.ir + 0x18, ring.address(&c.events) | 8)
+    true
+}
+
+// No interrupt transfers run during enumeration. Match command completion
+// by address and endpoint-zero events by slot. Abort the controller if a
+// command times out, since a late completion could still reference DMA.
+fn completion(c: *Controller, command: i64, slot: i64) -> ring.Trb {
+    let start = timer.tsc()
+    var event = zeroed(ring.Trb)
+    for i in 0..50000000 {
+        if take(c, &event) {
+            let kind = ring.kind(event)
+            if command != 0 && kind == ring.COMMAND && event.parameter == command { return event }
+            if command == 0 && kind == ring.TRANSFER && ring.slot(event) == slot &&
+                ring.endpoint(event) == 1 { return event }
+            if kind == 37 { break } // Host Controller Event
+        }
+        if timer.tsc() - start >= c.cycles_ms * 500 { break }
+        asm { pause }
+    }
+    if command != 0 { c.failed = true }
+    zeroed(ring.Trb)
+}
+
+fn issue(c: *Controller, kind: i64, slot: i64, input: i64, flags: i64) -> i64 {
+    let at = ring.put(&c.commands, input, 0, (slot << 24) | (kind << 10) | flags)
+    mmio.fence()
+    mmio.write(c.bells, 0)
+    let result = completion(c, at, 0)
+    if ring.code(result) != ring.SUCCESS { return 0 }
+    ring.slot(result)
+}
+
+include "xhci/device.jhp"
+
+fn location(log: *Log, bdf: i64) {
+    hex_digits(log, bdf >> 8, 2)
+    write(log, ":")
+    hex_digits(log, (bdf >> 3) & 31, 2)
+    write(log, ".")
+    number(log, bdf & 7)
+}
+
+fn skipped(log: *Log, reason: str) -> *Controller {
+    write(log, "[skip] xHCI ")
+    write(log, reason)
+    write(log, "\n")
+    null
+}
+
+fn connect(s: *vm.Space, bdf: i64, cycles: i64, log: *Log) -> *Controller {
+    let bar = pci.mmio(bdf)
+    if bar == 0 || !pci.enable(bdf) { return skipped(log, "PCI memory unavailable") }
+    let regs = vm.mmio(s, bar, layout.REGISTERS)
+    if regs == null { return skipped(log, "cannot map registers") }
+    let caps = layout.capabilities(mmio.read(regs), mmio.read(regs + 4), mmio.read(regs + 8),
+        mmio.read(regs + 16), mmio.read(regs + 20), mmio.read(regs + 24))
+    if caps.slots == 0 { return skipped(log, "unsupported capabilities") }
+    let state = (size_of(Controller) + PAGE - 1) / PAGE
+    let size = state + SCRATCH / PAGE + caps.scratchpads
+    let addr = phys.alloc(s.pages, size)
+    if addr == 0 { return skipped(log, "no DMA memory") }
+    let c = addr as *Controller
+    c.bdf = bdf
+    c.caps = caps
+    c.cycles_ms = if timer.valid_tick(cycles) { cycles * timer.HZ / 1000 } else { 3000000 }
+    c.op = regs + caps.operational
+    c.bells = regs + caps.doorbells
+    c.ir = regs + caps.interrupter
+    c.dma = addr + state * PAGE
+    c.request = (c.dma + 5 * PAGE) as *Request
+    if !ownership(c, regs) {
+        phys.free(s.pages, addr, size);
+        return skipped(log, "firmware handoff failed")
+    }
+    if !reset(c) || !pci.bus_master(bdf) {
+        phys.free(s.pages, addr, size);
+        return skipped(log, "reset or bus mastering failed")
+    }
+    if start(c) { enumerate(c, log) } else { c.failed = true }
+    if c.count == 0 || c.failed {
+        // Keep all DMA pages pinned if the controller did not halt.
+        let failed = c.failed
+        if !halt(c) { return skipped(log, "halt timed out") }
+        phys.free(s.pages, addr, size);
+        if failed { return skipped(log, "controller stopped during setup") }
+        return null
+    }
+    for i in 0..c.count {
+        if i >= c.devices.len { break }
+        let d = &c.devices[i]
+        for n in 0..d.pending.len { post(c, d, n) }
+    }
+    c
+}
+
+pub fn init(s: *vm.Space, cycles: i64, log: *Log) -> *Controller {
+    var head: *Controller = null
+    var cursor = 0
+    for i in 0..8 {
+        let bdf = pci.next_xhci(cursor)
+        if bdf < 0 { break }
+        cursor = bdf + 1
+        write(log, "[run] xHCI PCI ")
+        location(log, bdf)
+        write(log, "\n")
+        let c = connect(s, bdf, cycles, log)
+        if c == null { continue }
+        c.next = head
+        head = c
+    }
+    head
+}
+
+// Print the identities after the boot checks. Composite mice can also
+// offer a keyboard interface, so a single success flag can be misleading.
+pub fn keyboards(head: *Controller, log: *Log) -> bool {
+    var c = head
+    var found = false
+    while c != null {
+        for i in 0..c.count {
+            if c.failed || i >= c.devices.len { break }
+            let d = &c.devices[i]
+            write(log, "[ok] USB keyboard online   ")
+            hex_digits(log, d.vendor, 4)
+            write(log, ":")
+            hex_digits(log, d.product, 4)
+            write(log, "   ")
+            location(log, c.bdf)
+            write(log, " port ")
+            number(log, d.port)
+            write(log, "\n")
+            found = true
+        }
+        c = c.next
+    }
+    found
+}
+
+// Bound work on each timer tick, including when USB devices misbehave.
+pub fn poll(head: *Controller, queue: *Keys) {
+    var c = head
+    while c != null {
+        var event = zeroed(ring.Trb)
+        for i in 0..32 {
+            if c.failed || !take(c, &event) { break }
+            if ring.kind(event) == ring.TRANSFER { receive(c, event, queue) }
+            if ring.kind(event) == 37 { c.failed = true }
+        }
+        for i in 0..c.count {
+            if c.failed || i >= c.devices.len { break }
+            let d = &c.devices[i]
+            if hid.repeating(&d.state) {
+                let status = mmio.read(port_status(c, d.port))
+                hid.tick(&d.state, queue, (status & 0x1ff) == 3)
+            }
+        }
+        c = c.next
+    }
+}

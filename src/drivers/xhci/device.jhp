@@ -1,0 +1,183 @@
+// A root-port device uses endpoint zero for enumeration and one interrupt
+// IN endpoint for key reports. No mass-storage requests are issued.
+const ENABLE_SLOT = 9
+const DISABLE_SLOT = 10
+const ADDRESS_DEVICE = 11
+const CONFIGURE_ENDPOINT = 12
+const EVALUATE_CONTEXT = 13
+const IN = 1 << 16
+const IMMEDIATE = 1 << 6
+const SETUP = 2 << 10
+const DATA = 3 << 10
+const STATUS = 4 << 10
+
+fn control(c: *Controller, d: *Device, ep: *ring.Ring, request: i64,
+    value: i64, index: i64, length: i64) -> bool {
+    let setup = request | (value << 16) | (index << 32) | (length << 48)
+    let mode = if length == 0 { 0 } else { 3 << 16 }
+    ring.put(ep, setup, 8, SETUP | IMMEDIATE | mode);
+    if length != 0 { ring.put(ep, &c.request.data[0] as i64, length, DATA | IN); }
+    let direction = if length == 0 { IN } else { 0 }
+    let status = ring.put(ep, 0, 0, STATUS | ring.IOC | direction)
+    mmio.fence()
+    mmio.write(c.bells + 4 * d.slot, 1)
+    let event = completion(c, 0, d.slot)
+    ring.code(event) == ring.SUCCESS && event.parameter == status
+}
+
+fn descriptor(c: *Controller, d: *Device, ep: *ring.Ring, kind: i64, size: i64) -> bool {
+    if size < 1 || size > c.request.data.len { return false }
+    c.request.data = zeroed([phys.PAGE_SIZE]u8)
+    control(c, d, ep, 0x0680, kind << 8, 0, size)
+}
+
+fn context(c: *Controller) -> *u32 {
+    c.request.input = zeroed([phys.PAGE_SIZE]u8)
+    &c.request.input[0] as *u32
+}
+
+fn address_device(c: *Controller, d: *Device, ep: *ring.Ring, speed: i64) -> bool {
+    let stride = c.caps.stride
+    let initial = if speed == layout.HIGH { 64 } else { 8 }
+    let input = context(c)
+    layout.slot(input, stride, d.port, speed, 1)
+    layout.endpoint(input, stride, 1, ring.address(ep), initial, 0)
+    if issue(c, ADDRESS_DEVICE, d.slot, input as i64, 0) != d.slot { return false }
+    delay(c, 2)
+    let data = c.request.data[..]
+    if !descriptor(c, d, ep, 1, 8) || data[0] != 18 || data[1] != 1 { return false }
+    let packet = data[7] as i64
+    if !layout.control_packet(speed, packet) { return false }
+    if packet != initial {
+        // Full-speed devices can advertise a larger control packet.
+        let adjust = context(c)
+        adjust[1] = 2
+        adjust[2 * stride + 1] = (packet << 16) as u32
+        if issue(c, EVALUATE_CONTEXT, d.slot, adjust as i64, 0) != d.slot { return false }
+    }
+    if !descriptor(c, d, ep, 1, 18) || data[0] != 18 || data[1] != 1 ||
+        data[7] as i64 != packet || data[17] == 0 { return false }
+    d.vendor = data[8] as i64 | (data[9] as i64 << 8)
+    d.product = data[10] as i64 | (data[11] as i64 << 8)
+    true
+}
+
+fn configure(c: *Controller, d: *Device, ep: *ring.Ring, speed: i64) -> bool {
+    if !descriptor(c, d, ep, 2, 9) { return false }
+    let data = c.request.data[..]
+    let size = data[2] as i64 | (data[3] as i64 << 8)
+    if size < 9 || size > data.len || !descriptor(c, d, ep, 2, size) { return false }
+    let keyboard = hid.keyboard(data[..size])
+    if keyboard.configuration == 0 { return false }
+    let period = layout.interval(speed, keyboard.interval, keyboard.max_packet)
+    if period < 0 { return false }
+    d.dci = (keyboard.endpoint as i64 & 15) * 2 + 1
+    d.packet = keyboard.max_packet
+    let input = context(c)
+    layout.slot(input, c.caps.stride, d.port, speed, d.dci)
+    layout.endpoint(input, c.caps.stride, d.dci, ring.address(&d.transfers), d.packet, period)
+    if issue(c, CONFIGURE_ENDPOINT, d.slot, input as i64, 0) != d.slot { return false }
+    // SET_CONFIGURATION, then SET_PROTOCOL(boot) on the keyboard interface.
+    control(c, d, ep, 0x0900, keyboard.configuration as i64, 0, 0) &&
+        control(c, d, ep, 0x0b21, 0, keyboard.interface_number as i64, 0)
+}
+
+const POWER = 1 << 9
+const CHANGES = 0x00fe0000
+
+fn reset_port(c: *Controller, port: i64) -> i64 {
+    let reg = port_status(c, port)
+    let status = mmio.read(reg)
+    if (status & (POWER | 9)) != (POWER | 1) { return 0 }
+    // PORTSC.PED clears on writing one. Only acknowledge observed change
+    // bits. Never echo the whole register while requesting a USB2 reset.
+    mmio.write(reg, POWER | (status & CHANGES) | 16)
+    if !wait_for(c, reg, 0x13, 3, 250) { return 0 }
+    delay(c, 10)
+    let ready = mmio.read(reg)
+    if (ready & 0x1ff) != 3 { return 0 }
+    mmio.write(reg, POWER | (ready & CHANGES))
+    let speed = (ready >> 10) & 15
+    if speed >= layout.FULL && speed <= layout.HIGH { speed } else { 0 }
+}
+
+fn probe(c: *Controller, port: i64, speed: i64, log: *Log) {
+    let n = c.count
+    if n < 0 || n >= c.devices.len || port < 1 || port >= c.ports.slot_type.len { return }
+    let id = issue(c, ENABLE_SLOT, 0, 0, c.ports.slot_type[port] as i64 << 16)
+    if id <= 0 || id > c.caps.slots { return }
+    let d = &c.devices[n]
+    d.slot = id
+    d.port = port
+    let base = c.dma + DEVICES + n * DEVICE_PAGES * PAGE
+    let dcbaa = c.dma as *i64
+    dcbaa[id] = base
+    var ep = ring.start(base + PAGE)
+    d.transfers = ring.start(base + 2 * PAGE)
+    d.reports = (base + 3 * PAGE) as *u8
+    if address_device(c, d, &ep, speed) && configure(c, d, &ep, speed) {
+        c.count += 1
+        write(log, "[ok] HID boot keyboard on port ")
+        number(log, port)
+        write(log, "\n")
+        return
+    }
+    // A device context and its rings stay live until Disable Slot has
+    // completed. A failed disable must never let the next port reuse them.
+    if c.failed || issue(c, DISABLE_SLOT, id, 0, 0) != id {
+        c.failed = true
+        return
+    }
+    dcbaa[id] = 0
+    let page = base as *i64
+    if page != null { clear(slice_from(page, DEVICE_PAGES * PAGE / 8)) }
+}
+
+fn enumerate(c: *Controller, log: *Log) {
+    var found = false
+    for port in 1..c.caps.ports + 1 {
+        if port >= c.ports.usb2.len || !c.ports.usb2[port] { continue }
+        found = true
+        let reg = port_status(c, port)
+        if (mmio.read(reg) & POWER) == 0 { mmio.write(reg, POWER) }
+    }
+    if !found { return }
+    delay(c, 100)
+    for port in 1..c.caps.ports + 1 {
+        if c.failed || c.count >= c.caps.slots { break }
+        if port >= c.ports.usb2.len || !c.ports.usb2[port] { continue }
+        let speed = reset_port(c, port)
+        if speed != 0 { probe(c, port, speed, log) }
+    }
+}
+
+fn post(c: *Controller, d: *Device, index: i64) {
+    if index < 0 || index >= d.pending.len { return }
+    let buffer = d.reports + index * 1024
+    d.pending[index] = ring.put(&d.transfers, buffer as i64, d.packet, (1 << 10) | ring.IOC | 4)
+    mmio.fence()
+    mmio.write(c.bells + 4 * d.slot, d.dci)
+}
+
+fn receive(c: *Controller, event: ring.Trb, queue: *Keys) {
+    for i in 0..c.count {
+        if i >= c.devices.len { return }
+        let d = &c.devices[i]
+        if ring.slot(event) != d.slot || ring.endpoint(event) != d.dci { continue }
+        for j, address in d.pending {
+            if event.parameter != address || address == 0 { continue }
+            d.pending[j] = 0
+            let code = ring.code(event)
+            if code != ring.SUCCESS && code != ring.SHORT {
+                hid.tick(&d.state, queue, false)
+                return
+            }
+            let length = d.packet - (event.status as i64 & 0xffffff)
+            let buffer = d.reports + j * 1024
+            if length >= 8 && buffer != null { hid.report(&d.state, queue, slice_from(buffer, 8)) }
+            else { hid.tick(&d.state, queue, false) }
+            post(c, d, j)
+            return
+        }
+    }
+}

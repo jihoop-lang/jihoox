@@ -1,10 +1,16 @@
 // Host tests share the kernel's parsers and algorithms.
 pub import "cases/boot.jhp" as boot
+pub import "cases/acpi.jhp" as acpi
 pub import "cases/fs.jhp" as fs
 pub import "cases/physical.jhp" as physical
+pub import "cases/pci.jhp" as pci
 pub import "cases/heap.jhp" as heap
 pub import "cases/regions.jhp" as regions
 pub import "cases/framebuffer.jhp" as framebuffer
 pub import "cases/elf.jhp" as elf
 pub import "cases/input.jhp" as input
+pub import "cases/workspace.jhp" as workspace
+pub import "cases/editor.jhp" as editor
+pub import "cases/hid.jhp" as hid
+pub import "cases/xhci.jhp" as xhci
 pub import "cases/media.jhp" as media

@@ -1,0 +1,127 @@
+import std.testing { expect, expect_equal }
+import "../../src/drivers/keys.jhp" as keys
+import "../../src/kernel/editor.jhp" as ed
+import "../../src/kernel/syntax.jhp" as syntax
+import "../../src/drivers/framebuffer.jhp" as fb
+
+const OVERSIZED = ed.CAPACITY + 1
+
+// Color a horizontally clipped line in the context of a hidden block comment.
+pub fn test_color() {
+    let source: str = "/*\n*/\tlet x = 6"
+    var state = ed.before(source, 3)
+    var colors = zeroed([16]u8)
+    syntax.styles(&state, source[3..], 1, colors[..])
+    expect_equal(colors[0], fb.MUTED)
+    expect_equal(colors[3], fb.RUN)
+    expect_equal(colors[7], fb.PLAIN)
+    expect_equal(colors[11], fb.VALUE)
+    syntax.styles(&state, "\"//\" // let", 0, colors[..])
+    expect_equal(colors[2], fb.OKAY)
+    expect_equal(colors[8], fb.MUTED)
+}
+
+// Insert indentation, split and rejoin a line, undo across a successful save.
+pub fn test_undo() {
+    var b = zeroed(ed.Buffer)
+    expect(ed.open(&b, "ab", true))
+    expect(!ed.dirty(&b))
+    for ch in [keys.RIGHT, 10, 9, 'x'] { expect(ed.edit(&b, ch, 5)) }
+    expect_equal(ed.text(&b), "a\n    xb")
+    expect(ed.dirty(&b))
+    ed.saved(&b)
+    expect(!ed.dirty(&b))
+    for i in 0..3 { expect(ed.edit(&b, 26, 5)) }
+    expect_equal(ed.text(&b), "ab")
+    expect(ed.dirty(&b))
+    expect(ed.edit(&b, keys.DELETE, 5))
+    expect_equal(ed.text(&b), "a")
+    expect(ed.edit(&b, 26, 5))
+    expect(ed.edit(&b, 8, 5))
+    expect_equal(ed.text(&b), "b")
+    expect(ed.edit(&b, 26, 5))
+    expect_equal(ed.text(&b), "ab")
+    expect_equal(ed.view(&b, 5, 2).x, 1)
+}
+
+// Nest under real openers, ignore comments and keep literal whitespace verbatim.
+pub fn test_indent() {
+    var b = zeroed(ed.Buffer)
+    expect(ed.open(&b, "", false))
+    let code: str = "fn f() { // }\nprintln(\"{\")\n}"
+    for c in code { expect(ed.edit(&b, c, 4)) }
+    expect_equal(ed.text(&b), "fn f() { // }\n    println(\"{\")\n}")
+    expect(ed.edit(&b, 26, 4))
+    expect_equal(ed.text(&b), "fn f() { // }\n    println(\"{\")\n    ")
+    expect(ed.edit(&b, 26, 4))
+    expect_equal(ed.text(&b), "fn f() { // }\n    println(\"{\")")
+    let raw: str = "    \x60{\n    }\x60"
+    expect(ed.open(&b, "", false))
+    for c in raw { expect(ed.edit(&b, c, 4)) }
+    expect_equal(ed.text(&b), raw)
+}
+
+// Move across short lines, scroll in both directions and keep original tabs.
+pub fn test_view() {
+    var b = zeroed(ed.Buffer)
+    let text: str = "abcd1234\nx\n\tabcd\n\nend"
+    expect(ed.open(&b, text, true))
+    expect(ed.edit(&b, keys.END, 2))
+    let first = ed.view(&b, 6, 2)
+    expect_equal(first.x, 5)
+    expect_equal(first.left, 3)
+    expect(ed.edit(&b, keys.DOWN, 2))
+    expect_equal(ed.view(&b, 6, 2).x, 1)
+    expect(ed.edit(&b, keys.DOWN, 2))
+    let tab = ed.view(&b, 6, 2)
+    expect_equal(tab.top, 1)
+    expect_equal(tab.y, 1)
+    expect_equal(tab.x + tab.left, 8)
+    var pos = tab.first
+    var storage = zeroed([8]u8)
+    expect_equal(ed.row(ed.text(&b), &pos, 0, storage[..]), "x")
+    expect_equal(ed.row(ed.text(&b), &pos, 0, storage[..]), "    abcd")
+    expect_equal(ed.row(ed.text(&b), &pos, 0, storage[..]), "")
+    expect_equal(ed.row(ed.text(&b), &pos, 1, storage[..]), "nd")
+    expect(ed.edit(&b, keys.PAGE_DOWN, 3))
+    expect_equal(ed.view(&b, 6, 3).top, 2)
+    expect(ed.edit(&b, keys.PAGE_UP, 9))
+    expect(ed.edit(&b, keys.HOME, 3))
+    let top = ed.view(&b, 6, 3)
+    expect_equal(top.top + top.left + top.x + top.y, 0)
+    expect_equal(ed.text(&b), text)
+}
+
+// Reject binary or oversized files and a partial Tab at the end of a full buffer.
+pub fn test_capacity() {
+    var b = zeroed(ed.Buffer)
+    var file = zeroed([OVERSIZED]u8)
+    for i in 0..file.len { file[i] = 'a' }
+    expect(!ed.open(&b, str(file[..]), true))
+    expect(!ed.open(&b, "a\0b", true))
+    expect(!ed.open(&b, "a\r\nb", true))
+    expect(ed.open(&b, str(file[..ed.CAPACITY - 1]), true))
+    expect(!ed.edit(&b, 9, 2))
+    expect(!ed.dirty(&b))
+    expect(ed.edit(&b, 10, 2))
+    expect(!ed.edit(&b, 'b', 2))
+    expect_equal(ed.text(&b).len, ed.CAPACITY)
+    expect(ed.edit(&b, 26, 2))
+    expect(!ed.dirty(&b))
+}
+
+// Detect replacement, deletion and a new empty file created by a foreground program.
+pub fn test_conflict() {
+    var b = zeroed(ed.Buffer)
+    expect(ed.open(&b, "", false))
+    expect(ed.current(&b, "", false))
+    expect(!ed.current(&b, "", true))
+    expect(ed.edit(&b, '1', 1))
+    ed.saved(&b)
+    expect(ed.current(&b, "1", true))
+    expect(!ed.current(&b, "2", true))
+    expect(!ed.current(&b, "", false))
+    expect(ed.edit(&b, '2', 1))
+    expect(ed.current(&b, "1", true))
+    expect_equal(ed.text(&b), "12")
+}

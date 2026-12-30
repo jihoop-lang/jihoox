@@ -1,6 +1,21 @@
 import std.testing { expect, expect_equal }
 import "../../src/drivers/keys.jhp" as keys
 import "../../src/kernel/schedule.jhp" as sched
+import "../../src/arch/x86_64/timer.jhp" as timer
+
+// The fallback timer compensates for a late sample and rejects invalid clocks.
+pub fn test_timer() {
+    let tick = 38000000
+    expect_equal(timer.reload(0xffffffff - 62500, tick, tick), 62500)
+    expect_equal(timer.reload(0xffffffff - 93750, tick + tick / 2, tick), 62500)
+    expect_equal(timer.reload(0xffffffff - 124999, tick * 2, tick), 62500)
+    expect_equal(timer.reload(0xffffffff, tick, tick), 0)
+    expect_equal(timer.reload(0, tick, tick), 0)
+    expect_equal(timer.reload(1, tick - 1, tick), 0)
+    expect_equal(timer.reload(1, tick * 8 + 1, tick), 0)
+    expect_equal(timer.reload(1, tick, 0), 0)
+    expect_equal(timer.reload(1, tick, 0x7fffffffffffffff), 0)
+}
 
 // Translate make and break codes, simultaneous shifts, Caps Lock and keypad Enter.
 pub fn test_scancodes() {
@@ -9,8 +24,75 @@ pub fn test_scancodes() {
         0xe0, 75, 0xe0, 28, 1] {
         keys.scan(&q, code as u8)
     }
-    let wanted: str = "eV@Aa!\x08\n\x1b"
-    for ch in wanted { expect_equal(keys.pop(&q), ch) }
+    for ch in "eV@Aa!\x08" { expect_equal(keys.pop(&q), ch) }
+    expect_equal(keys.pop(&q), keys.LEFT)
+    expect_equal(keys.pop(&q), 10u8)
+    expect_equal(keys.pop(&q), 27u8)
+    expect_equal(keys.pop(&q), 0u8)
+}
+
+// PS/2 E0 navigation make codes move once. Keypad and release codes do not move.
+pub fn test_navigation() {
+    var q = zeroed(keys.Keys)
+    for code in [0x4bu8, 0x4d, 0x48, 0x50, 0x47, 0x4f, 0x53, 0x49, 0x51] {
+        keys.scan(&q, code)
+        keys.scan(&q, 0xe0)
+        keys.scan(&q, code)
+        keys.scan(&q, 0xe0)
+        keys.scan(&q, code | 128)
+    }
+    expect(!keys.interrupted(&q))
+    for key in [keys.LEFT, keys.RIGHT, keys.UP, keys.DOWN, keys.HOME, keys.END,
+        keys.DELETE, keys.PAGE_UP, keys.PAGE_DOWN] {
+        expect_equal(keys.pop(&q), key)
+    }
+    expect_equal(keys.pop(&q), 0u8)
+}
+
+// Decode cursor and editing keys even if every serial byte arrives on a different tick.
+pub fn test_serial_keys() {
+    var q = zeroed(keys.Keys)
+    for byte in "\x1b[D\x1bOC\x1b[A\x1bOB\x1b[H\x1bOF\x1b[3~\x1b[5~\x1b[6~\r\n" {
+        keys.serial(&q, byte)
+        keys.serial_tick(&q)
+    }
+    for byte in "\x1b[1~\x1b[4~\x1b[7~\x1b[8~" { keys.serial(&q, byte) }
+    expect(!keys.interrupted(&q))
+    for key in [keys.LEFT, keys.RIGHT, keys.UP, keys.DOWN, keys.HOME, keys.END,
+        keys.DELETE, keys.PAGE_UP, keys.PAGE_DOWN, 10, keys.HOME, keys.END, keys.HOME, keys.END] {
+        expect_equal(keys.pop(&q), key)
+    }
+    expect_equal(keys.pop(&q), 0u8)
+}
+
+// A lone serial Esc cancels after a short wait. Independent keyboard Esc is immediate.
+pub fn test_serial_escape() {
+    var q = zeroed(keys.Keys)
+    keys.serial(&q, 27)
+    keys.serial_tick(&q)
+    expect(!keys.interrupted(&q))
+    keys.scan(&q, 1)
+    expect(keys.interrupted(&q))
+    for i in 0..8 { keys.serial_tick(&q) }
+    expect(keys.interrupted(&q))
+    expect(!keys.interrupted(&q))
+    for byte in "abc\x1bz" { keys.serial(&q, byte) }
+    expect(keys.interrupted(&q))
+    expect_equal(keys.pop(&q), 'z')
+    for byte in "\x1b[\x03" { keys.serial(&q, byte) }
+    expect(keys.interrupted(&q))
+    expect_equal(keys.pop(&q), 0u8)
+}
+
+// Ignore unknown, truncated and multi-parameter sequences. High bytes cannot forge keys.
+pub fn test_serial_invalid() {
+    var q = zeroed(keys.Keys)
+    for byte in "a\x1bOP\x1b[15~\x1b[1;2C\x1b[?25hb\x1b[3" { keys.serial(&q, byte) }
+    for i in 0..8 { keys.serial_tick(&q) }
+    keys.serial(&q, '~')
+    for byte in 128..256 { keys.serial(&q, byte as u8) }
+    for byte in "\x1b[3\r\nx" { keys.serial(&q, byte) }
+    for byte in "ab~\nx" { expect_equal(keys.pop(&q), byte) }
     expect_equal(keys.pop(&q), 0u8)
 }
 

@@ -20,8 +20,13 @@ The rules below also apply when the sibling checkout is unavailable.
 - `jihoop test memory_proof/user` requires jproof. Boot or syscall changes
   should run `jihoop test --offline -O3 guest/compiler` with QEMU and OVMF.
   Select `guest/headless` for the serial path and `interactive/disk` for
-  keyboard or FAT image changes. The latter also requires mtools.
-- Keep the interactive and test kernels byte-identical for a given build.
+  PS/2 or FAT image changes. Use `interactive/usb` and `interactive/usb_serial`
+  to check USB boot with and without a keyboard. Interactive tests need mtools.
+- For changes to the [workspace](docs/workspace.md), select from
+  `workspace`, `editor`, `framebuffer`, `input` and `hid`. The `acpi`
+  group checks table discovery using in-memory fixtures. Interactive
+  tests shut down the guest through the confirmed console command.
+- Keep interactive, hardware and test kernels byte-identical for a given build.
   Select verification through archive metadata. Never install to a real
   volume in a build or test. Leave generated disks and tools in `out/`.
 

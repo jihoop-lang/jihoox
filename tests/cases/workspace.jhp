@@ -1,0 +1,169 @@
+import std.testing { expect, expect_equal }
+import "../../src/drivers/keys.jhp" as keys
+import "../../src/kernel/line.jhp" as line
+import "../../src/kernel/session.jhp" as session
+import "../../src/kernel/commands.jhp" as cmd
+
+// Insert into a recalled expression, then delete on either side of the caret.
+pub fn test_edit() {
+    var l = zeroed(line.Line)
+    expect(line.insert(&l, "67"))
+    line.edit(&l, keys.LEFT)
+    line.edit(&l, '*')
+    expect_equal(line.text(&l), "6*7")
+    line.edit(&l, 8)
+    line.edit(&l, keys.DELETE)
+    expect_equal(line.text(&l), "6")
+    line.edit(&l, keys.HOME)
+    line.edit(&l, 127)
+    expect(line.insert(&l, "two words "))
+    line.edit(&l, 23)
+    expect_equal(line.text(&l), "two 6")
+    line.edit(&l, 21)
+    expect_equal(line.text(&l), "6")
+    line.edit(&l, keys.END)
+    line.edit(&l, keys.RIGHT)
+    line.edit(&l, keys.DELETE)
+    expect_equal(l.cursor, 1)
+    line.edit(&l, 1)
+    line.edit(&l, 11)
+    expect_equal(line.text(&l), "")
+}
+
+// Keep path spaces, complete only unambiguous names and default shutdown to cancellation.
+pub fn test_commands() {
+    let parsed = cmd.parse("   :run  /two words.jhp  ")
+    expect_equal(parsed.name, ":run")
+    expect_equal(parsed.arg, "/two words.jhp")
+    expect(cmd.confirm(" y ") && cmd.confirm("Y") && cmd.confirm("yes"))
+    expect(!cmd.confirm("") && !cmd.confirm("y n") && !cmd.confirm("no"))
+    var matches = zeroed(cmd.Matches)
+    var l = zeroed(line.Line)
+    expect(line.insert(&l, ":sh"))
+    cmd.complete(null, &l, &matches)
+    expect_equal(matches.count, 2)
+    expect_equal(line.text(&l), ":sh")
+    line.edit(&l, 'u')
+    cmd.complete(null, &l, &matches)
+    expect_equal(line.text(&l), ":shutdown")
+    expect_equal(matches.count, 0)
+    l = zeroed(line.Line)
+    expect(line.insert(&l, ":r"))
+    cmd.complete(null, &l, &matches)
+    expect_equal(matches.count, 2)
+    line.edit(&l, 'u')
+    cmd.complete(null, &l, &matches)
+    expect_equal(line.text(&l), ":run ")
+    l = zeroed(line.Line)
+    expect(line.insert(&l, "  "))
+    cmd.complete(null, &l, &matches)
+    expect_equal(line.text(&l), "    ")
+}
+
+// Refuse an oversized submission or exhausted history without partially committing it.
+pub fn test_capacity() {
+    var s = zeroed(session.Session)
+    var big = zeroed([65536]u8)
+    for i in 0..big.len { big[i] = 'x' }
+    expect(!session.append(&s, str(big[..])))
+    expect(!session.editing(&s))
+    expect_equal(session.prepare(&s, str(big[..]), true).len, big.len)
+    expect(!session.commit(&s))
+    expect_equal(session.saved(&s), "")
+    big[65535] = 10
+    expect_equal(session.prepare(&s, str(big[..]), true).len, big.len)
+    expect(session.commit(&s))
+    expect_equal(session.prepare(&s, "x", false).len, big.len + 3)
+    expect(!session.commit(&s))
+    expect_equal(session.saved(&s), str(big[..]))
+    expect(session.undo(&s))
+    for i in 0..256 {
+        session.prepare(&s, "x", false);
+        expect(session.commit(&s))
+    }
+    session.prepare(&s, "y", false);
+    expect(!session.commit(&s))
+    expect_equal(session.saved(&s).len, 512)
+}
+
+// Preserve the whole line when an insertion does not fit, including at column zero.
+pub fn test_width() {
+    var l = zeroed(line.Line)
+    for i in 0..line.WIDTH { line.edit(&l, 'x') }
+    line.edit(&l, keys.HOME)
+    expect(!line.insert(&l, "y"))
+    expect_equal(l.cursor, 0)
+    let text = line.text(&l)
+    expect_equal(text.len, line.WIDTH)
+    for ch in text { expect_equal(ch, 'x') }
+}
+
+// Wrap history, ignore consecutive duplicates, restore a draft and its caret.
+pub fn test_history() {
+    var h = zeroed(line.History)
+    var l = zeroed(line.Line)
+    for i in 0..line.DEPTH + 1 {
+        line.edit(&l, 'a')
+        line.remember(&h, &l)
+        line.remember(&h, &l)
+    }
+    l = zeroed(line.Line)
+    expect(line.insert(&l, "draft"))
+    line.edit(&l, keys.LEFT)
+    for i in 0..line.DEPTH + 2 { line.browse(&h, &l, true) }
+    expect_equal(line.text(&l), "aa")
+    line.edit(&l, 'b')
+    line.browse(&h, &l, false)
+    line.browse(&h, &l, true)
+    expect_equal(line.text(&l), "aa")
+    for i in 0..line.DEPTH { line.browse(&h, &l, false) }
+    expect_equal(line.text(&l), "draft")
+    expect_equal(l.cursor, 4)
+}
+
+// Only checked declarations enter the session. Undo restores the exact preceding text.
+pub fn test_session() {
+    var s = zeroed(session.Session)
+    expect(session.append(&s, "  let x = 6 // remember"))
+    expect_equal(session.prepare(&s, session.draft(&s), false), "const x = 6 // remember")
+    expect(session.commit(&s) && !session.commit(&s))
+    session.cancel(&s)
+    expect(session.append(&s, "x*7"))
+    expect_equal(session.prepare(&s, session.draft(&s), false), "const x = 6 // remember\n;\nx*7")
+    session.cancel(&s)
+    expect(!session.commit(&s))
+    let file: str = "fn twice(n) = n+n\nconst y = 4\n"
+    expect(session.prepare(&s, file, true).len > file.len)
+    expect(session.commit(&s))
+    expect(session.undo(&s))
+    expect_equal(session.saved(&s), "const x = 6 // remember\n")
+    session.reset(&s)
+    expect(!session.undo(&s))
+    expect_equal(session.saved(&s), "")
+}
+
+// Do not treat a command inside raw text as an action, or save a block-local let.
+pub fn test_continuation() {
+    var s = zeroed(session.Session)
+    expect(session.append(&s, "fn answer() {"))
+    expect(session.more(&s) && session.commands(&s))
+    expect(session.append(&s, "  println(\x60"))
+    expect(!session.commands(&s))
+    expect(session.append(&s, ":shutdown"))
+    expect(session.append(&s, "\x60)"))
+    expect(session.commands(&s))
+    expect(session.append(&s, "}"))
+    expect(!session.more(&s))
+    session.cancel(&s)
+    expect(!session.editing(&s))
+    expect(session.local_var(&s, "var x = 3"))
+    expect(!session.local_var(&s, "variable"))
+    expect(session.append(&s, "let x = 7; x * 6"))
+    expect(!session.local_var(&s, "var x = 6; x"))
+    expect_equal(session.prepare(&s, session.draft(&s), false), "let x = 7; x * 6")
+    session.cancel(&s)
+    session.begin(&s)
+    expect(session.append(&s, "let x = 3"))
+    expect(session.more(&s))
+    expect_equal(session.prepare(&s, session.draft(&s), false), "let x = 3")
+}

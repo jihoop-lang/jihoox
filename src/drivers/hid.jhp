@@ -1,0 +1,134 @@
+// USB HID boot keyboards use a fixed report even when the device has other
+// interfaces. The transport selects the configuration and sets protocol 0.
+import std.bytes { copy_into }
+import "keys.jhp" as keys
+
+pub struct Keyboard {
+    configuration: u8
+    interface_number: u8
+    endpoint: u8 // Full bEndpointAddress, including direction.
+    max_packet: i64
+    interval: i64 // Raw bInterval. The controller knows the device speed.
+}
+
+// Walk a single configuration up to wTotalLength. Select the first interrupt
+// IN endpoint on a default boot keyboard interface. Complete the walk before
+// accepting it so truncated descriptors cannot masquerade as a working device.
+pub fn keyboard(data: []u8) -> Keyboard {
+    let none = zeroed(Keyboard)
+    if data.len < 9 || data[0] != 9 || data[1] != 2 || data[4] == 0 || data[5] == 0 { return none }
+    let total = data[2] as i64 | (data[3] as i64 << 8)
+    if total < 9 || total > data.len { return none }
+    var rest = data[9..total]
+    var result = none
+    var interfaces = 0
+    var endpoints = 0
+    var seen_interfaces = zeroed([256]bool)
+    var seen_endpoints = zeroed([256]bool)
+    var number = 0u8
+    var default_setting = false
+    var candidate = false
+    while rest.len != 0 {
+        if rest.len < 2 { return none }
+        let size = rest[0] as i64
+        if size < 2 || size > rest.len { return none }
+        let kind = rest[1]
+        let part = rest[..size]
+        rest = rest[size..]
+        if kind == 2 { return none }
+        if kind == 4 {
+            if part.len < 9 || endpoints != 0 { return none }
+            number = part[2]
+            default_setting = part[3] == 0
+            if default_setting {
+                if seen_interfaces[number as i64] { return none }
+                seen_interfaces[number as i64] = true
+                interfaces += 1
+            }
+            endpoints = part[4] as i64
+            candidate = default_setting && part[5] == 3 && part[6] == 1 && part[7] == 1
+        } else if kind == 5 {
+            if part.len < 7 || endpoints == 0 { return none }
+            endpoints -= 1
+            if !default_setting { continue }
+            let address = part[2]
+            if (address & 0x70) != 0 || (address & 15) == 0 || seen_endpoints[address as i64] { return none }
+            seen_endpoints[address as i64] = true
+            if !candidate || (address & 0x80) == 0 { continue }
+            // One transaction per service interval. High-bandwidth endpoint
+            // multipliers and reserved wMaxPacketSize bits are unsupported.
+            let packet = part[4] as i64 | (part[5] as i64 << 8)
+            if part[3] != 3 || packet < 8 || packet > 1024 || part[6] == 0 { return none }
+            if result.configuration == 0 {
+                result = Keyboard {
+                    configuration: data[5], interface_number: number, endpoint: address,
+                    max_packet: packet, interval: part[6] as i64
+                }
+            }
+        }
+    }
+    if endpoints != 0 || interfaces != data[4] as i64 { return none }
+    result
+}
+
+pub struct State {
+    private held: [6]u8
+    private usage: u8
+    private repeat: u8
+    private delay: u8
+}
+
+fn present(codes: []u8, usage: u8) -> bool {
+    for code in codes { if code == usage { return true } }
+    false
+}
+
+// HID 1.11 Appendix B.1. Byte 0 holds modifiers, byte 1 is reserved and
+// bytes 2..7 are an unordered set of usages. On a rollover or a short
+// transfer, retain the last good set so held keys do not fire again.
+pub fn report(state: *State, queue: *keys.Keys, data: []u8) {
+    if data.len < 8 { state.repeat = 0; return }
+    let codes = data[2..8]
+    for code in codes { if code > 0 && code < 4 { state.repeat = 0; return } }
+    if !present(codes, state.usage) || data[0] != 0 { state.repeat = 0 }
+    let shift = (data[0] & 0x22) != 0
+    let control = (data[0] & 0x11) != 0
+    if present(codes, 0x39) && !present(state.held[..], 0x39) { keys.caps_lock(queue) }
+    // Usages 0x04..0x38 in the US layout. Both backslash positions map
+    // to the same key, including the non-US position next to Enter.
+    let plain: str = "abcdefghijklmnopqrstuvwxyz1234567890\n\x1b\x08\t -=[]\\\\;'\x60,./"
+    // The HID keyboard page assigns the navigation cluster 0x4a..0x52.
+    let nav = [keys.HOME, keys.PAGE_UP, keys.DELETE, keys.END, keys.PAGE_DOWN,
+        keys.RIGHT, keys.LEFT, keys.DOWN, keys.UP]
+    for i, usage in codes {
+        if usage == 0 || present(state.held[..], usage) || present(codes[..i], usage) { continue }
+        state.repeat = 0
+        state.usage = usage
+        state.delay = 42
+        if data[0] == 0 {
+            if usage == 0x2a { state.repeat = 8 }
+            if usage == 0x4c { state.repeat = keys.DELETE }
+            if usage >= 0x4f && usage <= 0x52 { state.repeat = nav[usage as i64 - 0x4a] }
+        }
+        let index = usage as i64 - 4
+        if index >= 0 && index < plain.len {
+            keys.press(queue, plain[index], shift, control)
+        } else if usage >= 0x4a && usage <= 0x52 { keys.push(queue, nav[usage as i64 - 0x4a]) }
+        else if usage == 0x58 { keys.push(queue, 10) } // Keypad Enter
+        else if usage == 0x64 { keys.press(queue, '\\', shift, control) }
+    }
+    copy_into(state.held[..], codes);
+}
+
+// Repeat only motion and deletion. A held Enter, Esc or control chord
+// must never submit another command or answer a confirmation.
+pub fn repeating(state: *State) -> bool { state.repeat != 0 }
+
+// Called at 100 Hz. Stop on disconnect even if no release report arrives.
+pub fn tick(state: *State, queue: *keys.Keys, connected: bool) {
+    if !connected { state.repeat = 0 }
+    if state.repeat == 0 { return }
+    if state.delay > 1 { state.delay -= 1; return }
+    keys.push(queue, state.repeat)
+    state.delay = 4
+}

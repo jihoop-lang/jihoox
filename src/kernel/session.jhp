@@ -1,0 +1,119 @@
+// The console keeps source between fresh user processes. There is no
+// running compiler and no borrowed user memory between submissions.
+import std.bytes { ascii_space, copy_into }
+import std.repl as repl
+
+const SOURCE = 65536
+const JOINED = 131080
+
+pub struct Session {
+    private declarations: [SOURCE]u8
+    private size: i64
+    private starts: [256]i64
+    private count: i64
+    private joined: [JOINED]u8
+    private pending: str
+    private draft: [SOURCE]u8
+    private used: i64
+    private lines: repl.Lines
+    private block: bool
+    type_only: bool
+}
+
+pub fn left(text: str) -> str {
+    var s = text
+    while s.len != 0 && ascii_space(s[0]) { s = s[1..] }
+    s
+}
+
+pub fn trim(text: str) -> str {
+    var s = left(text)
+    while s.len > 0 && ascii_space(s[s.len - 1]) { s = s[..s.len - 1] }
+    s
+}
+
+pub fn saved(s: *Session) -> str {
+    let n = s.size
+    if n < 0 || n > s.declarations.len { return "" }
+    str(s.declarations[..n])
+}
+
+pub fn reset(s: *Session) {
+    s.size = 0
+    s.count = 0
+    s.pending = ""
+}
+
+pub fn undo(s: *Session) -> bool {
+    let i = s.count - 1
+    if i < 0 || i >= s.starts.len { return false }
+    s.size = s.starts[i]
+    s.count = i
+    s.pending = ""
+    true
+}
+
+pub fn cancel(s: *Session) {
+    s.used = 0
+    s.lines = zeroed(repl.Lines)
+    s.block = false
+    s.type_only = false
+    s.pending = ""
+}
+
+pub fn begin(s: *Session) { s.block = true }
+pub fn editing(s: *Session) -> bool { s.block || s.used != 0 }
+pub fn more(s: *Session) -> bool { s.block || repl.more(&s.lines) }
+pub fn commands(s: *Session) -> bool { repl.commands(&s.lines) }
+
+pub fn local_var(s: *Session, code: str) -> bool {
+    !s.block && !s.type_only && !repl.compound(&s.lines) && code.len > 3 &&
+        code[..3] == "var" && ascii_space(code[3])
+}
+
+pub fn append(s: *Session, line: str) -> bool {
+    let first = s.used
+    let end = first + line.len
+    if first < 0 || first > s.draft.len || end < first || end >= s.draft.len { return false }
+    copy_into(s.draft[first..], line);
+    s.draft[end] = 10
+    s.used = end + 1
+    repl.scan(&s.lines, line)
+    true
+}
+
+pub fn draft(s: *Session) -> str {
+    let n = s.used
+    if n < 1 || n > s.draft.len || !repl.has_code(&s.lines) { return "" }
+    left(str(s.draft[..n - 1]))
+}
+
+// Combine the old declarations with either a typed submission or a
+// complete file. Only a successful, separate 'repl --check' may commit.
+pub fn prepare(s: *Session, code: str, loaded: bool) -> str {
+    s.pending = ""
+    let before = saved(s)
+    let single = !loaded && !s.type_only && !s.block && !repl.compound(&s.lines)
+    let n = repl.prepare(s.joined[..], before, code, single)
+    let at = repl.prefix(before)
+    if at < 0 || at >= n || n > s.joined.len { return "" }
+    s.pending = str(s.joined[at..n])
+    str(s.joined[..n])
+}
+
+pub fn commit(s: *Session) -> bool {
+    let code = s.pending
+    let i = s.count
+    let first = s.size
+    if code.len <= 0 || i < 0 || i >= s.starts.len || first < 0 || first > s.declarations.len { return false }
+    let lf = code[code.len - 1] != 10
+    let n = first + code.len
+    if n < first || n > s.declarations.len || (lf && n == s.declarations.len) { return false }
+    copy_into(s.declarations[first..], code);
+    if lf && n < s.declarations.len { s.declarations[n] = 10 }
+    s.starts[i] = first
+    s.size = n + lf as i64
+    s.count = i + 1
+    s.pending = ""
+    true
+}

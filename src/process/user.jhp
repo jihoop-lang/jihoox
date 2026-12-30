@@ -20,6 +20,9 @@ pub struct Process {
     kernel: *vm.Space
     log: *Log
     stdin: terminal.Reader
+    // Borrow a kernel slice for the compiler's standard input. Keep EOF
+    // distinct from an interactive read, even after consuming the last byte.
+    source: str
     status: i64
     exited: bool
     replaced: bool
@@ -40,6 +43,9 @@ fn output(ctx: *u8, fd: i64, data: []u8) -> i64 {
 
 fn input(ctx: *u8, dest: [var]u8) -> i64 {
     let p = ctx as *Process
+    if p.source.len != 0 && !p.replaced {
+        return terminal.source(&p.stdin, p.source, dest)
+    }
     let n = terminal.read(p.log, &p.stdin, dest)
     if n == -4 {
         p.status = 130

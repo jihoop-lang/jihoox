@@ -1,0 +1,295 @@
+// Init owns the session for this boot. It runs one foreground task at a
+// time, so a command never races a writer to the RAM volume.
+struct Workspace {
+    state: session.Session
+    history: line.History
+    input: line.Line
+    matches: commands.Matches
+    buffer: editor.Buffer
+    devices: str
+    overview: bool
+}
+
+fn note(log: *Log, text: str) { styled(log, text, fb.MUTED) }
+fn problem(log: *Log, text: str) { styled(log, text, fb.ERROR) }
+
+fn help(log: *Log) {
+    styled(log, "Jihoop\n", fb.RUN)
+    write(log, "  let x = 6             fn twice(n) = n + n\n")
+    write(log, "  twice(x)              :type x\n")
+    note(log, "  Open brackets continue on the next line.\n")
+    write(log, "  :begin  :end  :cancel     Group several lines\n")
+    write(log, "  :show   :undo  :reset     Manage declarations\n\n")
+    styled(log, "Files in RAM\n", fb.RUN)
+    write(log, "  :ls [dir]  :cat file      Browse the RAM disk\n")
+    write(log, "  :save file  :load file    Keep or load declarations\n")
+    write(log, "  :edit file.jhp            Open a source file\n")
+    write(log, "  :run [file]               Run a program or try the demo\n\n")
+    styled(log, "Workspace\n", fb.RUN)
+    write(log, "  :clear  :log  :system     Screen and startup details\n")
+    write(log, "  :version  :hello  :files  :kernel    Compiler checks\n")
+    write(log, "  :shutdown                 Power off after confirmation\n\n")
+    note(log, "  Up/Down history   Tab complete   Esc cancel\n")
+    note(log, "  PgUp/PgDn scroll  Ctrl+L clear   Ctrl+U erase to start\n")
+}
+
+fn turn_off(k: *Kernel) {
+    let log = &k.log
+    if !acpi.available(&k.power) {
+        problem(log, "ACPI power off is unavailable on this machine.\n")
+        return
+    }
+    styled(log, "Power off Jihoox? All RAM files will be lost. [y/N] ", fb.VALUE)
+    var reply = zeroed(line.Line)
+    if terminal.edit(log, &k.input, &reply, null) != 10 || !commands.confirm(line.text(&reply)) {
+        note(log, "Shutdown cancelled.\n")
+        return
+    }
+    styled(log, "Powering off...\n", fb.OKAY)
+    cpu.disable()
+    power.shutdown(&k.power, k.info.tsc_per_tick)
+    problem(log, "The machine did not power off. Your session is still open.\n")
+}
+
+fn evaluate(k: *Kernel, s: *session.Session, code: str, loaded: bool) {
+    let log = &k.log
+    if code.len == 0 { return }
+    if !loaded && session.local_var(s, code) {
+        note(log, "Keep var in one block. Try { var n = 1; n += 1; n }\n")
+        return
+    }
+    let source = session.prepare(s, code, loaded)
+    if source.len == 0 { problem(log, "Source is too large.\n"); return }
+    if s.type_only {
+        run_input(k, ["/bin/jihoop", "eval", "--en", "--type", "-"], source);
+        return
+    }
+    let kind = run_input(k, ["/bin/jihoop", "repl", "--check", "--en"], source)
+    if kind == 0 {
+        if !session.commit(s) { problem(log, "Session full. Use :save and :reset.\n"); return }
+        if loaded { note(log, "Declarations loaded.\n") }
+        else { note(log, "Defined.\n") }
+    } else if kind == repl.EXPRESSION {
+        if loaded { problem(log, "Use :run for a program. :load takes declarations only.\n") }
+        else { run_input(k, ["/bin/jihoop", "eval", "--en", "-"], source); }
+    } else if loaded {
+        note(log, "For a program with main, use :run instead.\n")
+    } else if repl.binding(code) {
+        note(log, "A single let is stored as const. For runtime values use { let x = ...; x }.\n")
+    }
+}
+
+fn directory(k: *Kernel, w: *Workspace, path: str) {
+    let log = &k.log
+    let entries = w.matches.items[..]
+    let n = fs.list(k.disk, path, entries)
+    if n < 0 { problem(log, "Directory not found.\n"); return }
+    if n == 0 { note(log, "Empty directory.\n") }
+    for i in 0..n {
+        if i >= entries.len { note(log, "More entries omitted.\n"); break }
+        let entry = entries[i]
+        if entry.directory { styled(log, entry.name, fb.RUN); styled(log, "/\n", fb.RUN) }
+        else { write(log, entry.name); write(log, "\n") }
+    }
+}
+
+fn run_file(k: *Kernel, path: str) {
+    if !fs.regular(k.disk, path) { problem(&k.log, "File not found.\n"); return }
+    // Even a name starting in '-' must reach the compiler as a path.
+    var full = zeroed(line.Line)
+    if path.len > 0 && path[0] != '/' { line.insert(&full, "/"); }
+    if !line.insert(&full, path) { problem(&k.log, "Path is too long.\n"); return }
+    let status = run(k, ["/bin/jihoop", "run", "--offline", line.text(&full)])
+    if status != 0 {
+        if k.log.partial { write(&k.log, "\n") }
+        note(&k.log, "Exit status ")
+        number(&k.log, status)
+        write(&k.log, "\n")
+    }
+}
+
+fn file_command(k: *Kernel, w: *Workspace, name: str, path: str) {
+    let log = &k.log
+    let s = &w.state
+    if name == ":ls" { directory(k, w, if path == "" { "/" } else { path }); return }
+    if name == ":run" { run_file(k, if path == "" { "/examples/greet.jhp" } else { path }); return }
+    if path == "" { problem(log, "Enter a file name after the command.\n"); return }
+    if name == ":edit" { edit_file(k, w, path); return }
+    if name == ":save" {
+        let code = session.saved(s)
+        if code.len == 0 { note(log, "No declarations to save.\n") }
+        else if fs.regular(k.disk, path) { problem(log, "File exists. Choose another name or use :edit.\n") }
+        else if fs.save(k.disk, path, code, false) { note(log, "Saved in RAM.\n") }
+        else { problem(log, "Cannot create this file.\n") }
+        return
+    }
+    if !fs.regular(k.disk, path) { problem(log, "File not found.\n"); return }
+    let text = str(fs.file(k.disk, path))
+    if text.len > 65536 { problem(log, "File is larger than 64 KiB.\n"); return }
+    for byte in text {
+        if byte < 32 && byte != 9 && byte != 10 && byte != 13 {
+            problem(log, "This is not a text file.\n")
+            return
+        }
+    }
+    if name == ":cat" { write(log, text) }
+    else if name == ":load" {
+        evaluate(k, s, session.left(text), true)
+        session.cancel(s)
+    }
+}
+
+fn system_info(k: *Kernel, w: *Workspace) {
+    let log = &k.log
+    fb.overview(&log.console, &k.info)
+    w.overview = true
+    styled(log, "Jihoox   x86-64   UEFI\n", fb.RUN)
+    write(log, w.devices)
+    write(log, "\n")
+    number(log, k.pages.available >> 8)
+    write(log, " MiB free of ")
+    number(log, k.pages.total >> 8)
+    write(log, " MiB managed\n")
+    if acpi.available(&k.power) { write(log, "ACPI power off available\n") }
+    else { note(log, "ACPI power off unavailable\n") }
+    note(log, "Use :log for boot details.\n")
+}
+
+fn clear_screen(log: *Log) {
+    fb.clear(&log.console)
+    serial.write("\x1b[2J\x1b[H")
+}
+
+fn command(k: *Kernel, w: *Workspace, cmd: commands.Command) {
+    let log = &k.log
+    let s = &w.state
+    let name = cmd.name
+    if commands.file_arg(name) { file_command(k, w, name, cmd.arg); return }
+    if cmd.arg.len > 0 { problem(log, "Unexpected argument. Try :help.\n"); return }
+    if name == ":help" { help(log) }
+    else if name == ":begin" { session.begin(s) }
+    else if name == ":show" {
+        let code = session.saved(s)
+        if code.len == 0 { note(log, "No saved declarations.\n") }
+        else { write(log, code) }
+    } else if name == ":undo" {
+        if session.undo(s) { note(log, "Removed the last declaration.\n") }
+        else { note(log, "Nothing to undo.\n") }
+    } else if name == ":reset" { session.reset(s); note(log, "Session cleared.\n") }
+    else if name == ":shutdown" { turn_off(k) }
+    else if name == ":system" { system_info(k, w) }
+    else if name == ":log" { write(log, transcript(log)) }
+    else if name == ":clear" { clear_screen(log) }
+    else if name == ":version" { version(k); }
+    else if name == ":kernel" { if !rebuild(k) { problem(log, "Rebuild failed.\n") } }
+    else if name == ":hello" { if !compile(k) { problem(log, "Build failed.\n") } }
+    else if name == ":files" { if !files(k) { problem(log, "File example failed.\n") } }
+    else { problem(log, "Unknown command. Try :help.\n") }
+}
+
+fn submit(k: *Kernel, w: *Workspace, raw: str) {
+    let s = &w.state
+    let pending = session.editing(s)
+    var text = raw
+    let start = session.left(raw)
+    if start.len > 0 && start[0] == ':' && session.commands(s) {
+        let cmd = commands.parse(start)
+        if cmd.name == ":cancel" && cmd.arg.len == 0 { session.cancel(s); return }
+        if cmd.name == ":end" && cmd.arg.len == 0 && pending {
+            evaluate(k, s, session.draft(s), false)
+            session.cancel(s)
+            return
+        }
+        if pending { note(&k.log, "Use :end to submit or Esc to cancel.\n"); return }
+        if cmd.name != ":type" { command(k, w, cmd); return }
+        if cmd.arg.len == 0 { note(&k.log, "Try :type 6 * 7\n"); return }
+        s.type_only = true
+        text = cmd.arg
+    }
+    if !session.append(s, text) {
+        problem(&k.log, "Input too large. Cancelled this submission.\n")
+    } else {
+        if session.more(s) { return }
+        evaluate(k, s, session.draft(s), false)
+    }
+    session.cancel(s)
+}
+
+fn prompt(log: *Log, w: *Workspace) {
+    if log.partial { write(log, "\n") }
+    if session.editing(&w.state) { styled(log, "    ... ", fb.RUN) }
+    else { styled(log, "jihoox> ", fb.OKAY) }
+}
+
+fn read_input(k: *Kernel, w: *Workspace) -> bool {
+    let log = &k.log
+    let input = &w.input
+    *input = zeroed(line.Line)
+    prompt(log, w)
+    while true {
+        let ch = terminal.edit(log, &k.input, input, &w.history)
+        if ch == 10 { return true }
+        if ch != 9 && ch != 12 { return false }
+        var before = *input
+        if ch == 9 {
+            commands.complete(k.disk, input, &w.matches)
+            if w.matches.count == 0 { terminal.changed(log, &before, input); continue }
+            fb.finish(&log.console, line.text(input))
+            serial.put(10)
+            for i in 0..w.matches.count {
+                if i >= w.matches.items.len { break }
+                let item = w.matches.items[i]
+                note(log, item.name)
+                if item.directory { note(log, "/") }
+                note(log, "  ")
+            }
+            write(log, "\n")
+        } else {
+            clear_screen(log)
+            log.partial = false
+        }
+        before = zeroed(line.Line)
+        prompt(log, w)
+        terminal.changed(log, &before, input)
+    }
+}
+
+fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
+    let log = &k.log
+    let w = frame_pages(k, (size_of(Workspace) + phys.PAGE_SIZE - 1) / phys.PAGE_SIZE) as *Workspace
+    w.devices = if usb { "USB keyboard   /   RAM only" }
+    else if ps2 { "PS/2 keyboard   /   RAM only" }
+    else { "COM1   /   RAM only" }
+    log.recording = false
+    fb.clear(&log.console)
+    fb.title(&log.console, "Workspace", w.devices)
+    if !checked { problem(log, "Startup check failed. See :log for details.\n") }
+    if !usb && !ps2 { problem(log, "No local keyboard detected. Use COM1 for input.\n") }
+    styled(log, "Jihoop is ready.\n", fb.RUN)
+    write(log, "Try  ")
+    styled(log, "let x = 6", fb.VALUE)
+    write(log, "  then  ")
+    styled(log, "x * 7", fb.VALUE)
+    write(log, "  or type  ")
+    styled(log, ":help", fb.RUN)
+    write(log, "  for commands.\n")
+    write(log, "Open a file with  ")
+    styled(log, ":edit main.jhp", fb.RUN)
+    write(log, "  or try the demo with  ")
+    styled(log, ":run\n", fb.RUN)
+    note(log, "Files live in RAM until shutdown. ")
+    if acpi.available(&k.power) {
+        note(log, "Use ")
+        styled(log, ":shutdown", fb.RUN)
+        note(log, " to power off.\n\n")
+    } else { note(log, "ACPI power off unavailable.\n\n") }
+    while true {
+        let accepted = read_input(k, w)
+        if w.overview {
+            fb.title(&log.console, "Workspace", w.devices)
+            w.overview = false
+        }
+        if accepted { submit(k, w, line.text(&w.input)) }
+        else { session.cancel(&w.state) }
+    }
+}

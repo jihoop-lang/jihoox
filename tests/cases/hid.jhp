@@ -1,0 +1,199 @@
+import std.testing { expect, expect_equal }
+import "../../src/drivers/hid.jhp" as hid
+import "../../src/drivers/keys.jhp" as keys
+
+// Logitech 046d:c34b has a keyboard and a separate media-key interface.
+fn logitech() -> [59]u8 {
+    [
+        9u8, 2, 59, 0, 2, 1, 3, 0xa0, 45,
+        9, 4, 0, 0, 1, 3, 1, 1, 2,
+        9, 0x21, 0x10, 1, 0, 1, 0x22, 66, 0,
+        7, 5, 0x81, 3, 8, 0, 10,
+        9, 4, 1, 0, 1, 3, 0, 0, 2,
+        9, 0x21, 0x10, 1, 0, 1, 0x22, 23, 0,
+        7, 5, 0x82, 3, 2, 0, 255
+    ]
+}
+
+// Pick the eight-byte keyboard endpoint and ignore the media keys.
+pub fn test_composite() {
+    let data = logitech()
+    let k = hid.keyboard(data[..])
+    expect_equal(k.configuration, 1u8)
+    expect_equal(k.interface_number, 0u8)
+    expect_equal(k.endpoint, 0x81u8)
+    expect_equal(k.max_packet, 8)
+    expect_equal(k.interval, 10)
+}
+
+// Skip a mouse, a non-default alternate setting and an interrupt OUT pipe.
+pub fn test_interfaces() {
+    let data = [
+        9u8, 2, 64, 0, 2, 4, 0, 0x80, 50,
+        9, 4, 0, 0, 1, 3, 1, 2, 0,
+        7, 5, 0x81, 3, 8, 0, 1,
+        9, 4, 0, 1, 1, 3, 1, 1, 0,
+        7, 5, 0x82, 3, 8, 0, 2,
+        9, 4, 1, 0, 2, 3, 1, 1, 0,
+        7, 5, 3, 3, 1, 0, 1,
+        7, 5, 0x83, 3, 0, 1, 4
+    ]
+    let k = hid.keyboard(data[..])
+    expect_equal(k.configuration, 4u8)
+    expect_equal(k.interface_number, 1u8)
+    expect_equal(k.endpoint, 0x83u8)
+    expect_equal(k.max_packet, 256)
+    expect_equal(k.interval, 4)
+}
+
+fn reject(index: i64, value: u8) {
+    var data = logitech()
+    if index < 0 || index >= data.len { return expect(false) }
+    data[index] = value
+    expect_equal(hid.keyboard(data[..]).configuration, 0u8)
+}
+
+// Reject truncations, invalid records and endpoint counts, even after a match.
+pub fn test_descriptors() {
+    let data = logitech()
+    for n in 0..data.len { expect_equal(hid.keyboard(data[..n]).configuration, 0u8) }
+    reject(0, 8)
+    reject(1, 1)
+    reject(2, 58)
+    reject(3, 1)
+    reject(4, 1)
+    reject(5, 0)
+    reject(9, 0)
+    reject(13, 2)
+    reject(14, 0xff)
+    reject(15, 0)
+    reject(16, 2)
+    reject(18, 1)
+    reject(36, 0)
+    reject(38, 0)
+    reject(52, 8)
+}
+
+// An IN pipe must have a valid endpoint number, packet size and interval.
+pub fn test_endpoint() {
+    reject(27, 6)
+    reject(29, 1)
+    reject(29, 0x80)
+    reject(29, 0x91)
+    reject(30, 2)
+    reject(31, 7)
+    reject(32, 8)
+    reject(33, 0)
+    reject(54, 0x81)
+}
+
+fn output(queue: *keys.Keys, wanted: str) {
+    for ch in wanted { expect_equal(keys.pop(queue), ch) }
+    expect_equal(keys.pop(queue), 0u8)
+}
+
+// USB navigation reports map to editing keys once per press, with or without modifiers.
+pub fn test_navigation() {
+    var q = zeroed(keys.Keys)
+    var s = zeroed(hid.State)
+    hid.report(&s, &q, [0u8, 0, 0x50, 0x4f, 0x52, 0x51, 0x4a, 0x4d])
+    hid.report(&s, &q, [2u8, 0, 0x4d, 0x4a, 0x51, 0x52, 0x4f, 0x50])
+    hid.report(&s, &q, [1u8, 0, 0x4c, 0x4b, 0x4e, 0x49, 0x53, 0])
+    hid.report(&s, &q, [0u8, 0, 0x50, 0, 0, 0, 0, 0])
+    expect(!keys.interrupted(&q))
+    for key in [keys.LEFT, keys.RIGHT, keys.UP, keys.DOWN, keys.HOME, keys.END,
+        keys.DELETE, keys.PAGE_UP, keys.PAGE_DOWN, keys.LEFT] {
+        expect_equal(keys.pop(&q), key)
+    }
+    expect_equal(keys.pop(&q), 0u8)
+    keys.serial(&q, 27)
+    hid.report(&s, &q, [0u8, 0, 0x29, 0, 0, 0, 0, 0])
+    expect(keys.interrupted(&q))
+    for byte in "[A" { keys.serial(&q, byte) }
+    expect_equal(keys.pop(&q), keys.UP)
+    expect_equal(keys.pop(&q), 0u8)
+}
+
+// Reordering, duplicate usages and modifier-only changes do not repeat a press.
+pub fn test_held() {
+    var q = zeroed(keys.Keys)
+    var s = zeroed(hid.State)
+    hid.report(&s, &q, [0u8, 1, 4, 5, 4, 0, 0, 0])
+    hid.report(&s, &q, [2u8, 0, 5, 4, 0, 0, 0, 0])
+    hid.report(&s, &q, [2u8, 0, 0, 0, 0, 0, 6, 5])
+    hid.report(&s, &q, [0u8, 0, 4, 5, 6, 0, 0, 0])
+    output(&q, "abCa")
+}
+
+// Repeat arrows and deletion after a delay, stopping on release or disconnect.
+pub fn test_repeat() {
+    var q = zeroed(keys.Keys)
+    var s = zeroed(hid.State)
+    let left = [0u8, 0, 0x50, 0, 0, 0, 0, 0]
+    hid.report(&s, &q, left[..])
+    for i in 0..41 { hid.tick(&s, &q, true) }
+    expect_equal(keys.pop(&q), keys.LEFT)
+    expect_equal(keys.pop(&q), 0u8)
+    hid.report(&s, &q, left[..])
+    for i in 0..5 { hid.tick(&s, &q, true) }
+    expect_equal(keys.pop(&q), keys.LEFT)
+    expect_equal(keys.pop(&q), keys.LEFT)
+    hid.tick(&s, &q, false)
+    expect(!hid.repeating(&s))
+    for ch in [0x2au8, 0x4c] {
+        hid.report(&s, &q, [0u8, 0, ch, 0, 0, 0, 0, 0])
+        expect(hid.repeating(&s))
+        keys.pop(&q);
+        hid.report(&s, &q, [0u8, 0, 0, 0, 0, 0, 0, 0])
+        expect(!hid.repeating(&s))
+    }
+    hid.report(&s, &q, [0u8, 0, 0x28, 0, 0, 0, 0, 0])
+    for i in 0..100 { hid.tick(&s, &q, true) }
+    output(&q, "\n")
+}
+
+// Bad or incomplete reports leave the last good set intact until release.
+pub fn test_rollover() {
+    var q = zeroed(keys.Keys)
+    var s = zeroed(hid.State)
+    let a = [0u8, 0, 4, 0, 0, 0, 0, 0]
+    hid.report(&s, &q, a[..])
+    for n in 0..a.len { hid.report(&s, &q, a[..n]) }
+    for error in [1u8, 2, 3] {
+        hid.report(&s, &q, [0u8, 0, 5, 0x39, 0, 0, 0, error])
+    }
+    hid.report(&s, &q, a[..])
+    let released = zeroed([8]u8)
+    hid.report(&s, &q, released[..])
+    hid.report(&s, &q, a[..])
+    output(&q, "aa")
+}
+
+// Both shifts and controls work independently of PS/2. Caps Lock toggles once.
+pub fn test_modifiers() {
+    var q = zeroed(keys.Keys)
+    var s = zeroed(hid.State)
+    keys.scan(&q, 42)
+    hid.report(&s, &q, [0u8, 0, 4, 0, 0, 0, 0, 0])
+    keys.scan(&q, 30)
+    keys.scan(&q, 0xaa)
+    hid.report(&s, &q, [2u8, 0, 5, 0, 0, 0, 0, 0])
+    hid.report(&s, &q, [0x20u8, 0, 6, 0x25, 0, 0, 0, 0])
+    hid.report(&s, &q, [0u8, 0, 7, 0x39, 0, 0, 0, 0])
+    hid.report(&s, &q, [2u8, 0, 0x39, 8, 0, 0, 0, 0])
+    hid.report(&s, &q, [1u8, 0, 6, 0, 0, 0, 0, 0])
+    hid.report(&s, &q, [0x10u8, 0, 7, 0, 0, 0, 0, 0])
+    hid.report(&s, &q, [0u8, 0, 0x39, 4, 0, 0, 0, 0])
+    output(&q, "aABC*De\x03\x04a")
+}
+
+// Translate terminal controls and shifted source punctuation on a US keyboard.
+pub fn test_layout() {
+    var q = zeroed(keys.Keys)
+    var s = zeroed(hid.State)
+    hid.report(&s, &q, [0u8, 0, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x58])
+    hid.report(&s, &q, [2u8, 0, 0x1e, 0x27, 0x2d, 0x2e, 0x2f, 0x30])
+    hid.report(&s, &q, [2u8, 0, 0x31, 0x33, 0x34, 0x35, 0x36, 0x37])
+    hid.report(&s, &q, [2u8, 0, 0x38, 0x64, 0x3a, 0xff, 0, 0])
+    output(&q, "\n\x1b\x08\t \n!)_+{}|:\"~<>?|")
+}

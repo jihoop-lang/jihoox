@@ -125,6 +125,93 @@ include "paths.jhp"
 include "io.jhp"
 include "metadata.jhp"
 
+// Console paths start at the root, just like file(). The caller holds
+// the volume exclusively while composing a listing or publishing a save.
+pub struct Entry { name: str, directory: bool }
+
+// Counted names can fill all 255 bytes of an inode's name storage.
+fn before(left: str, right: str) -> bool {
+    for i, byte in left {
+        if i >= right.len { return false }
+        if byte != right[i] { return byte < right[i] }
+    }
+    left.len < right.len
+}
+
+// Return the total count, including children beyond the output capacity.
+// Keep the first names in byte order without allocating scratch storage
+// or disturbing getdents offsets. Names are borrowed until the next mutation.
+pub fn list(v: *Volume, path: str, entries: [var]Entry) -> i64 {
+    if v == null { return -22 }
+    let at = walk(&v.root, path, null)
+    if at.error != 0 { return at.error }
+    if at.node == null { return -2 }
+    if !directory(at.node) { return -20 }
+    var count = 0
+    var child = at.node.first
+    while child != null {
+        var pos = if count < entries.len { count } else { entries.len }
+        while pos > 0 && pos <= entries.len && before(child.name, entries[pos - 1].name) {
+            if pos < entries.len { entries[pos] = entries[pos - 1] }
+            pos -= 1
+        }
+        if pos >= 0 && pos < entries.len {
+            entries[pos] = Entry { name: child.name, directory: directory(child) }
+        }
+        count += 1
+        child = child.next
+    }
+    count
+}
+
+fn regular_node(n: *Node) -> bool {
+    n != null && (n.mode & 0xf000) == OS_REGULAR
+}
+
+// Unlike file(), distinguish an empty regular file from a missing name.
+pub fn regular(v: *Volume, path: str) -> bool {
+    v != null && regular_node(walk(&v.root, path, null).node)
+}
+
+fn target(at: Location, replace: bool) -> bool {
+    if at.error != 0 || at.trailing || at.leaf.len == 0 { return false }
+    if at.node != null && (!replace || !regular_node(at.node)) { return false }
+    for byte in at.leaf { if byte == 0 { return false } }
+    true
+}
+
+// Check the name and parent before opening a new editor buffer. No
+// allocation or reservation is made. save rechecks the name on commit.
+pub fn creatable(v: *Volume, path: str) -> bool {
+    v != null && target(walk(&v.root, path, null), false)
+}
+
+// Stage the entire payload before changing any name. The source may be
+// borrowed from the target itself. As with rename, open readers keep the
+// old inode and all further lookups see the new one.
+pub fn save(v: *Volume, path: str, data: []u8, replace: bool) -> bool {
+    if v == null || data.len > FILE_MAX { return false }
+    let at = walk(&v.root, path, null)
+    if !target(at, replace) { return false }
+    var payload: *u8 = null
+    if data.len > 0 {
+        payload = heap.alloc(v.mem, data.len)
+        if payload == null { return false }
+        copy_into(slice_from(payload, data.len), data);
+    }
+    let mode = if at.node == null { OS_REGULAR | 0o644 } else { at.node.mode }
+    let n = create(v, at.dir, at.leaf, mode)
+    if n == null {
+        if payload != null { heap.free(v.mem, payload); }
+        return false
+    }
+    n.data = payload
+    n.len = data.len
+    n.capacity = data.len
+    if at.node != null { remove(v, at.node) }
+    true
+}
+
 // Return negative Linux errno values. Only the small ABI used by Jihoop
 // tools and programs is implemented. In particular, -38 denotes ENOSYS.
 pub fn call(p: *Process, nr: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {

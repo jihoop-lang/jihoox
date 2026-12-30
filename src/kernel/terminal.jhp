@@ -6,12 +6,14 @@ import "../drivers/keys.jhp" as keys
 import "../drivers/framebuffer.jhp" as fb
 import "../drivers/serial.jhp" as serial
 import "../arch/x86_64/cpu.jhp" as cpu
-import "log.jhp" { Log, write }
+import "log.jhp" { Log }
+import "line.jhp" as line
 
-pub const CAPACITY = 73
+const CAPACITY = 513
 pub struct Reader {
     keyboard: *keys.Keys
     private data: [CAPACITY]u8
+    private consumed: i64
     private start: i64
     private end: i64
 }
@@ -27,39 +29,90 @@ pub fn key(input: *keys.Keys) -> u8 {
     }
 }
 
-pub fn line(log: *Log, input: *keys.Keys, buf: [var]u8) -> i64 {
-    var n = 0
+// Redraw just the changed tail on COM1. Appending a character is one
+// byte, and Backspace at the end remains the familiar BS SPACE BS.
+pub fn changed(log: *Log, before: *line.Line, after: *line.Line) {
+    let old = line.text(before)
+    let text = line.text(after)
+    var at = 0
+    while at >= 0 && at < old.len && at < text.len && at < before.cursor && old[at] == text[at] { at += 1 }
+    if at < 0 || at > text.len { return }
+    for i in at..before.cursor { serial.put(8) }
+    serial.write(text[at..])
+    for i in text.len..old.len { serial.put(32) }
+    let end = if old.len > text.len { old.len } else { text.len }
+    for i in after.cursor..end { serial.put(8) }
+    fb.draft(&log.console, text, after.cursor)
+}
+
+// Shell prompts can handle completion and clear the screen. User reads
+// pass no history and never interpret shell commands or recall old input.
+pub fn edit(log: *Log, input: *keys.Keys, l: *line.Line, history: *line.History) -> u8 {
+    fb.draft(&log.console, line.text(l), l.cursor)
+    var reading = false
     while true {
         let ch = key(input)
-        if ch == 27 || ch == 3 { write(log, "\n"); return -4 }
-        if ch == 4 { write(log, "\n"); return n }
-        if ch == 10 {
-            write(log, "\n")
-            if n < 0 || n >= buf.len { return -5 }
-            buf[n] = 10
-            return n + 1
+        if ch == keys.PAGE_UP || ch == keys.PAGE_DOWN {
+            reading = fb.page(&log.console, ch == keys.PAGE_UP)
+            if !reading { fb.draft(&log.console, line.text(l), l.cursor) }
+            continue
         }
-        if (ch == 8 || ch == 127) && n > 0 {
-            n -= 1
-            serial.write("\x08 \x08")
-            fb.put(&log.console, 8)
+        if reading {
+            fb.resume(&log.console)
+            reading = false
+            fb.draft(&log.console, line.text(l), l.cursor)
+            if ch == 27 { continue }
         }
-        if ch >= 32 && ch <= 126 && n >= 0 && n < buf.len - 1 {
-            buf[n] = ch
-            n += 1
-            serial.put(ch)
-            fb.put(&log.console, ch)
+        if ch == 27 || ch == 3 || ch == 4 || ch == 10 {
+            let text = line.text(l)
+            fb.finish(&log.console, text)
+            serial.put(10)
+            log.partial = false
+            if history != null {
+                if ch == 10 { line.remember(history, l) }
+                else { line.cancel(history) }
+            }
+            return ch
         }
+        if (ch == 9 || ch == 12) && history != null { return ch }
+        var before = *l
+        if history != null && (ch == keys.UP || ch == keys.DOWN || ch == 16 || ch == 14) {
+            line.browse(history, l, ch == keys.UP || ch == 16)
+        } else {
+            line.edit(l, ch)
+        }
+        changed(log, &before, l)
     }
+}
+
+// The source belongs to init until the compiler exits or execs. Returning
+// EOF at its boundary keeps the next entered command out of the compiler.
+pub fn source(r: *Reader, text: str, dest: [var]u8) -> i64 {
+    let first = r.consumed
+    if first < 0 || first >= text.len { return 0 }
+    let n = if dest.len < text.len - first { dest.len } else { text.len - first }
+    let end = first + n
+    if end < first || end > text.len || !copy_into(dest, text[first..end]) { return -5 }
+    r.consumed = end
+    n
 }
 
 pub fn read(log: *Log, r: *Reader, dest: [var]u8) -> i64 {
     if dest.len == 0 { return 0 }
     if r.start == r.end {
-        let n = line(log, r.keyboard, r.data[..])
-        if n <= 0 { return n }
+        var l = zeroed(line.Line)
+        let key = edit(log, r.keyboard, &l, null)
+        if key == 27 || key == 3 { return -4 }
+        let text = line.text(&l)
+        if !copy_into(r.data[..], text) { return -5 }
         r.start = 0
-        r.end = n
+        r.end = text.len
+        if key == 10 {
+            let n = text.len
+            if n < 0 || n >= r.data.len { return -5 }
+            r.data[n] = 10
+            r.end += 1
+        }
     }
     let first = r.start
     let last = if dest.len < r.end - first { first + dest.len } else { r.end }

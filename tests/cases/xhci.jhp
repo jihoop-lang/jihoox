@@ -1,0 +1,144 @@
+import std.testing { expect, expect_equal }
+import "../../src/drivers/xhci/layout.jhp" as layout
+import "../../src/drivers/xhci/ring.jhp" as ring
+
+// Decode both context widths and both halves of Max Scratchpad Buffers.
+pub fn test_capabilities() {
+    let cap = layout.capabilities(0x01100040, 0x11000840, 0xfbe00000, 0x08100005, 0x1000, 0x2000)
+    expect_equal(cap.operational, 64)
+    expect_equal(cap.ports, 17)
+    expect_equal(cap.stride, 16)
+    expect_equal(cap.slots, layout.MAX_KEYBOARDS)
+    expect_equal(cap.scratchpads, 1023)
+    expect_equal(cap.interrupter, 0x2020)
+    expect_equal(cap.extended, 0x2040)
+    let small = layout.capabilities(0x01000020, 0x01000101, 0x20200000, 0, 0x800, 0x600)
+    expect_equal(small.stride, 8)
+    expect_equal(small.slots, 1)
+    expect_equal(small.scratchpads, 36)
+}
+
+// Invalid header fields or a register window outside the mapping stop probe.
+pub fn test_registers() {
+    let header = 0x01000040
+    let params = 0x08000120
+    for h in [0, 0xffffffff, 0x01000010, 0x01000041, 0x02000040] {
+        expect_equal(layout.capabilities(h, params, 0, 0, 0x1000, 0x2000).slots, 0)
+    }
+    for p in [0x00000120, 0x08000020, 0x08000100] {
+        expect_equal(layout.capabilities(header, p, 0, 0, 0x1000, 0x2000).slots, 0)
+    }
+    for bad in [0x40, 0x4b0, 0xfffe0, 0xffffffff] {
+        expect_equal(layout.capabilities(header, params, 0, 0, bad, 0x2000).slots, 0)
+        expect_equal(layout.capabilities(header, params, 0, 0, 0x1000, bad).slots, 0)
+    }
+}
+
+// Use the supported protocol range and slot type, independent of USB3 port order.
+pub fn test_ports() {
+    var ports = zeroed(layout.Ports)
+    expect(layout.protocol(&ports, 17, 3, 0x0501, 4))
+    expect(layout.protocol(&ports, 17, 2, 0x0c06, 0xff))
+    expect(!ports.usb2[0] && !ports.usb2[5] && ports.usb2[6] && ports.usb2[17])
+    expect_equal(ports.slot_type[6], 31u8)
+    for range in [0, 1, 0x0100, 0x0d06, 0x0112] {
+        expect(!layout.protocol(&ports, 17, 2, range, 1))
+    }
+    expect(!layout.protocol(&ports, 256, 2, 0x01ff, 1))
+    expect(layout.protocol(&ports, 255, 2, 0x01ff, 3))
+    expect_equal(ports.slot_type[255], 3u8)
+}
+
+// The low-speed Logitech keyboard requests 10 ms, rounded down to 64 microframes.
+pub fn test_interval() {
+    expect_equal(layout.interval(layout.LOW, 10, 8), 6)
+    expect_equal(layout.interval(layout.FULL, 1, 64), 3)
+    expect_equal(layout.interval(layout.FULL, 255, 8), 10)
+    expect_equal(layout.interval(layout.HIGH, 1, 1024), 0)
+    expect_equal(layout.interval(layout.HIGH, 16, 8), 15)
+    for invalid in [[0, 1, 8], [4, 1, 8], [2, 0, 8], [2, 256, 8], [2, 10, 16],
+        [1, 1, 65], [3, 17, 64], [3, 1, 7], [3, 1, 1025]] {
+        expect_equal(layout.interval(invalid[0], invalid[1], invalid[2]), -1)
+    }
+    for size in [8, 16, 32, 64] {
+        expect(layout.control_packet(layout.FULL, size))
+        expect_equal(layout.control_packet(layout.LOW, size), size == 8)
+        expect_equal(layout.control_packet(layout.HIGH, size), size == 64)
+    }
+    expect(!layout.control_packet(layout.FULL, 9))
+}
+
+// Populate only the requested slot and endpoint in either xHCI context format.
+pub fn test_contexts() {
+    for stride in [8, 16] {
+        var page = zeroed([1024]u32)
+        let input = &page[0]
+        layout.slot(input, stride, 7, layout.LOW, 1)
+        layout.endpoint(input, stride, 1, 0x2000, 8, 0)
+        expect_equal(input[1], 3u32)
+        expect_equal(input[stride], 0x08200000u32)
+        expect_equal(input[stride + 1], 0x70000u32)
+        expect_equal(input[2 * stride + 1], 0x80026u32)
+        expect_equal(input[2 * stride + 2], 0x2001u32)
+        expect_equal(input[2 * stride + 4], 8u32)
+        page = zeroed([1024]u32)
+        layout.slot(input, stride, 7, layout.LOW, 31)
+        layout.endpoint(input, stride, 31, 0x7000, 8, 6)
+        expect_equal(input[1], 0x80000001u32)
+        expect_equal(input[stride], 0xf8200000u32)
+        expect_equal(input[2 * stride + 1], 0u32)
+        let interrupt = input + 32 * stride
+        expect_equal(interrupt[0], 0x60000u32)
+        expect_equal(interrupt[1], 0x8003eu32)
+        expect_equal(interrupt[2], 0x7001u32)
+        expect_equal(interrupt[3], 0u32)
+        expect_equal(interrupt[4], 0x80008u32)
+    }
+}
+
+// The producer publishes exactly 255 transfers and a toggling link per page.
+pub fn test_producer() {
+    expect_equal(size_of(ring.Trb), 16)
+    expect_equal(offset_of(ring.Trb, control), 12)
+    var page = zeroed([256]ring.Trb)
+    let start = &page[0] as i64
+    var r = ring.start(start)
+    for lap in 0..3 {
+        let cycle = 1 - lap % 2
+        for n in 0..255 {
+            let address = ring.put(&r, 0x8000 + n, 8, 0x420)
+            expect_equal(address, start + n * 16)
+            expect_equal(page[n].parameter, 0x8000 + n)
+            expect_equal(page[n].status, 8u32)
+            expect_equal(page[n].control, (0x420 | cycle) as u32)
+        }
+        expect_equal(ring.address(&r), start)
+        expect_equal(page[255].parameter, start)
+        expect_equal(page[255].control, (0x1802 | cycle) as u32)
+    }
+}
+
+// Consume all 256 events before wrapping. Never read an old cycle twice.
+pub fn test_consumer() {
+    var page = zeroed([256]ring.Trb)
+    let start = &page[0] as i64
+    var r = ring.start(start)
+    var event = zeroed(ring.Trb)
+    for lap in 0..3 {
+        let cycle = 1 - lap % 2
+        for n in 0..256 {
+            expect(!ring.take(&r, &event))
+            page[n] = ring.Trb {
+                parameter: n, status: 0x0d000008, control: (0x04038000 | cycle) as u32
+            }
+            expect(ring.take(&r, &event))
+            expect_equal(event.parameter, n)
+            expect_equal(ring.kind(event), ring.TRANSFER)
+            expect_equal(ring.code(event), ring.SHORT)
+            expect_equal(ring.slot(event), 4)
+            expect_equal(ring.endpoint(event), 3)
+        }
+        expect_equal(ring.address(&r), start)
+        expect(!ring.take(&r, &event))
+    }
+}

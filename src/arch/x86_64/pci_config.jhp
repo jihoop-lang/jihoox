@@ -1,0 +1,39 @@
+// One segment of 256 buses with 32 slots of up to eight functions.
+// BDF is the packed bus/device/function field of a configuration address.
+pub const XHCI = 0x0c0330
+
+pub fn address(bdf: i64, offset: i64) -> i64 {
+    0x80000000 | (bdf << 8) | (offset & 0xfc)
+}
+
+fn present(id: i64) -> bool {
+    let vendor = id & 0xffff
+    vendor != 0xffff && vendor != 0
+}
+
+// Only function zero advertises a multifunction slot. Check it even
+// when resuming a search part way through the same device.
+pub fn next_xhci(start: i64, comptime read: fn(i64, i64) -> i64) -> i64 {
+    if start < 0 || start > 0xffff { return -1 }
+    for slot in (start >> 3)..8192 {
+        let first = slot << 3
+        if !present(read(first, 0)) { continue }
+        let header = read(first, 0x0c)
+        let count = if (header & 0x800000) != 0 { 8 } else { 1 }
+        for bdf in first..first + count {
+            if bdf < start || (bdf != first && !present(read(bdf, 0))) { continue }
+            if (read(bdf, 8) >> 8) != XHCI { continue }
+            if (read(bdf, 0x0c) & 0x7f0000) == 0 { return bdf }
+        }
+    }
+    -1
+}
+
+// Decode the assigned BAR without probing its size or changing decode.
+// Ignore BAR1 for a 32-bit BAR0. Reject I/O space and reserved encodings.
+pub fn memory(low: i64, high: i64) -> i64 {
+    let base = low & 0xfffffff0
+    if (low & 7) == 0 { return base }
+    if (low & 7) != 4 || high < 0 || high > 0xfffff { return 0 }
+    (high << 32) | base
+}

@@ -1,0 +1,102 @@
+// Commands begin with a colon. Leave the rest of a path intact, including
+// interior spaces. Completion never feeds untrusted names to a shell.
+import std.bytes { ascii_space }
+import "session.jhp" { left, trim }
+import "line.jhp" as line
+import "../fs/ramfs.jhp" as fs
+
+pub struct Command { name: str, arg: str }
+
+pub fn parse(text: str) -> Command {
+    let input = trim(text)
+    for i, ch in input {
+        if ascii_space(ch) { return Command { name: input[..i], arg: left(input[i..]) } }
+    }
+    Command { name: input, arg: "" }
+}
+
+pub fn confirm(text: str) -> bool {
+    let answer = trim(text)
+    answer == "y" || answer == "Y" || answer == "yes" || answer == "YES"
+}
+
+pub fn file_arg(name: str) -> bool {
+    name == ":edit" || name == ":run" || name == ":load" || name == ":save" || name == ":ls" || name == ":cat"
+}
+
+pub struct Matches {
+    items: [128]fs.Entry
+    count: i64
+}
+
+fn starts(text: str, prefix: str) -> bool {
+    prefix.len <= text.len && text[..prefix.len] == prefix
+}
+
+fn candidates(disk: *fs.Volume, m: *Matches, text: str) -> str {
+    let input = left(text)
+    let cmd = parse(input)
+    m.count = 0
+    if cmd.name.len == input.len {
+        let names = [":begin", ":cancel", ":cat", ":clear", ":edit", ":end", ":files", ":hello",
+            ":help", ":kernel", ":load", ":log", ":ls", ":reset", ":run", ":save", ":show",
+            ":shutdown", ":system", ":type", ":undo", ":version"]
+        for name in names {
+            let i = m.count
+            if i >= 0 && i < m.items.len && starts(name, input) {
+                m.items[i] = fs.Entry { name, directory: false }
+                m.count += 1
+            }
+        }
+        return input
+    }
+    if !file_arg(cmd.name) { return "" }
+    let arg = cmd.arg
+    var path: str = "/"
+    var base = arg
+    for i, ch in arg {
+        if ch == '/' { path = arg[..i + 1]; base = arg[i + 1..] }
+    }
+    let n = fs.list(disk, path, m.items[..])
+    if n < 0 || n > m.items.len { return "" }
+    for i in 0..n {
+        let entry = m.items[i]
+        let at = m.count
+        if at >= 0 && at < m.items.len && starts(entry.name, base) {
+            m.items[at] = entry
+            m.count += 1
+        }
+    }
+    base
+}
+
+// Insert the longest common prefix. If nothing can be added, leave the
+// candidates for the caller to display without committing a history entry.
+pub fn complete(disk: *fs.Volume, l: *line.Line, m: *Matches) {
+    m.count = 0
+    let input = line.text(l)
+    let code = left(input)
+    if code.len == 0 || code[0] != ':' {
+        let spaces: str = "    "
+        line.insert(l, spaces[..4 - (l.cursor & 3)]);
+        return
+    }
+    if l.cursor != input.len { return }
+    let prefix = candidates(disk, m, input)
+    if m.count <= 0 { return }
+    var suffix = m.items[0].name
+    for i in 1..m.count {
+        if i >= m.items.len { return }
+        let name = m.items[i].name
+        var j = 0
+        while j >= 0 && j < name.len && j < suffix.len && name[j] == suffix[j] { j += 1 }
+        if j < 0 || j > suffix.len { return }
+        suffix = suffix[..j]
+    }
+    if m.count > 1 && suffix.len == prefix.len { return }
+    if prefix.len <= suffix.len && line.insert(l, suffix[prefix.len..]) && m.count == 1 {
+        if m.items[0].directory { line.insert(l, "/"); }
+        else if code == prefix && (file_arg(suffix) || suffix == ":type") { line.insert(l, " "); }
+    }
+    m.count = 0
+}

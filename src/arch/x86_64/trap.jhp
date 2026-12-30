@@ -2,6 +2,7 @@
 // return frame. An interrupt from ring 3 switches to the task's RSP0.
 // SYSCALL needs to make the switch itself before using the stack.
 import "cpu.jhp" as cpu
+pub import "../../memory/layout.jhp" { LOCAL_ADDRESS }
 
 pub const KERNEL_CODE = 8
 pub const KERNEL_DATA = 16
@@ -20,7 +21,6 @@ pub struct Frame {
 
 // This supervisor-only page is shared by every address space on the CPU.
 // The four fixed references below need no spare register on entry.
-pub const LOCAL_ADDRESS: i64 = -4096
 pub struct Local {
     user_stack: i64 // [-4096]
     system_stack: i64 // [-4088]
@@ -157,6 +157,8 @@ fn handler(n: i64) -> *u8 {
     if n == 39 { return asm entry { push 0; push 39; jmp [-4080] } }
     if n == 47 { return asm entry { push 0; push 47; jmp [-4080] } }
     if n == 129 { return asm entry { push 0; push 129; jmp [-4080] } }
+    // A local APIC spurious interrupt has no in-service bit or EOI.
+    if n == 255 { return asm entry { iretq } }
     asm entry { push 0; push 255; jmp [-4080] }
 }
 

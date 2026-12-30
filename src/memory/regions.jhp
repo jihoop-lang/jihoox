@@ -28,6 +28,14 @@ verified fn fits(base: i64, n: i64, low: i64, high: i64) -> bool
     n <= high - base
 }
 
+// Firmware chooses the loaded image address. Its pages can lie above the
+// allocator's identity map, but must stay between the two user windows.
+pub fn kernel_image(base: u64, bytes: u64) -> bool {
+    let address = base as i64
+    let size = bytes as i64
+    size > 0 && (address & (PAGE - 1)) == 0 && fits(address, size, LIMIT, ANON)
+}
+
 pub verified fn window(base: i64, n: i64) -> bool
     ensures !result || (n >= 0 && 0 <= base && base + n <= 9223372036854775807)
 {

@@ -1,0 +1,72 @@
+// One 4 KiB segment per producer or consumer. Only the command and
+// transfer rings have a Link TRB. The event ring uses the ERST instead.
+import "../../arch/x86_64/mmio.jhp" as mmio
+
+pub const ENTRIES = 256
+pub const LINK = 6
+pub const TRANSFER = 32
+pub const COMMAND = 33
+pub const PORT = 34
+pub const SUCCESS = 1
+pub const SHORT = 13
+pub const IOC = 1 << 5
+
+pub struct Trb {
+    parameter: i64
+    status: u32
+    control: u32
+}
+
+pub fn kind(e: Trb) -> i64 { (e.control as i64 >> 10) & 63 }
+pub fn code(e: Trb) -> i64 { e.status as i64 >> 24 }
+pub fn slot(e: Trb) -> i64 { e.control as i64 >> 24 }
+pub fn endpoint(e: Trb) -> i64 { (e.control as i64 >> 16) & 31 }
+
+pub struct Ring {
+    base: *Trb
+    private index: i64
+    private cycle: i64
+}
+
+// The caller supplies a cleared, aligned DMA page.
+pub fn start(page: i64) -> Ring { Ring { base: page as *Trb, index: 0, cycle: 1 } }
+
+pub fn address(r: *Ring) -> i64 { (r.base + r.index) as i64 }
+
+fn publish(r: *Ring, parameter: i64, status: i64, control: i64) {
+    let entry = r.base + r.index
+    entry.parameter = parameter
+    entry.status = status as u32
+    mmio.fence()
+    mmio.write((&entry.control) as *u8, control | r.cycle)
+}
+
+// Commands and control requests are synchronous. At most four interrupt
+// transfers are outstanding on any ring, so publication never laps the HC.
+pub fn put(r: *Ring, parameter: i64, status: i64, control: i64) -> i64 {
+    let at = address(r)
+    publish(r, parameter, status, control)
+    r.index += 1
+    if r.index == ENTRIES - 1 {
+        publish(r, r.base as i64, 0, (LINK << 10) | 2) // Toggle Cycle
+        r.index = 0
+        r.cycle = r.cycle ^ 1
+    }
+    at
+}
+
+// The controller changes the cycle bit last. Snapshot the event before
+// returning its storage to the controller through ERDP.
+pub fn take(r: *Ring, event: *Trb) -> bool {
+    let entry = r.base + r.index
+    let control = mmio.read((&entry.control) as *u8)
+    if (control & 1) != r.cycle { return false }
+    mmio.fence()
+    *event = Trb { parameter: entry.parameter, status: entry.status, control: control as u32 }
+    r.index += 1
+    if r.index == ENTRIES {
+        r.index = 0
+        r.cycle = r.cycle ^ 1
+    }
+    true
+}

@@ -10,7 +10,7 @@ import "../../src/fs/ramfs.jhp" as fs
 import "../../tools/pack.jhp" as pack
 
 fn inputs(lib: str, root: str) -> pack.Inputs {
-    pack.Inputs { compiler: "kit/compiler", lib, root, source: "src", efi: "kernel", verify: false }
+    pack.Inputs { compiler: "kit/compiler", lib, root, source: "src", efi: "kernel", mode: pack.Interactive }
 }
 
 // Use real task paths including a space. The mock executable and source
@@ -169,6 +169,117 @@ fn read_fd(g: *Guest, fd: i64, n: i64) -> i64 {
 
 fn write_fd(g: *Guest, fd: i64, data: str) -> i64 {
     fs.call(&g.p, linux.LINUX_NR_WRITE, fd, path(g, data), data.len, 0, 0)
+}
+
+// A short console listing keeps the first names in byte order and reports the full count.
+pub fn test_list(ctx: *Context) {
+    let g = guest(ctx)
+    defer fs.finish(&g.p)
+    let v = g.vol
+    let mkdirat = linux.LINUX_NR_MKDIRAT
+    expect_equal(fs.call(&g.p, mkdirat, -100, path(g, "/examples/dir"), 0o755, 0, 0), 0)
+    for name in ["a", "aa", "A", "z"] {
+        expect(fs.save(v, format(ctx.mem, f"/examples/{name}"), "", false))
+    }
+    let names = ["A", "a", "aa", "dir", "hello.jhp", "z", "빈 파일"]
+    var rows = zeroed([8]fs.Entry)
+    for limit in 0..rows.len {
+        rows[limit].name = "sentinel"
+        expect_equal(fs.list(v, "examples/dir/../", rows[..limit]), names.len)
+        expect_equal(rows[limit].name, "sentinel")
+        for i in 0..limit {
+            if i >= names.len { fail("unexpected child") }
+            expect_equal(rows[i].name, names[i])
+            expect_equal(rows[i].directory, names[i] == "dir")
+        }
+    }
+    expect_equal(fs.list(v, "/examples/dir", rows[..]), 0)
+    expect_equal(fs.list(v, "/", rows[..]), 5)
+    for row in rows[..5] { expect(row.directory) }
+    expect_equal(fs.list(v, "/examples/hello.jhp", rows[..]), -20)
+    expect_equal(fs.list(v, "/missing", rows[..]), -2)
+    expect_equal(fs.list(v, "", rows[..]), -2)
+    expect_equal(fs.list(null, "/", rows[..]), -22)
+}
+
+// A 255-byte name needs no NUL terminator. Sort a shorter prefix first and reject one extra byte.
+pub fn test_list_names(ctx: *Context) {
+    let g = guest(ctx)
+    defer fs.finish(&g.p)
+    expect_equal(fs.call(&g.p, linux.LINUX_NR_MKDIRAT, -100, path(g, "/dir"), 0o755, 0, 0), 0)
+    var bytes = zeroed([256]u8)
+    for i in 0..bytes.len { bytes[i] = 'n' }
+    for n in 254..257 {
+        let name = str(bytes[..n])
+        expect_equal(fs.save(g.vol, format(ctx.mem, f"/dir/{name}"), "", false), n <= 255)
+    }
+    var rows = zeroed([2]fs.Entry)
+    expect_equal(fs.list(g.vol, "/dir", rows[..]), 2)
+    expect_equal(rows[0].name, str(bytes[..254]))
+    expect_equal(rows[1].name, str(bytes[..255]))
+}
+
+// Save empty or binary files, including a slice of the current file. Open readers keep the old data.
+pub fn test_save(ctx: *Context) {
+    let g = guest(ctx)
+    defer fs.finish(&g.p)
+    let v = g.vol
+    expect(fs.regular(v, "/examples/빈 파일"))
+    expect(!fs.regular(v, "/examples") && !fs.regular(v, "/new"))
+    expect(fs.creatable(v, "/new") && fs.creatable(v, "examples/new.jhp"))
+    for p in ["/examples/", "/examples/빈 파일", "/missing/a", "/new/", "a\0b"] {
+        expect(!fs.creatable(v, p))
+    }
+    expect(fs.save(v, "new", "", false))
+    expect(fs.regular(v, "/new") && fs.file(v, "/new").len == 0)
+    expect(!fs.save(v, "/new", "overwrite", false))
+    expect_equal(fs.file(v, "/new").len, 0)
+    expect(fs.save(v, "/new", "abc\0def", true))
+    let old = open(g, "/new", 0)
+    let source = fs.file(v, "new")
+    if source.len != 7 { fail("wrong saved size") }
+    expect(fs.save(v, "./new", source[2..5], true))
+    expect_equal(str(fs.file(v, "/new")), "c\0d")
+    expect_equal(read_fd(g, old, 32), 7)
+    expect_equal(str(g.mem[4096..4103]), "abc\0def")
+    close(g, old)
+    expect(fs.save(v, "/examples/hello.jhp", fs.file(v, "new"), true))
+    expect(fs.save(v, "/new", "", true))
+    expect(fs.regular(v, "/new") && fs.file(v, "/new").len == 0)
+    expect_equal(str(fs.file(v, "/examples/hello.jhp")), "c\0d")
+    expect(fs.save(v, "/new file", "text", true))
+    expect_equal(str(fs.file(v, "new file")), "text")
+}
+
+// Bad paths and allocation failures cannot publish a partial file or truncate an existing one.
+pub fn test_save_failure(ctx: *Context) {
+    let g = guest(ctx)
+    defer fs.finish(&g.p)
+    let v = g.vol
+    for file in ["", "/", "/examples", "examples/.", "examples/..", "/new/", "/bad\0name",
+        "/examples/hello.jhp/", "/examples/hello.jhp/child", "/missing/new"] {
+        expect(!fs.save(v, file, "text", true))
+    }
+    expect(!fs.save(null, "/new", "", false))
+    expect(!fs.regular(null, "/new"))
+    let full = zeroed([65536]u8)
+    expect(!fs.save(v, "/new", full[..], false))
+    expect(!fs.save(v, "/examples/hello.jhp", full[..], true))
+    expect(!fs.regular(v, "/new"))
+    expect_equal(str(fs.file(v, "/examples/hello.jhp")), "hello")
+    // Exhaust inode space in the 64 KiB fixture. Repeat the failed
+    // replacement to exercise payload cleanup before freeing a name.
+    for i in 0..256 {
+        let name = format(ctx.mem, f"/item-{i}")
+        if fs.save(v, name, "", false) { continue }
+        expect(!fs.regular(v, name))
+        for n in 0..64 { expect(!fs.save(v, "/examples/hello.jhp", "x", true)) }
+        expect_equal(str(fs.file(v, "/examples/hello.jhp")), "hello")
+        expect_equal(fs.call(&g.p, linux.LINUX_NR_UNLINKAT, -100, path(g, "/item-0"), 0, 0, 0), 0)
+        expect(fs.save(v, name, "", false))
+        return
+    }
+    fail("expected a full heap")
 }
 
 // Replay library discovery and publication via an O_PATH directory and renameat.

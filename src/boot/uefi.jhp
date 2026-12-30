@@ -1,21 +1,42 @@
 import libjihoop.uefi as efi
-import "info.jhp" { BootInfo, Screen, usable, count }
+import "info.jhp" { BootInfo, Screen, count }
 import "failure.jhp" { failed_exit }
 import "../fs/archive.jhp" { MAX_IMAGE }
 import "../memory/physical.jhp" as phys
+import "../memory/regions.jhp" { kernel_image }
+import "../memory/video.jhp" as video
+import "../arch/x86_64/timer.jhp" as timer
 
-// Keep a headless boot possible. The active mode can use a stride larger
-// than the visible width. Bitmask and blit-only modes need other drivers.
-fn display(boot: *efi.BootServices) -> Screen {
-    let none = zeroed(Screen)
-    if boot.locate_protocol == null { return none }
-    var guid = efi.GRAPHICS_OUTPUT_GUID
-    var raw: *u8 = null
-    if boot.locate_protocol(&guid, null, &raw) != efi.SUCCESS || raw == null { return none }
-    let gop = raw as *efi.GraphicsOutput
-    screen_for(gop.mode)
+// Keep only the measured duration. No timer service survives the handoff.
+fn measure(boot: *efi.BootServices) -> i64 {
+    if boot.stall == null { return 0 }
+    let start = timer.tsc()
+    if boot.stall((1000000 / timer.HZ) as u64) != efi.SUCCESS { return 0 }
+    let elapsed = timer.tsc() - start
+    if timer.valid_tick(elapsed) { elapsed } else { 0 }
 }
 
+// A machine with several GPUs can publish an inactive adapter first.
+// Prefer the firmware console, then try the first available GOP if the
+// console is text-only or exposes no usable linear framebuffer.
+fn display(system: *efi.SystemTable) -> Screen {
+    let boot = system.boot_services
+    let none = zeroed(Screen)
+    var guid = efi.GRAPHICS_OUTPUT_GUID
+    var raw: *u8 = null
+    if system.console_out_handle != null &&
+        boot.handle_protocol(system.console_out_handle, &guid, &raw) == efi.SUCCESS && raw != null {
+        let active = screen_for((raw as *efi.GraphicsOutput).mode)
+        if active.base != null { return active }
+    }
+    raw = null
+    if boot.locate_protocol == null || boot.locate_protocol(&guid, null, &raw) != efi.SUCCESS ||
+        raw == null { return none }
+    screen_for((raw as *efi.GraphicsOutput).mode)
+}
+
+// The active mode can use a stride larger than the visible width.
+// Bitmask and blit-only modes need other drivers.
 pub fn screen_for(mode: *efi.GraphicsMode) -> Screen {
     let none = zeroed(Screen)
     if mode == null || mode.info == null || mode.size_of_info < size_of(efi.GraphicsModeInfo) as u64 {
@@ -28,7 +49,7 @@ pub fn screen_for(mode: *efi.GraphicsMode) -> Screen {
         width: m.width, height: m.height, stride: m.pixels_per_scan_line,
         bgr: m.pixel_format == efi.PIXEL_BGR
     }
-    if !usable(&screen) || !phys.direct(mode.frame_buffer_base, mode.frame_buffer_size) { return none }
+    if video.window(&screen).pixels == null { return none }
     screen
 }
 
@@ -103,8 +124,8 @@ fn load(image: *u8, system: *efi.SystemTable, info: *BootInfo) -> u64 {
     if loaded.device_handle == null { return efi.NOT_FOUND }
     info.image_base = loaded.image_base as i64 as u64
     info.image_size = loaded.image_size
-    if info.image_size == 0 || !phys.direct(info.image_base, info.image_size) {
-        efi.write(system.con_out, "Jihoox needs its EFI image between 16 MiB and 4 GiB\r\n");
+    if !kernel_image(info.image_base, info.image_size) {
+        efi.write(system.con_out, "Jihoox needs a page-aligned EFI image between 16 MiB and 64 GiB\r\n");
         return efi.LOAD_ERROR
     }
     status = open_archive(loaded.device_handle, boot, info)
@@ -179,7 +200,7 @@ fn leave(image: *u8, boot: *efi.BootServices, info: *BootInfo) -> u64 {
     }
     // Firmware can be partially shut down from the first attempt onward.
     // Never resume it or use a console protocol in that state.
-    if attempted { failed_exit(status) }
+    if attempted { failed_exit(status, &info.screen) }
     if info.map != null { release(boot, info.map, capacity); info.map = null }
     status
 }
@@ -196,7 +217,8 @@ pub fn handoff(image: *u8, system: *efi.SystemTable, info: *BootInfo) -> u64 {
     *info = zeroed(BootInfo)
     let result = load(image, system, info)
     if result != efi.SUCCESS { return result }
-    info.screen = display(boot)
+    info.screen = display(system)
+    info.tsc_per_tick = measure(boot)
     info.rsdp = efi.configuration(system, efi.ACPI_TABLE_GUID)
     if info.rsdp == null { info.rsdp = efi.configuration(system, efi.ACPI_10_TABLE_GUID) }
     let status = leave(image, boot, info)

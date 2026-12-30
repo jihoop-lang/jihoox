@@ -1,0 +1,168 @@
+// Read ACPI before switching away from the UEFI identity map. The only
+// state kept after discovery is the fixed hardware interface for S5.
+import libjihoop.uefi as efi
+import "../boot/info.jhp" as boot
+import "acpi/aml.jhp" as aml
+
+pub struct Power {
+    pm1a: i64, pm1b: i64
+    command: i64, enable: u8
+    sleep: aml.Sleep
+}
+
+const HEADER = 36
+const MAX_TABLE = 1048576
+const CANONICAL_END = 0x800000000000
+
+// The RSDP and the eight-byte XSDT entries can both be unaligned.
+fn little(data: []u8, at: i64, size: i64) -> i64 {
+    if at < 0 || size < 1 || size > 8 || at > data.len - size { return -1 }
+    var result = 0
+    for i in 0..size {
+        let pos = at + i
+        if pos < 0 || pos >= data.len { return -1 }
+        result = result | (data[pos] as i64 << (8 * i))
+    }
+    result
+}
+
+// The caller already checked the final EFI map for overlaps. Never follow
+// a table pointer into free RAM, an MMIO range or a noncanonical address.
+fn view(info: *boot.BootInfo, address: i64, size: i64) -> []u8 {
+    if size < 1 || size > MAX_TABLE || address < 4096 || address > CANONICAL_END - size { return "" }
+    let first = address as u64 >> 12
+    let last = (address + size - 1) as u64 >> 12
+    let count = boot.count(info)
+    var i = 0u64
+    while i < count {
+        let m = boot.descriptor(info, i)
+        i += 1
+        if m.kind != efi.ACPI_RECLAIM_MEMORY && m.kind != efi.ACPI_MEMORY_NVS { continue }
+        let start = m.physical_start >> 12
+        if start <= first && last - start < m.pages {
+            let p = address as *u8
+            if p == null { return "" }
+            return slice_from(p, size)
+        }
+    }
+    ""
+}
+
+fn valid(data: []u8) -> bool {
+    if data.len == 0 { return false }
+    var sum = 0
+    for b in data { sum += b as i64 }
+    (sum & 255) == 0
+}
+
+fn table(info: *boot.BootInfo, address: i64, signature: str) -> []u8 {
+    let head = view(info, address, HEADER)
+    if head.len < HEADER || str(head[..4]) != signature { return "" }
+    let size = little(head, 4, 4)
+    if size < HEADER { return "" }
+    let data = view(info, address, size)
+    if valid(data) { data } else { "" }
+}
+
+struct Root { entries: []u8, width: i64 }
+
+// For ACPI 2.0 and later check both checksums. Only fall back to the
+// RSDT if firmware did not supply an XSDT address.
+fn root(info: *boot.BootInfo) -> Root {
+    let none = zeroed(Root)
+    let addr = info.rsdp as i64
+    let legacy = view(info, addr, 20)
+    if legacy.len < 20 || str(legacy[..8]) != "RSD PTR " || !valid(legacy) { return none }
+    var width = 4
+    var pointer = little(legacy, 16, 4)
+    if legacy[15] >= 2 {
+        let size = little(view(info, addr, HEADER), 20, 4)
+        if size < HEADER || size > 4096 { return none }
+        let extended = view(info, addr, size)
+        if !valid(extended) { return none }
+        let xsdt = little(extended, 24, 8)
+        if xsdt != 0 { pointer = xsdt; width = 8 }
+    } else if legacy[15] != 0 { return none }
+    let data = table(info, pointer, if width == 8 { "XSDT" } else { "RSDT" })
+    if data.len < HEADER || (data.len - HEADER) % width != 0 ||
+        data.len - HEADER > 512 * width { return none }
+    Root { entries: data[HEADER..], width }
+}
+
+// ACPI 6.5 section 5.2.9. Prefer nonzero extended addresses and require
+// a word-accessible System I/O register at offset zero. Unsupported
+// address spaces must never be truncated to port numbers.
+fn control(fadt: []u8, legacy: i64, gas: i64) -> i64 {
+    if fadt.len >= gas + 12 {
+        let port = little(fadt, gas + 4, 8)
+        if port != 0 {
+            let space = little(fadt, gas, 1)
+            let bits = little(fadt, gas + 1, 1)
+            let access = little(fadt, gas + 3, 1)
+            if space != 1 || (bits != 16 && bits != 32) || little(fadt, gas + 2, 1) != 0 ||
+                (access != 0 && access != 2) { return -1 }
+            return port
+        }
+    }
+    little(fadt, legacy, 4)
+}
+
+fn word_port(port: i64) -> bool { port >= 0x100 && port <= 0xfffe && (port & 1) == 0 }
+
+pub fn available(p: *Power) -> bool {
+    if p == null || !p.sleep.found || p.sleep.a < 0 || p.sleep.a > 7 ||
+        p.sleep.b < 0 || p.sleep.b > 7 || !word_port(p.pm1a) { return false }
+    if p.pm1b != 0 && (!word_port(p.pm1b) || p.pm1b == p.pm1a) { return false }
+    if p.command == 0 { return true }
+    let pair = p.command & -2
+    p.command > 0 && p.command <= 0xffff && pair != p.pm1a && (p.pm1b == 0 || pair != p.pm1b)
+}
+
+fn sleep_types(info: *boot.BootInfo, r: Root, fadt: []u8) -> aml.Sleep {
+    var address = if fadt.len >= 148 { little(fadt, 140, 8) } else { 0 }
+    if address == 0 { address = little(fadt, 40, 4) }
+    let dsdt = table(info, address, "DSDT")
+    if dsdt.len <= HEADER { return zeroed(aml.Sleep) }
+    let fixed = aml.s5(dsdt[HEADER..])
+    if fixed.found { return fixed }
+    var offset = 0
+    while offset < r.entries.len {
+        let ssdt = table(info, little(r.entries, offset, r.width), "SSDT")
+        offset += r.width
+        if ssdt.len <= HEADER { continue }
+        let extra = aml.s5(ssdt[HEADER..])
+        if extra.found { return extra }
+    }
+    zeroed(aml.Sleep)
+}
+
+pub fn discover(info: *boot.BootInfo) -> Power {
+    let none = zeroed(Power)
+    if info == null || info.rsdp == null || info.version != 1 { return none }
+    let r = root(info)
+    var offset = 0
+    while offset < r.entries.len {
+        let fadt = table(info, little(r.entries, offset, r.width), "FACP")
+        offset += r.width
+        if fadt.len == 0 { continue }
+        // Hardware-reduced ACPI has no PM1 register blocks.
+        if fadt.len < 116 || (little(fadt, 112, 4) & (1 << 20)) != 0 ||
+            fadt[89] < 2 { return none }
+        var result = Power {
+            pm1a: control(fadt, 64, 172), pm1b: control(fadt, 68, 184),
+            command: little(fadt, 48, 4), enable: fadt[52],
+            sleep: sleep_types(info, r, fadt)
+        }
+        if !available(&result) { return none }
+        return result
+    }
+    none
+}
+
+pub const SLP_EN = 1 << 13
+
+// Preserve PM1 controls including SCI_EN and BM_RLD. Never echo a
+// write-only global lock release (bit 2) or a previous sleep request.
+pub fn select_sleep(current: i64, kind: i64) -> i64 {
+    (current & 0xc3fb) | (kind << 10)
+}

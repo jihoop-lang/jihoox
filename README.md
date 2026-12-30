@@ -1,12 +1,13 @@
 # Jihoox
 
-[한국어](README.ko.md) · [Boot](docs/boot.md) · [Kernel](docs/kernel.md) · [Memory](docs/memory.md) · [Files](docs/files.md)
+[한국어](README.ko.md) · [Workspace](docs/workspace.md) · [Boot](docs/boot.md) · [USB](docs/usb.md) · [Kernel](docs/kernel.md) · [Memory](docs/memory.md) · [Files](docs/files.md)
 
-Jihoox is an experimental x86-64 kernel written in Jihoop. Boot it in
-QEMU, press **K** and watch the guest compile its own kernel. Jihoox
-compares every byte of the result with the EFI image used for this boot.
+Jihoox is an experimental x86-64 kernel written in Jihoop. Boot into a
+Jihoop prompt, define functions and edit programs on the RAM disk. Run
+`:kernel` to rebuild the running kernel and compare every byte with the
+original EFI image.
 
-![Jihoox running the Jihoop compiler and rebuilding the kernel in QEMU](docs/boot.png)
+![A Jihoox session with declarations, a directory listing and an interactive program](docs/boot.png)
 
 The firmware starts a single EFI application. After `ExitBootServices`,
 Jihoox owns the processor, page tables, console and RAM filesystem. It
@@ -18,9 +19,8 @@ builds with the Jihoop toolchain.
 ## Boot from the workspace
 
 Use an x86-64 Linux host with adjacent `jihoop` and `jihoox` checkouts.
-The compiler must support `asm entry`, nonreturning native callbacks
-and the extended `libjihoop.uefi` bindings in this workspace. Build the
-matching compiler once from the workspace root.
+The kernel uses Jihoop’s x86-64 I/O instructions, `std.repl` and the
+UEFI `Stall` binding. Build the matching compiler from the workspace root.
 
 ```sh
 ./jihoop/bootstrap/stage1
@@ -45,54 +45,66 @@ boot without a framebuffer. QEMU uses one virtual CPU, 512 MiB and TCG.
 To create a standalone 32 MiB FAT disk with mtools, run
 `jihoop build image --offline -O3`. This publishes `out/jihoox.img`.
 
-## Try the compiler
+## Boot a PC from USB
 
-On boot the compiler prints its version, builds [hello.jhp](root/examples/hello.jhp)
-and runs the new ELF. Watch for `6 * 6 + 6 = 42` followed by exit status
-42. The [file demo](root/examples/files.jhp) uses `jihoop run` to write,
-read and remove a file containing a zero byte.
+Run `jihoop build hardware --offline -O3` to prepare an experimental
+x86-64 UEFI boot. Copy the two files in `out/hardware/EFI/BOOT/` to
+`EFI/BOOT/` on a USB drive's FAT32 EFI system partition. See the
+[USB guide](docs/usb.md) for prerequisites and how to verify input.
+This mode rebuilds the kernel automatically, even without a keyboard,
+then leaves the console open. The build writes only to `out/`.
 
-Use the QEMU keyboard or COM1. Each shortcut runs one operation.
+## Work at the prompt
 
-| Key | Action |
-| --- | --- |
-| **E** | Type a Jihoop expression such as `let n = 9; n * n + 2`. Press Enter to see `83`. |
-| **R** | Enter an absolute source path. An empty line runs [greet.jhp](root/examples/greet.jhp) and asks for a name. |
-| **K** | Rebuild `/src/main.jhp` for `x86_64-uefi` as `/rebuilt.efi` and compare it with `/boot/original.efi`. |
-| **Enter** | Build and run the hello program again. |
-| **V** | Print the guest compiler version. |
-| **F** | Repeat the binary file demo. |
+Use a directly attached USB HID boot keyboard on xHCI, PS/2 or COM1.
+Type these lines at `jihoox>`, pressing Enter after each one.
 
-For your own program, place a source file at `root/demo.jhp`, rebuild
-the boot volume, press **R** and type `/demo.jhp`. The editor accepts
-72 printable ASCII characters, Backspace, Enter and Esc. Ctrl+D sends
-end of input on an empty line. Esc can also interrupt a running program.
+```text
+let x = 6
+x * 7
+fn twice(n) = n + n
+twice(x)
+```
+
+The two expressions print `42` and `12`. Up and Down recall earlier input.
+Tab completes commands and paths. Run `:help` for the [command guide](docs/workspace.md)
+and `:log` for the startup checks.
+
+Open `:edit /examples/greet.jhp` and press **Ctrl+R**. Enter your name at
+`Name>` and keep editing. **Ctrl+S** saves to RAM and **Esc** returns to
+the prompt. `:run` runs the same example directly.
+
+**To power off**, enter `:shutdown`, then `y` and Enter. An empty answer
+cancels. `:system` reports ACPI support. All edits are lost on shutdown.
 
 ## Check a change
 
 ```sh
 jihoop test --groups
 jihoop test --offline -O3 elf/image regions/holes input/scancodes
+jihoop test --offline -O3 workspace editor framebuffer acpi
 jihoop test --offline -O3 guest/compiler
 jihoop test --offline -O0 guest/headless
-jihoop test --offline -O3 interactive/disk
+jihoop test --offline -O3 interactive/disk interactive/usb interactive/usb_serial
 ```
 
 The two guest tests require QEMU and OVMF. They exercise page reuse,
 timer preemption, recovery from a ring 3 exception and the kernel rebuild.
-The headless machine uses 256 MiB. The disk test also uses mtools and
-sends PS/2 keystrokes to an ordinary interactive boot. For independent
+The headless machine uses 256 MiB. The interactive tests also use mtools
+and exercise PS/2, USB keyboards and serial input. For independent
 proof replay, build `jproof` with `jihoop -C ../jihoop build jproof --offline`
 and run `jihoop ci proofs --offline`. See the [proof scope](docs/memory.md)
 and the [job list](ci.jhp).
 
 ## Current limits
 
-Jihoox targets QEMU with OVMF and unsigned media. There is one foreground
-user process. The ELF loader and syscall interface support the static
-Jihoop toolchain and compatible programs. Dynamic linking, process
+Jihoox is tested with QEMU and OVMF. The EFI image is unsigned.
+There is one foreground user process. The ELF loader and syscall interface
+support the static Jihoop toolchain and compatible programs. Dynamic linking, process
 creation from user space, networking and persistent disk writes are
 outside this release. Rebooting restores the original files. Use trusted
-guest programs. Physical hardware and multi-user isolation are untested.
+guest programs. An earlier USB build booted on a physical PC. Automatic
+checks cover QEMU. See the [hardware limits](docs/usb.md) before testing
+a different keyboard or relying on ACPI shutdown.
 
 [Apache License 2.0](LICENSE)

@@ -1,0 +1,112 @@
+fn pixel(c: *Console, rgb: u32) -> u32 {
+    if c.screen.bgr { return rgb }
+    ((rgb & 255) << 16) | (rgb & 0xff00) | (rgb >> 16)
+}
+
+fn box(c: *Console, x: i64, y: i64, width: i64, height: i64, rgb: u32) {
+    if x < 0 || y < 0 || x + width > c.screen.width as i64 || y + height > c.screen.height as i64 { return }
+    let color = pixel(c, rgb)
+    let stride = c.screen.stride as i64
+    for line in y..y + height {
+        let start = c.screen.base + (line * stride + x)
+        for i in 0..width { start[i] = color }
+    }
+}
+
+fn pattern(ch: u8, row: i64) -> i64 {
+    if ch <= 32 || ch > 126 { return 0 }
+    let p = (ch as i64 - 32) * 9 + row
+    if p < 0 || p >= FONT.len { return 0 }
+    let digit = FONT[p] as i64
+    if digit >= 65 { digit - 55 } else { digit - 48 }
+}
+
+fn glyph(c: *Console, x: i64, y: i64, size: i64, ch: u8, rgb: u32) {
+    for row in 0..8 {
+        let bits = pattern(ch, row)
+        for col in 0..5 {
+            if (bits & (16 >> col)) != 0 {
+                box(c, x + col * size, y + row * size, size, size, rgb)
+            }
+        }
+    }
+}
+
+fn label(c: *Console, x: i64, y: i64, text: str, rgb: u32) -> i64 {
+    let s = c.scale
+    for i, ch in text { glyph(c, x + i * CELL * s, y, s, ch, rgb) }
+    x + text.len * CELL * s
+}
+
+fn number(c: *Console, x: i64, y: i64, n: i64) -> i64 {
+    var buf = zeroed(IntBuffer)
+    label(c, x, y, format_int_text(&buf, n), INK)
+}
+
+fn key(c: *Console, x: i64, y: i64, color: u32, name: str) -> i64 {
+    let s = c.scale
+    box(c, x, y + s, 5 * s, 5 * s, color)
+    label(c, x + 9 * s, y, name, DIM) + 12 * s
+}
+
+// Visualize physical addresses up to the last usable or loader frame
+// below 4 GiB. Above that point PCI apertures can dwarf the RAM itself.
+fn extent(d: *efi.MemoryDescriptor) -> i64 {
+    let start = d.physical_start >> 12
+    if start >= 0x100000 || d.pages == 0 || (d.attributes & efi.MEMORY_RUNTIME) != 0 { return 0 }
+    if d.kind != efi.LOADER_CODE && d.kind != efi.LOADER_DATA && d.kind != efi.CONVENTIONAL_MEMORY { return 0 }
+    if d.pages > 0x100000u64 - start { return 0x100000 }
+    (start + d.pages) as i64
+}
+
+fn boot_map(c: *Console, info: *BootInfo) {
+    let s = c.scale
+    let x = c.left
+    let width = c.screen.width as i64 - x * 2
+    let y = 10 * s
+    let entries = count(info) as i64
+    var last = 0
+    for i in 0..entries {
+        let end = extent(descriptor(info, i as u64))
+        if end > last { last = end }
+    }
+    if last <= 0 { return }
+    var at = label(c, x, y, "BOOT MAP", INK) + 16 * s
+    at = key(c, at, y, MINT, "Usable")
+    at = key(c, at, y, VIOLET, "Loader")
+    key(c, at, y, SLATE, "Reserved");
+    var buf = zeroed(IntBuffer)
+    let end_mib = format_int_text(&buf, (last + 255) / 256)
+    at = label(c, x + width - (end_mib.len + 8) * CELL * s, y, "0 - ", DIM)
+    at = label(c, at, y, end_mib, INK)
+    label(c, at, y, " MiB", DIM);
+
+    // Endpoints are exclusive. Draw loader allocations on top so a small
+    // image remains visible even when one pixel covers several frames.
+    let top = y + 13 * s
+    box(c, x, top, width, 6 * s, SLATE)
+    for color in [MINT, VIOLET] {
+        for i in 0..entries {
+            let d = descriptor(info, i as u64)
+            let end = extent(d)
+            if end == 0 || (d.kind == efi.CONVENTIONAL_MEMORY) != (color == MINT) { continue }
+            let start = (d.physical_start >> 12) as i64
+            let lo = start * width / last
+            let hi = (end * width + last - 1) / last
+            box(c, x + lo, top, hi - lo, 6 * s, color)
+        }
+    }
+}
+
+fn brand(c: *Console) {
+    let s = c.scale
+    let x = c.left
+    // Two diagonal strokes form the small X beside the wordmark.
+    for i in 0..14 {
+        box(c, x + i * s, (13 + i) * s, 4 * s, s, BLUE)
+        box(c, x + (13 - i) * s, (13 + i) * s, 4 * s, s, MINT)
+    }
+    let name: str = "JIHOOX"
+    for i, ch in name { glyph(c, x + (26 + i * 13) * s, 13 * s, 2 * s, ch, INK) }
+    box(c, x + 118 * s, 14 * s, s, 12 * s, SLATE)
+}

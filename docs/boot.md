@@ -2,7 +2,8 @@
 
 [Korean](ko/boot.md) · [Entry point](../src/main.jhp) · [Memory](memory.md) · [Files](files.md)
 
-The [build](../build.jhp) writes two files into `out/esp/EFI/BOOT`.
+The default [build](../build.jhp) writes two files into `out/esp/EFI/BOOT`.
+The [hardware target](usb.md) uses `out/hardware/EFI/BOOT`.
 `BOOTX64.EFI` contains both the UEFI loader and the kernel. `JIHOOX.FS`
 supplies the guest compiler, its library and the files under [root](../root/).
 It also carries the [kernel sources](../src/) and a copy of the EFI image
@@ -49,9 +50,9 @@ Jihoox entered after ExitBootServices
 The first comes from the kernel's COM1 driver. The second runs on a fresh
 kernel stack and also appears on supported displays. The kernel then
 installs its own page tables and interrupt handlers before starting user
-programs. The supported boot environment is QEMU with OVMF and an unsigned
-EFI image. The kernel assumes x86-64 long mode, four-level paging, SSE2
-and execute-disable support.
+programs. QEMU with OVMF is the test environment. The unsigned EFI
+image assumes x86-64 long mode, four-level paging, SSE2 and execute-disable
+support.
 
 ## What crosses the firmware boundary
 
@@ -62,13 +63,18 @@ and execute-disable support.
    file and the volume root. An empty archive, premature EOF or a size
    above 16 MiB fails the boot. The [mount](files.md#archive-format)
    checks the archive contents after handoff.
-2. The loader copies the active graphics mode and records the ACPI root
-   pointer when present. It prefers the ACPI 2.0 or newer table and falls
-   back to ACPI 1.0. Discovering the pointer does not parse the tables.
+2. The loader prefers the console's graphics protocol, then tries a
+   system-wide lookup. It samples the time-stamp counter around a 10 ms
+   firmware delay for [timer calibration](kernel.md). It records the ACPI
+   root pointer if present, preferring ACPI 2.0 or newer over ACPI 1.0.
+   The kernel checks the [ACPI shutdown tables](usb.md#power-off) before
+   switching page tables.
 3. It obtains the [memory map and current key](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html).
    The map and archive use `AllocateMaxAddress` with a ceiling of
    `0xffffffff`. Both must fit the kernel's identity mapping from
-   16 MiB through the byte below 4 GiB. The image must fit there too.
+   16 MiB through the byte below 4 GiB. The page-aligned EFI image can
+   be anywhere between 16 MiB and 64 GiB. Above 4 GiB the kernel maps
+   just the PE sections with their individual permissions.
 4. The final map call and `ExitBootServices` are consecutive firmware calls.
    A stale key triggers a fresh map read. Growing the buffer can itself
    change the map. The loader allows 16 map attempts in total. It reserves
@@ -86,18 +92,19 @@ and execute-disable support.
 The [framebuffer console](../src/drivers/framebuffer.jhp) writes directly
 to 32-bit RGB or BGR pixels. It uses the
 [graphics protocol's scanline stride](https://uefi.org/specs/UEFI/2.10/12_Protocols_Console_Support.html)
-so row padding stays untouched. Missing graphics, unsupported pixel formats
-and framebuffers outside the identity mapping leave the serial console
-available. The built-in font covers printable ASCII. For other text, read
-the original bytes from COM1.
+so row padding stays untouched. The [video window](../src/memory/video.jhp)
+maps the scan lines even for a GPU above 4 GiB. Scrolling compares text
+cells in RAM to avoid reading pixels back from the GPU. COM1 remains
+available if graphics are missing or unsupported. The built-in font covers
+printable ASCII. For other text, read the original bytes from COM1.
 
-The top bar shows the firmware's layout up to the last conventional or
-loader page below 4 GiB. Mint marks conventional RAM, violet marks loader
-pages and gray marks holes and other reservations. The lower line reports
-the allocator's free and used 4 KiB pages. The [allocator](memory.md)
-also excludes the low 16 MiB and its own metadata, so those counters
-cover a smaller range than the bar. When space permits, the keyboard
-shortcuts stay on the right side of that line as the log scrolls.
+The title shows the active [workspace](workspace.md) or file and the
+input device. Use `:log` to inspect the boot transcript. Page Up and Page Down
+review up to 256 rows without losing the draft. On `:system`, the title
+becomes a firmware map through the last conventional or loader page below
+4 GiB. Mint marks conventional RAM, violet marks loader pages and gray
+marks gaps and reservations. The [allocator](memory.md) also excludes
+the low 16 MiB and its metadata. Its current counts appear in the text.
 
 ## Diagnose a failed handoff
 
@@ -106,13 +113,14 @@ shortcuts stay on the right side of that line as the log scrolls.
 * A malformed map before the first exit attempt returns an error to the
   firmware. Once shutdown has started, the firmware may be only partially
   available. On an unrecoverable error the loader prints the status to
-  COM1 and halts without returning or calling firmware console protocols.
+  COM1 and the available framebuffer. It halts without returning or calling
+  firmware console protocols.
 * After the serial entry message, use the last kernel line to locate the
   failing stage. A blank window alone does not indicate a stalled boot.
 
 The [loader tests](../tests/cases/boot.jhp) simulate short reads, map
 growth and a stale key. The [display tests](../tests/cases/framebuffer.jhp)
-check pixel order, padding, scrolling, counters and shortcuts on the host.
+check pixel order, padding, scrollback, cursor movement and editor overlays on the host.
 
 ```sh
 jihoop test boot/handoff boot/map_error

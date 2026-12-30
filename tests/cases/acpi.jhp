@@ -1,0 +1,245 @@
+import std.testing { expect, expect_equal }
+import std.bytes { copy_into }
+import libjihoop.uefi as efi
+import "../../src/boot/info.jhp" { BootInfo }
+import "../../src/drivers/acpi.jhp" as acpi
+import "../../src/drivers/acpi/aml.jhp" as aml
+
+// Scope (\) with S3, S4 and S5 objects, as emitted by QEMU for q35.
+const Q35: str = "\x10\x29\\\0\x08_S3_\x12\x06\x04\x01\x01\0\0\x08_S4_\x12\x08\x04\x0a\x02\x0a\x02\0\0\x08_S5_\x12\x06\x04\0\0\0\0"
+const SOFT_OFF: str = "\x08\\_S5_\x12\x08\x04\x0a\x05\x0a\x06\0\0"
+
+// S5 can be zero. Accept absolute names, root scopes and byte through qword constants.
+pub fn test_sleep() {
+    let zero = aml.s5(Q35)
+    expect(zero.found && zero.a == 0 && zero.b == 0)
+    for object in [SOFT_OFF, "\x08_S5_\x12\x08\x02\x0b\x05\0\x0b\x06\0",
+        "\x08_S5_\x12\x10\x02\x0c\x05\0\0\0\x0e\x06\0\0\0\0\0\0\0"] {
+        let value = aml.s5(object)
+        expect(value.found && value.a == 5 && value.b == 6)
+    }
+    let short = aml.s5("\x08_S5_\x12\x04\x02\0\x01")
+    expect(short.found && short.a == 0 && short.b == 1)
+}
+
+// A byte pattern in a method, a buffer or a different namespace cannot select a power state.
+pub fn test_namespace() {
+    for data in [
+        "\x14\x10TEST\0\x08_S5_\x12\x04\x02\0\x01",
+        "\x08DATA\x11\x0d\x0a\x0a\x08_S5_\x12\x04\x02\0\x01",
+        "\x10\x0f_SB_\x08_S5_\x12\x04\x02\0\x01",
+        "\x5b\x82\x0fDEV0\x08_S5_\x12\x04\x02\0\x01",
+        "\x08DATA\x0d\x08_S5_\x12\x04\x02\0\x01",
+        "\x08_S5_\x14\x04\x02\0\x01"
+    ] { expect(!aml.s5(data).found) }
+    let actual = aml.s5("\x14\x10TEST\0\x08_S5_\x12\x04\x02\0\x01\x08_S5_\x12\x04\x02\x01\0")
+    expect(actual.found && actual.a == 1 && actual.b == 0)
+}
+
+// Parse declarations after a long skipped method, fields and an operation region.
+pub fn test_declarations() {
+    var data = zeroed([128]u8)
+    // MethodOp followed by a 70-byte package, including the two length bytes.
+    expect(copy_into(data[..], "\x14\x46\x04TEST\0"))
+    let tail: str = "\x5b\x80REGN\x01\x0b\0\x08\x0a\x10\x8aBUFF\0FLD0\x5b\x13BUFF\0\x01FLD1\x70\x01VAR0\x08_S5_\x12\x04\x02\x01\0"
+    expect(copy_into(data[71..], tail))
+    let result = aml.s5(data[..])
+    expect(result.found && result.a == 1 && result.b == 0)
+    data[1] = 0x56
+    expect(!aml.s5(data[..]).found)
+}
+
+// Reject truncated packages, nonconstant or oversized sleep types and malformed lengths.
+pub fn test_package() {
+    for object in [Q35, SOFT_OFF] {
+        for n in 0..object.len { expect(!aml.s5(object[..n]).found) }
+    }
+    for data in [
+        "\x08_S5_\x12\x05\x02\x0a\x08\0",
+        "\x08_S5_\x12\x06\x02\0\x0b\x01\x01",
+        "\x08_S5_\x12\x04\x02\xff\0",
+        "\x08_S5_\x12\x04\x01\0\x01",
+        "\x08_S5_\x12\x04\x04\0\0",
+        "\x08_S5_\x12\x03\x02\0\x01",
+        "\x08_S5_\x12\x05\x02\0\x01\0",
+        "\x08_S5_\x12\x08\x02TEST\0\0",
+        "\x08_S5_\x12\x65\0\x02\0\x01",
+        "\x08_S5_\x12\xcf\xff\xff\xff\x04\0\0\0\0"
+    ] { expect(!aml.s5(data).found) }
+}
+
+struct Tables {
+    data: [8192]u8
+    region: efi.MemoryDescriptor
+    info: BootInfo
+    rsdp: [var]u8, xsdt: [var]u8, fadt: [var]u8, dsdt: [var]u8, ssdt: [var]u8
+}
+
+fn put(data: [var]u8, start: i64, bytes: i64, value: i64) {
+    for i in 0..bytes {
+        let at = start + i
+        if at < 0 || at >= data.len { return expect(false) }
+        data[at] = (value >> (8 * i)) as u8
+    }
+}
+
+fn sign(data: [var]u8, index: i64) {
+    if index < 0 || index >= data.len { return expect(false) }
+    data[index] = 0
+    var total = 0
+    for n in data { total += n as i64 }
+    data[index] = (-total) as u8
+}
+
+fn header(data: [var]u8, signature: str) {
+    expect(copy_into(data, signature))
+    put(data, 4, 4, data.len)
+    sign(data, 9)
+}
+
+// Give these tables real pointers to one aligned page, with a deliberately
+// unaligned RSDP. No firmware, host power operations or special mappings.
+fn setup(t: *Tables) {
+    *t = zeroed(Tables)
+    let address = (&t.data[0] as i64 + 4095) & -4096
+    let mem = address as *u8
+    if mem == null { return expect(false) }
+    let page = slice_from(mem, 4096)
+    t.region.kind = efi.ACPI_RECLAIM_MEMORY
+    t.region.physical_start = address as u64
+    t.region.pages = 1
+    t.info.map = &t.region as *u8
+    t.info.version = 1
+    t.info.stride = size_of(efi.MemoryDescriptor) as u64
+    t.info.bytes = t.info.stride
+    t.rsdp = page[20..56]
+    t.xsdt = page[64..116]
+    t.fadt = page[128..404]
+    t.dsdt = page[512..548 + SOFT_OFF.len]
+    t.ssdt = page[640..676 + Q35.len]
+    t.info.rsdp = mem + 20
+    let r = t.rsdp
+    expect(copy_into(r, "RSD PTR "))
+    put(r, 15, 1, 2)
+    put(r, 20, 4, 36)
+    put(r, 24, 8, address + 64)
+    if r.len < 36 { return expect(false) }
+    sign(r[..20], 8)
+    sign(r, 32)
+    put(t.xsdt, 36, 8, address + 640)
+    put(t.xsdt, 44, 8, address + 128)
+    header(t.xsdt, "XSDT")
+    put(t.fadt, 40, 4, 0xffffffff)
+    put(t.fadt, 48, 4, 0xb2)
+    put(t.fadt, 52, 1, 0xa0)
+    put(t.fadt, 64, 4, 0x404)
+    put(t.fadt, 89, 1, 2)
+    put(t.fadt, 140, 8, address + 512)
+    put(t.fadt, 172, 4, 0x02001001)
+    put(t.fadt, 176, 8, 0x804)
+    header(t.fadt, "FACP")
+    let dsdt = t.dsdt
+    let ssdt = t.ssdt
+    if dsdt.len < 36 || ssdt.len < 36 { return expect(false) }
+    expect(copy_into(dsdt[36..], SOFT_OFF))
+    expect(copy_into(ssdt[36..], Q35))
+    header(t.dsdt, "DSDT")
+    header(t.ssdt, "SSDT")
+}
+
+// Prefer X_DSDT and extended I/O registers. Use legacy ports if the extended ones are absent.
+pub fn test_discover() {
+    var t = zeroed(Tables)
+    setup(&t)
+    var p = acpi.discover(&t.info)
+    expect(acpi.available(&p))
+    expect_equal(p.pm1a, 0x804)
+    expect_equal(p.pm1b, 0)
+    expect_equal(p.command, 0xb2)
+    expect_equal(p.enable, 0xa0u8)
+    expect_equal(p.sleep.a, 5)
+    expect_equal(p.sleep.b, 6)
+    t.region.kind = efi.ACPI_MEMORY_NVS
+    put(t.fadt, 176, 8, 0)
+    put(t.fadt, 68, 4, 0x408)
+    sign(t.fadt, 9)
+    p = acpi.discover(&t.info)
+    expect(acpi.available(&p))
+    expect_equal(p.pm1a, 0x404)
+    expect_equal(p.pm1b, 0x408)
+}
+
+fn unavailable(t: *Tables) {
+    var p = acpi.discover(&t.info)
+    expect(!acpi.available(&p))
+    expect_equal(p.pm1a, 0)
+}
+
+// A checked SSDT can provide the system sleep object missing from a valid DSDT.
+pub fn test_ssdt() {
+    var t = zeroed(Tables)
+    setup(&t)
+    put(t.dsdt, 40, 1, '4' as i64)
+    sign(t.dsdt, 9)
+    var p = acpi.discover(&t.info)
+    expect(acpi.available(&p) && p.sleep.a == 0 && p.sleep.b == 0)
+    put(t.ssdt, 8, 1, 1)
+    unavailable(&t)
+}
+
+// Check both RSDP checksums and every table used for the power transition.
+pub fn test_checksums() {
+    var t = zeroed(Tables)
+    for at in [20 + 8, 20 + 32, 64 + 9, 128 + 9, 512 + 9] {
+        setup(&t)
+        let mem = t.region.physical_start as i64 as *u8
+        mem[at] = mem[at] ^ 1
+        unavailable(&t)
+    }
+    setup(&t)
+    put(t.rsdp, 8, 1, 99)
+    sign(t.rsdp, 32)
+    unavailable(&t)
+}
+
+// A dangling, wrapping or non-ACPI address is rejected before reading memory.
+pub fn test_ranges() {
+    var t = zeroed(Tables)
+    for address in [0, 1, 0x100000, 0x7ffffffffff0, 0x800000000000, -1] {
+        setup(&t)
+        put(t.xsdt, 44, 8, address)
+        sign(t.xsdt, 9)
+        unavailable(&t)
+    }
+    setup(&t)
+    put(t.dsdt, 4, 4, 4096)
+    unavailable(&t)
+    setup(&t)
+    t.region.kind = efi.CONVENTIONAL_MEMORY
+    unavailable(&t)
+    t.region.kind = efi.ACPI_RECLAIM_MEMORY
+    t.info.rsdp = null
+    unavailable(&t)
+}
+
+// Reject hardware-reduced ACPI and malformed or unsupported PM1 register descriptions.
+pub fn test_ports() {
+    var t = zeroed(Tables)
+    for bad in [[89, 1, 1], [112, 4, 1 << 20], [172, 1, 0], [173, 1, 8], [174, 1, 1],
+        [175, 1, 3], [176, 8, 0x805], [176, 8, 0x100000804], [176, 8, 0x64],
+        [68, 4, 0x804], [68, 4, 0x10000], [48, 4, 0x100b2], [48, 4, 0x805]] {
+        setup(&t)
+        put(t.fadt, bad[0], bad[1], bad[2])
+        sign(t.fadt, 9)
+        unavailable(&t)
+    }
+}
+
+// Select each three-bit type before setting SLP_EN, without changing SCI_EN or BM_RLD.
+pub fn test_control() {
+    for i in 0..8 {
+        let value = acpi.select_sleep(0x3c07, i)
+        expect_equal(value, 3 | (i << 10))
+        expect_equal(value | acpi.SLP_EN, 0x2003 | (i << 10))
+    }
+}

@@ -1,5 +1,6 @@
 // No heap and no firmware calls, including while reporting a fault.
-import std.bytes { IntBuffer, format_int_text }
+import std.bytes { IntBuffer, format_int_text, copy_into }
+import "../boot/info.jhp" { BootInfo, Screen }
 import "../drivers/framebuffer.jhp" as fb
 import "../drivers/serial.jhp" as serial
 import "../arch/x86_64/cpu.jhp" as cpu
@@ -7,11 +8,43 @@ import "../arch/x86_64/cpu.jhp" as cpu
 pub struct Log {
     console: fb.Console
     testing: bool
+    recording: bool
+    history: [var]u8
+    private used: i64
+    partial: bool
+}
+
+// Use only the validated screen while firmware mappings are still active.
+// An incomplete or rejected memory map cannot safely supply the header.
+pub fn emergency(screen: *Screen) -> Log {
+    var display = zeroed(BootInfo)
+    display.screen = *screen
+    var log = zeroed(Log)
+    fb.init(&log.console, &display)
+    log
+}
+
+pub fn transcript(log: *Log) -> str {
+    let n = log.used
+    let buf = log.history
+    if n < 0 || n > buf.len { return "" }
+    str(buf[..n])
+}
+
+// Leave diagnostics on the serial line and retain them for :log. Only
+// the firmware handoff and startup checks use this recording window.
+pub fn styled(log: *Log, text: str, style: u8) {
+    if text.len <= 0 { return }
+    serial.write(text)
+    log.partial = text[text.len - 1] != 10
+    if !log.recording { fb.styled(&log.console, text, style); return }
+    let buf = log.history
+    let n = log.used
+    if n >= 0 && n <= buf.len && copy_into(buf[n..], text) { log.used += text.len }
 }
 
 pub fn write(log: *Log, text: str) {
-    serial.write(text)
-    fb.write(&log.console, text)
+    styled(log, text, fb.PLAIN)
 }
 
 pub fn number(log: *Log, n: i64) {
@@ -19,17 +52,27 @@ pub fn number(log: *Log, n: i64) {
     write(log, format_int_text(&storage, n))
 }
 
-pub fn hex(log: *Log, n: i64) {
+pub fn hex_digits(log: *Log, n: i64, width: i64) {
     let digits: str = "0123456789abcdef"
-    var buf = zeroed([18]u8)
-    buf[0] = '0'
-    buf[1] = 'x'
-    for i in 2..buf.len { buf[i] = digits[(n >> (4 * (17 - i))) & 15] }
-    write(log, str(buf[..]))
+    var buf = zeroed([16]u8)
+    if width < 1 || width > buf.len { return }
+    for i in 0..width { buf[i] = digits[(n >> (4 * (width - i - 1))) & 15] }
+    write(log, str(buf[..width]))
+}
+
+pub fn hex(log: *Log, n: i64) {
+    write(log, "0x")
+    hex_digits(log, n, 16)
 }
 
 pub fn panic(log: *Log, message: str) -> never {
     cpu.disable()
+    fb.resume(&log.console)
+    fb.hide(&log.console)
+    if log.recording {
+        log.recording = false
+        fb.write(&log.console, transcript(log))
+    }
     write(log, "[panic] ")
     write(log, message)
     write(log, "\n")

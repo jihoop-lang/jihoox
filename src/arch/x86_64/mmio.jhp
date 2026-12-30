@@ -1,0 +1,12 @@
+// One effectful 32-bit transaction per aligned device register. A wider
+// load or a read-modify-write could acknowledge the adjacent register.
+pub fn read(address: *u8) -> i64 {
+    asm { in rcx = address; mov eax, [rcx]; out rax }
+}
+
+pub fn write(address: *u8, value: i64) {
+    asm { in rcx = address; in rax = value; mov [rcx], eax }
+}
+
+// Order the contents of a DMA buffer against its ownership bit.
+pub fn fence() { asm { mfence } }

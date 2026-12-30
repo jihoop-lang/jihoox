@@ -1,0 +1,29 @@
+// The framebuffer can lie anywhere in firmware's low canonical half,
+// including BARs above 4 GiB. Only the scan lines need a mapping, even
+// if the device reports a much larger aperture.
+import "../boot/info.jhp" { Screen, usable }
+import "layout.jhp" { PAGE_SIZE, IDENTITY_START, VIDEO_BASE }
+
+// This 1 GiB slot shares PML4[511] with the per-CPU page in every address
+// space. Its virtual address is independent of physical PCI placement.
+const LENGTH: i64 = 0x40000000
+const CANONICAL_END: u64 = 0x800000000000
+
+pub struct Window {
+    first: i64, end: i64
+    pixels: *u32
+}
+
+// Preserve any offset within the first physical page. The early console
+// uses firmware's identity mapping until the kernel switches page tables.
+pub fn window(screen: *Screen) -> Window {
+    let none = zeroed(Window)
+    let address = screen.base as i64
+    if !usable(screen) || address < IDENTITY_START || address as u64 >= CANONICAL_END ||
+        screen.size > CANONICAL_END - address as u64 { return none }
+    let bytes = screen.stride as i64 * screen.height as i64 * 4
+    let first = address & -PAGE_SIZE
+    let offset = address - first
+    if bytes > LENGTH - offset { return none }
+    Window { first, end: address + bytes, pixels: (VIDEO_BASE + offset) as *u32 }
+}

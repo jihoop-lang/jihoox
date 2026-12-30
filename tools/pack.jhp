@@ -32,8 +32,18 @@ fn relative(dir: str, path: str) -> str {
     path[i..]
 }
 
+pub type Mode = Interactive | Verify | Hardware
+
 pub struct Inputs {
-    compiler: str, lib: str, root: str, source: str, efi: str, verify: bool
+    compiler: str, lib: str, root: str, source: str, efi: str, mode: Mode
+}
+
+fn name(mode: Mode) -> str {
+    match mode {
+        Interactive => "interactive"
+        Verify => "verify"
+        Hardware => "hardware"
+    }
 }
 
 // Include a read-only starting copy of the host image for the guest's
@@ -49,7 +59,7 @@ pub fn image(ctx: *Context, dest: str, inputs: Inputs) {
     entry(out, "/bin/jihoop", read(ctx, inputs.compiler))
     entry(out, "/boot/original.efi", read(ctx, inputs.efi))
     entry(out, "/boot/opt", ctx.opt)
-    entry(out, "/boot/mode", if inputs.verify { "verify" } else { "interactive" })
+    entry(out, "/boot/mode", name(inputs.mode))
     for src in library {
         let path = relative(inputs.lib, src)
         entry(out, format(ctx.mem, f"/lib/{path}"), read(ctx, src))

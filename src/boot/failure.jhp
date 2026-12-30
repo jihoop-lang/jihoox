@@ -1,6 +1,7 @@
 // Native host checks simulate firmware but cannot halt the host CPU.
 import std.io { fatal }
+import "info.jhp" { Screen }
 
-pub fn failed_exit(status: u64) -> never {
+pub fn failed_exit(status: u64, screen: *Screen) -> never {
     fatal("ExitBootServices failed after shutdown started")
 }

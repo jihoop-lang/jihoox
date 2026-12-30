@@ -3,6 +3,9 @@ import libjihoop.platform { os_map, os_unmap }
 import libjihoop.uefi as efi
 import "../../src/boot/info.jhp" { BootInfo }
 import "../../src/memory/physical.jhp" as physical
+import "../../src/memory/paging.jhp" as paging
+import "../../src/memory/regions.jhp" as region
+import "../../src/memory/layout.jhp" { MMIO_BASE, VIDEO_BASE }
 
 const P: i64 = physical.PAGE_SIZE
 
@@ -26,6 +29,172 @@ fn boot(data: *Entry, n: i64) -> BootInfo {
     info.bytes = info.stride * n as u64
     info.version = 1
     info
+}
+
+// Inspect the hardware entries without loading these page tables on the host.
+fn supervisor_entry(space: *paging.Space, address: i64) -> u64 {
+    var entries = space.root as *i64
+    for shift in [39, 30, 21] {
+        let entry = entries[(address >> shift) & 511]
+        // A process shares the low PML4 slot with user code. High image
+        // sections and the device mappings must be supervisor-only.
+        let mask = if shift == 39 && address >= 0 { 0x83 } else { 0x87 }
+        expect_equal(entry & mask, 3)
+        entries = (entry & 0x000ffffffffff000) as *i64
+    }
+    entries[(address >> 12) & 511] as u64
+}
+
+// A loaded PE with one page each of executable code, constants and writable data.
+fn image_headers(image: *u8) {
+    *(image as *u16) = 0x5a4d
+    *((image + 60) as *u32) = 64
+    *((image + 64) as *u32) = 0x4550
+    *((image + 70) as *u16) = 3
+    *((image + 84) as *u16) = 240
+    for i, flags in [0x60000020u32, 0x40000040, 0xc0000040] {
+        let row = image + 64 + 24 + 240 + i * 40
+        *((row + 8) as *u32) = P as u32
+        *((row + 12) as *u32) = ((i + 1) * P) as u32
+        *((row + 36) as *u32) = flags
+    }
+}
+
+fn mapped_image(base: i64) {
+    let memory = os_map(64 * P)
+    expect(memory > 0)
+    defer os_unmap(memory as *u8, 64 * P)
+    var entry = ram(memory, 64)
+    var info = boot(&entry, 1)
+    var pages = zeroed(physical.Allocator)
+    expect(physical.init_range(&pages, &info, memory, memory + 64 * P))
+    let image = physical.alloc(&pages, 4) as *u8
+    expect(image != null)
+    image_headers(image)
+    info.map = 0x4000000 as *u8
+    info.fs = 0x8000000 as *u8
+    info.fs_size = 4096
+    info.image_base = base as u64
+    info.image_size = (4 * P) as u64
+    info.screen.base = 0xf800000004 as *u32
+    info.screen.size = (3 * P) as u64
+    info.screen.width = 1024
+    info.screen.stride = 1024
+    info.screen.height = 3
+    var kernel = zeroed(paging.Space)
+    // Only PE sections and devices may lie above the direct map.
+    let direct_map = info.map
+    let archive = info.fs
+    info.map = physical.IDENTITY_END as *u8
+    expect(!paging.kernel_from(&kernel, &pages, &info, image))
+    info.map = direct_map
+    info.fs = (physical.IDENTITY_END - P + 1) as *u8
+    expect(!paging.kernel_from(&kernel, &pages, &info, image))
+    info.fs = archive
+    expect_equal(kernel.root, 0)
+    expect(paging.kernel_from(&kernel, &pages, &info, image))
+    expect_equal(kernel.video as i64, VIDEO_BASE + 4)
+    let free = pages.available
+    var user = zeroed(paging.Space)
+    expect(paging.user(&user, &kernel))
+    for space in [&kernel, &user] {
+        if base >= physical.IDENTITY_END { expect_equal(supervisor_entry(space, base), 0u64) }
+        expect_equal(supervisor_entry(space, base + P), (base + P) as u64 | 1)
+        expect_equal(supervisor_entry(space, base + 2 * P), (base + 2 * P) as u64 | 0x8000000000000001)
+        expect_equal(supervisor_entry(space, base + 3 * P), (base + 3 * P) as u64 | 0x8000000000000003)
+        expect_equal(supervisor_entry(space, VIDEO_BASE), 0x800000f80000001bu64)
+        expect_equal(supervisor_entry(space, VIDEO_BASE + 3 * P), 0x800000f80000301bu64)
+        expect_equal(supervisor_entry(space, VIDEO_BASE + 4 * P), 0u64)
+    }
+    expect(!paging.access(&user, base + P, 1, false))
+    expect(!paging.access(&user, VIDEO_BASE, 1, true))
+    expect(paging.allocate(&user, base + 3 * P, true, false) == null)
+    expect(paging.allocate(&user, region.ANON, true, false) != null)
+    expect(paging.destroy(&user))
+    expect_equal(pages.available, free)
+}
+
+// Preserve section permissions and the high GOP alias across process creation.
+pub fn test_high_image() {
+    mapped_image(physical.IDENTITY_END - 2 * P)
+    mapped_image(region.ANON - 4 * P)
+}
+
+// Both address spaces preserve the full device address and deny user access.
+pub fn test_mmio() {
+    let memory = os_map(32 * P)
+    expect(memory > 0)
+    defer os_unmap(memory as *u8, 32 * P)
+    var entry = ram(memory, 32)
+    var info = boot(&entry, 1)
+    var pages = zeroed(physical.Allocator)
+    expect(physical.init_range(&pages, &info, memory, memory + 32 * P))
+    var kernel = zeroed(paging.Space)
+    kernel.pages = &pages
+    kernel.root = physical.alloc(&pages, 1)
+    let root = kernel.root as *i64
+    let pdp = physical.alloc(&pages, 1) as *i64
+    root[0] = (pdp as i64) | 3
+    pdp[0] = physical.alloc(&pages, 1) | 3
+    let dir = physical.alloc(&pages, 1) as *i64
+    pdp[3] = (dir as i64) | 3
+    // A low BAR spans two 2 MiB identity pages. Both aliases need PCD/PWT.
+    let low = 0xfc9ff000
+    let index = (low >> 21) & 511
+    dir[index] = 0xfc800083
+    dir[index + 1] = 0xfca00083
+    let first = paging.mmio(&kernel, low, P + 1) as i64
+    expect_equal(first, MMIO_BASE)
+    expect_equal(dir[index], 0xfc80009b)
+    expect_equal(dir[index + 1], 0xfca0009b)
+    let high = 0x1000000000
+    let next = paging.mmio(&kernel, high, 1) as i64
+    expect_equal(next, first + 2 * P)
+    let free = pages.available
+    var user = zeroed(paging.Space)
+    expect(paging.user(&user, &kernel))
+    expect(paging.mmio(&user, high, P) == null)
+    expect(!paging.access(&user, next, 1, false))
+    // The same numerical address in user space can hold an unrelated page.
+    expect(paging.allocate(&user, high, true, false) != null)
+    for space in [&kernel, &user] {
+        expect_equal(supervisor_entry(space, first), 0x80000000fc9ff01bu64)
+        expect_equal(supervisor_entry(space, first + P), 0x80000000fca0001bu64)
+        expect_equal(supervisor_entry(space, next), 0x800000100000001bu64)
+        expect_equal(supervisor_entry(space, next + P), 0u64)
+    }
+    expect(paging.destroy(&user))
+    expect_equal(pages.available, free)
+    expect_equal(supervisor_entry(&kernel, next), 0x800000100000001bu64)
+}
+
+// Reject unaligned, empty and out-of-range BARs. Reuse tables after allocation fails.
+pub fn test_mmio_limits() {
+    let memory = os_map(5 * P)
+    expect(memory > 0)
+    defer os_unmap(memory as *u8, 5 * P)
+    var entry = ram(memory, 5)
+    var info = boot(&entry, 1)
+    var pages = zeroed(physical.Allocator)
+    expect(physical.init_range(&pages, &info, memory, memory + 5 * P))
+    var kernel = zeroed(paging.Space)
+    kernel.pages = &pages
+    kernel.root = physical.alloc(&pages, 1)
+    let high = 0x100000000
+    for size in [-1, 0, 0x100001, 9223372036854775807] {
+        expect(paging.mmio(&kernel, high, size) == null)
+    }
+    for address in [0, -P, 0xfff000, high + 1, 0x10000000000000] {
+        expect(paging.mmio(&kernel, address, P) == null)
+    }
+    expect(paging.mmio(&kernel, 0xffffffffff000, P + 1) == null)
+    expect_equal(pages.available, 3)
+    let spare = physical.alloc(&pages, 1)
+    expect(paging.mmio(&kernel, high, P) == null)
+    expect(physical.free(&pages, spare, 1))
+    expect_equal(paging.mmio(&kernel, high, 0x100000) as i64, MMIO_BASE)
+    expect_equal(supervisor_entry(&kernel, MMIO_BASE + 0xff000), 0x80000001000ff01bu64)
+    expect_equal(supervisor_entry(&kernel, MMIO_BASE + 0x100000), 0u64)
 }
 
 // The identity window accepts its last byte and excludes wrapped ranges.

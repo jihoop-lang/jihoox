@@ -1,13 +1,78 @@
 import std.testing { expect, expect_equal }
 import std.arena { arena, release, alloc_array }
 import libjihoop.uefi as efi
+import libjihoop.platform { os_map, os_unmap }
 import "../../src/drivers/framebuffer.jhp" as fb
 import "../../src/boot/info.jhp" { BootInfo, Screen }
+import "../../src/memory/layout.jhp" { VIDEO_BASE }
+import "../../src/memory/physical.jhp" as phys
+import "../../src/memory/video.jhp" as video
 
 fn attach(info: *BootInfo, base: *u32, width: u32, height: u32, stride: u32) {
     info.screen = Screen {
         base, width, height, stride, size: stride as u64 * height as u64 * 4, bgr: true
     }
+}
+
+// One frame for allocator metadata and three available for consoles.
+const RAM = 4 * phys.PAGE_SIZE
+
+fn allocator(base: i64) -> phys.Allocator {
+    expect(base > 0)
+    var desc = zeroed(efi.MemoryDescriptor)
+    desc.kind = efi.CONVENTIONAL_MEMORY
+    desc.physical_start = base as u64
+    desc.pages = (RAM / phys.PAGE_SIZE) as u64
+    var info = zeroed(BootInfo)
+    info.version = 1
+    info.map = &desc as *u8
+    info.stride = size_of(efi.MemoryDescriptor) as u64
+    info.bytes = info.stride
+    var pages = zeroed(phys.Allocator)
+    expect(phys.init_range(&pages, &info, base, base + RAM))
+    pages
+}
+
+// Preserve the page offset of a high framebuffer and map only its active scan lines.
+pub fn test_window() {
+    var info = zeroed(BootInfo)
+    attach(&info, 0xf800000ffc as *u32, 1920, 1080, 2048)
+    info.screen.size = 0x400000000
+    let v = video.window(&info.screen)
+    expect_equal(v.first, 0xf800000000)
+    expect_equal(v.end, 0xf800000ffc + 2048 * 1080 * 4)
+    expect_equal(v.pixels as i64, VIDEO_BASE + 4092)
+    attach(&info, 0x100000000 as *u32, 16384, 16384, 16384)
+    expect_equal(video.window(&info.screen).pixels as i64, VIDEO_BASE)
+    info.screen.base += 1
+    expect(video.window(&info.screen).pixels == null)
+    info.screen.stride = 0xffffffff
+    info.screen.height = 0xffffffff
+    expect(video.window(&info.screen).pixels == null)
+}
+
+// Switching page tables preserves the cursor while moving all subsequent writes.
+pub fn test_remap() {
+    var first = zeroed([132]u32)
+    var second = zeroed([132]u32)
+    var info = zeroed(BootInfo)
+    var c = zeroed(fb.Console)
+    fb.remap(&c, &first[0])
+    fb.write(&c, "A")
+    expect_equal(first[0], 0u32)
+    attach(&info, &first[0], 12, 11, 12)
+    fb.init(&c, &info)
+    fb.put(&c, 'A')
+    let before = first
+    fb.remap(&c, &second[0])
+    fb.put(&c, 'B')
+    expect(first == before)
+    expect_equal(second[0], 0u32)
+    expect(second[6] != 0)
+    let after = second
+    fb.remap(&c, null)
+    fb.put(&c, 'C')
+    expect(second == after)
 }
 
 // Refuse absent or undersized buffers and preserve padding in either pixel order.
@@ -16,7 +81,6 @@ pub fn test_stride() {
     var info = zeroed(BootInfo)
     fb.init(&c, &info)
     fb.write(&c, "headless")
-    fb.memory(&c, 1, 1)
     var pixels = zeroed([77]u32)
     attach(&info, &pixels[0], 6, 11, 7)
     info.screen.size -= 1
@@ -45,11 +109,15 @@ pub fn test_stride() {
 
 // Wrap at the cell boundary, scroll the two-line screen and honor line editing.
 pub fn test_scroll() {
+    let base = os_map(RAM)
+    defer os_unmap(base as *u8, RAM)
+    var pages = allocator(base)
     var pixels = zeroed([286]u32)
     var info = zeroed(BootInfo)
     attach(&info, &pixels[0], 12, 22, 13)
     var c = zeroed(fb.Console)
     fb.init(&c, &info)
+    fb.buffer(&c, &pages)
     fb.write(&c, "ABCDE")
     let wrapped = pixels
     for i in 0..pixels.len { if i % 13 == 12 { expect_equal(pixels[i], 0u32) } }
@@ -57,8 +125,83 @@ pub fn test_scroll() {
     fb.write(&c, "CD\r\nE")
     expect(pixels == wrapped)
     fb.init(&c, &info)
+    fb.buffer(&c, &pages)
     fb.write(&c, "CD\nZ\rEF\x08")
     expect(pixels == wrapped)
+}
+
+// Scroll from RAM despite a corrupt source pixel. Leave an unchanged cell untouched.
+pub fn test_shadow() {
+    let base = os_map(RAM)
+    defer os_unmap(base as *u8, RAM)
+    var pages = allocator(base)
+    var actual = zeroed([1419]u32)
+    var expected = zeroed([1419]u32)
+    var info = zeroed(BootInfo)
+    var c = zeroed(fb.Console)
+    attach(&info, &expected[0], 42, 33, 43)
+    info.screen.bgr = false
+    fb.init(&c, &info)
+    fb.write(&c, "[fail]Q\n[run] Q\nA   Y")
+    attach(&info, &actual[0], 42, 33, 43)
+    info.screen.bgr = false
+    fb.init(&c, &info)
+    fb.buffer(&c, &pages)
+    fb.write(&c, "[ok]  Q\n[fail]Q\n[run] Q")
+    actual[11 * 43 + 1] = 0xdeadbeef
+    actual[37] = 0x12345678
+    fb.write(&c, "\nA\tX\x08Y")
+    expect_equal(actual[37], 0x12345678u32)
+    actual[37] = expected[37]
+    expect(actual == expected)
+}
+
+// A 1280 by 720 display needs two pages once. Scrolling allocates nothing.
+pub fn test_storage() {
+    let base = os_map(RAM)
+    defer os_unmap(base as *u8, RAM)
+    var pages = allocator(base)
+    var info = zeroed(BootInfo)
+    var c = zeroed(fb.Console)
+    fb.init(&c, &info)
+    fb.buffer(&c, &pages)
+    expect_equal(pages.available, 3)
+    let mem = arena()
+    defer release(mem)
+    let pixels = alloc_array(u32, mem, 1280 * 720)
+    attach(&info, pixels, 1280, 720, 1280)
+    fb.init(&c, &info)
+    fb.buffer(&c, &pages)
+    expect_equal(pages.available, 1)
+    fb.buffer(&c, &pages)
+    for i in 0..50 { fb.write(&c, "[ok] Ready\n") }
+    expect_equal(pages.available, 1)
+    let ink = pixels[110 * 1280 + 38]
+    expect(ink != pixels[110 * 1280 + 36])
+    // An early diagnostic can still draw without memory for the grid.
+    fb.init(&c, &info)
+    fb.buffer(&c, &pages)
+    fb.write(&c, "[ok] Ready\n")
+    expect_equal(pixels[110 * 1280 + 38], ink)
+    expect_equal(pages.available, 1)
+}
+
+// A trailing newline keeps the last emergency diagnostic visible until more text arrives.
+pub fn test_unbuffered() {
+    var pixels = zeroed([132]u32)
+    var info = zeroed(BootInfo)
+    var c = zeroed(fb.Console)
+    attach(&info, &pixels[0], 12, 11, 12)
+    fb.init(&c, &info)
+    fb.write(&c, "AB")
+    let before = pixels
+    fb.put(&c, 10)
+    expect(pixels == before)
+    fb.put(&c, 'C')
+    let next = pixels
+    fb.init(&c, &info)
+    fb.put(&c, 'C')
+    expect(pixels == next)
 }
 
 // Color only a complete status prefix and keep non-ASCII output in one cell.
@@ -87,8 +230,11 @@ pub fn test_text() {
     expect(pixels == tabbed)
 }
 
-// The memory map follows physical positions and survives log scrolling and new counters.
+// The memory map follows physical positions and stays visible until the next title.
 pub fn test_map() {
+    let base = os_map(RAM)
+    defer os_unmap(base as *u8, RAM)
+    var pages = allocator(base)
     let mem = arena()
     defer release(mem)
     let pixels = alloc_array(u32, mem, 384 * 180)
@@ -109,45 +255,78 @@ pub fn test_map() {
     info.stride = size_of(efi.MemoryDescriptor) as u64
     var c = zeroed(fb.Console)
     fb.init(&c, &info)
-    let strip = pixels + (55 * 384 + 12)
+    fb.buffer(&c, &pages)
+    fb.overview(&c, &info)
+    let strip = pixels + (24 * 384 + 18)
     let free = strip[60]
     let reserved = strip[180]
     let loader = strip[300]
     expect(free != loader && reserved != loader && free != reserved)
-    fb.memory(&c, 100, 0)
-    let before = *((pixels + 156 * 384) as *[9216]u32)
+    let map = *(strip as *[320]u32)
     for i in 0..30 { fb.write(&c, "Boot\n") }
-    expect(before == *((pixels + 156 * 384) as *[9216]u32))
-    fb.memory(&c, 50, 50)
-    expect(before != *((pixels + 156 * 384) as *[9216]u32))
-    expect_equal(strip[60], free)
-    expect_equal(strip[180], reserved)
-    expect_equal(strip[300], loader)
+    expect(map == *(strip as *[320]u32))
+    fb.title(&c, "Workspace", "RAM")
+    expect(map != *(strip as *[320]u32))
 }
 
-// Preserve shortcuts while counters and output change. Skip them if they cannot fit.
-pub fn test_hint() {
-    let mem = arena()
-    defer release(mem)
-    let pixels = alloc_array(u32, mem, 640 * 180)
+// Move through wrapped scrollback without losing the live prompt or editing its cells.
+pub fn test_scrollback() {
+    let base = os_map(RAM)
+    defer os_unmap(base as *u8, RAM)
+    var pages = allocator(base)
+    var pixels = zeroed([3168]u32)
     var info = zeroed(BootInfo)
+    attach(&info, &pixels[0], 72, 44, 72)
     var c = zeroed(fb.Console)
-    let hint: str = "Enter  Build    E  Eval    K  Kernel    V  Version    F  Files"
-    expect(!fb.hint(&c, hint))
-    attach(&info, pixels, 640, 180, 640)
-    fb.init(&c, &info)
-    let row = (pixels + 164 * 640 + 240) as *[400]u32
-    let background = *row
-    expect(fb.hint(&c, hint))
-    let shown = *row
-    expect(shown != background)
-    fb.memory(&c, 1000000, 16000)
-    for i in 0..10 { fb.write(&c, "Hello\n") }
-    expect(*row == shown)
-    expect(!fb.hint(&c, ""))
-    expect(*row == background)
-    attach(&info, pixels, 512, 180, 512)
-    fb.init(&c, &info)
-    expect(!fb.hint(&c, hint))
-    expect(fb.hint(&c, "V  Version"))
+    fb.start(&c, &info, &pages)
+    expect_equal(fb.width(&c), 12)
+    expect_equal(fb.height(&c), 4)
+    expect(!fb.page(&c, true))
+    for i in 0..300 { fb.write(&c, "old\n") }
+    fb.styled(&c, "new> ", fb.OKAY)
+    fb.draft(&c, "123456789", 9)
+    fb.hide(&c)
+    let live = pixels
+    expect(fb.page(&c, true))
+    expect(pixels != live)
+    let past = pixels
+    for i in 0..100 { expect(fb.page(&c, true)) }
+    expect(pixels == past)
+    fb.resume(&c)
+    expect(pixels == live)
+    expect(fb.page(&c, true))
+    expect(!fb.page(&c, false))
+    expect(pixels == live)
+    fb.finish(&c, "123456789")
+    expect_equal(fb.lines(&c), 302)
+    fb.clear(&c)
+    expect_equal(fb.lines(&c), 0)
+    expect(!fb.page(&c, true))
+    for pixel in pixels { expect_equal(pixel, pixels[0]) }
+}
+
+// A full-screen overlay clips fields, draws recent output and restores every pixel.
+pub fn test_overlay() {
+    let base = os_map(RAM)
+    defer os_unmap(base as *u8, RAM)
+    var pages = allocator(base)
+    var info = zeroed(BootInfo)
+    var pixels = zeroed([3168]u32)
+    attach(&info, &pixels[0], 72, 44, 72)
+    var c = zeroed(fb.Console)
+    fb.start(&c, &info, &pages)
+    fb.styled(&c, "test\n42\n", fb.VALUE)
+    let live = pixels
+    expect(fb.suspend(&c))
+    expect(!fb.suspend(&c))
+    fb.field(&c, 0, 0, 100, "Edit", fb.RUN)
+    fb.field(&c, -1, 0, 1, "A", fb.PLAIN)
+    fb.field(&c, 4, 1, 4, "A", fb.PLAIN)
+    fb.tail(&c, 1)
+    fb.caret(&c, 5, 0)
+    expect(pixels != live)
+    for i in 0..792 { expect_equal(pixels[2376 + i], live[792 + i]) }
+    fb.resume(&c)
+    expect(pixels == live)
+    expect_equal(fb.lines(&c), 2)
 }
