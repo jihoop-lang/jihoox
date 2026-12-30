@@ -132,8 +132,13 @@ fn exercise(ctx: *Context, vm: *Session, devices: media.Devices) -> bool {
             ["up", "6*7"], ["ret", "\n42\n"],
             ["1", "1"], ["slash", "/"], ["0", "0"], ["ret", "divisor is nonzero"],
             ["shift-semicolon", ":"], ["r", "r"], ["u", "u"], ["tab", "n "], ["ret", "Name> "],
-            ["shift-j", "J"], ["i", "i"], ["h", "h"], ["o", "o"], ["o", "o"],
-            ["ret", "Welcome to Jihoox, Jihoo\n"]]) { return false }
+            ["shift-j", "J"], ["i", "i"], ["h", "h"], ["o", "o"], ["o", "o"], ["spc", " "]]) { return false }
+    // Ctrl+O changes layout without emitting a character. Wait for the
+    // monitor to release Ctrl before typing the first consonant.
+    var status = zeroed(process.Exit)
+    if !send(ctx, vm, "sendkey ctrl-o 20\n") || process.wait(&vm.child, 100, &status) != 0 { return false }
+    if !keys(ctx, vm, [["g", "ㅎ"], ["k", "하"], ["s", "한"], ["r", "ㄱ"], ["m", "그"], ["f", "글"],
+            ["ret", "Welcome to Jihoox, Jihoo 한글\n"]]) { return false }
     if devices == media.UsbKeyboard && !wrap_rings(ctx, vm) { return false }
     if !keys(ctx, vm, [["shift-semicolon", ":"], ["k", "k"], ["e", "e"], ["tab", "rnel"],
             ["ret", "[ok] Identical kernel image"], ["shift-semicolon", ":"], ["s", "s"],
@@ -469,6 +474,7 @@ fn korean(ctx: *Context, vm: *Session) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
     if !serial(ctx, vm, [
             ["println(\"안녕하세요\")\r", "\n안녕하세요\njihoox> "],
+            ["println(\"\x0fdkssudgktpdy\x0f\")\r", "\n안녕하세요\njihoox> "],
             [":cp /examples/korean.jhp -> /인사.jhp\r", "Copied."],
             [":run /인\t -- 지후\r", "안녕하세요, 지후\njihoox> "],
             [":run /인사.jhp\r", "이름> "],

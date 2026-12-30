@@ -4,6 +4,7 @@ import std.bytes { copy_into, move_within }
 import std.repl as prompt
 import "../drivers/keys.jhp" as keys
 import "../text.jhp" as cells
+import "dubeol.jhp" as dubeol
 
 pub const WIDTH = 512
 pub const DEPTH = prompt.HISTORY_LIMIT
@@ -12,6 +13,7 @@ pub struct Line {
     private bytes: [WIDTH]u8
     private len: i64
     cursor: i64
+    private compose: dubeol.Input
 }
 
 pub fn text(l: *Line) -> str {
@@ -46,6 +48,19 @@ fn erase(l: *Line, first: i64, last: i64) {
     copy_into(l.bytes[first..], l.bytes[last..n]);
     l.len -= last - first
     l.cursor = first
+}
+
+// Process each key before history, completion and layout actions. All
+// other actions commit the current character, including a literal UTF-8 key.
+pub fn composing(l: *Line) -> bool { l.compose.enabled }
+
+pub fn compose(l: *Line, ch: u8) -> bool {
+    if !l.compose.enabled && ch != 15 { return false }
+    let previous = l.compose
+    let edit = dubeol.press(&l.compose, ch)
+    if !edit.handled { return false }
+    if !replace(l, edit.remove, edit.text) { l.compose = previous }
+    true
 }
 
 pub fn edit(l: *Line, ch: u8) {

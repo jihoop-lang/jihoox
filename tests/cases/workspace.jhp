@@ -584,3 +584,20 @@ pub fn test_syllables() {
     expect_equal(text.len, line.WIDTH)
     if text.len >= 4 { expect_equal(text[text.len - 4..], "난!") }
 }
+
+// Two-set input is local to a draft. Moving the caret commits the last
+// syllable, so a subsequent vowel does not overwrite a different character.
+pub fn test_composition() {
+    var l = zeroed(line.Line)
+    expect(line.insert(&l, "test "))
+    for ch in "\x0fgksrmf" { expect(line.compose(&l, ch)) }
+    expect_equal(line.text(&l), "test 한글")
+    expect(!line.compose(&l, keys.LEFT))
+    line.edit(&l, keys.LEFT)
+    expect(line.compose(&l, 'k'))
+    expect_equal(line.text(&l), "test 한ㅏ글")
+    expect(line.compose(&l, 127))
+    expect_equal(line.text(&l), "test 한글")
+    expect(line.compose(&l, 15) && !line.composing(&l))
+    expect(!line.compose(&l, 'k'))
+}
