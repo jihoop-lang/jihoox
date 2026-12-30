@@ -4,6 +4,7 @@ import libjihoop.uefi as efi
 import std.bytes { format_int_text, IntBuffer }
 import std.utf8
 import "../text.jhp" as columns
+pub import "../api/styles.jhp" { PLAIN, OKAY, RUN, ERROR, MUTED, VALUE, GHOST, MATCH }
 import "hangul.jhp" as ko
 import "../boot/info.jhp" { BootInfo, Screen, usable, count, descriptor }
 import "../memory/physical.jhp" as phys
@@ -44,14 +45,6 @@ GGUHHHH0 40C444E0 2062222C GGIKOKI0 C44444E0 00QLLLL0 00UHHHH0 00EHHHE0
 struct Cell { byte: u8, style: u8 }
 const LEAD: u8 = 64
 const TRAIL: u8 = 128
-pub const PLAIN: u8 = 0
-pub const OKAY: u8 = 1
-pub const RUN: u8 = 2
-pub const ERROR: u8 = 3
-pub const MUTED: u8 = 4
-pub const VALUE: u8 = 5
-const GHOST: u8 = 6
-pub const MATCH: u8 = 7
 
 pub struct Console {
     private screen: Screen
