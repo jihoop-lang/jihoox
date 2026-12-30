@@ -298,7 +298,8 @@ fn editor(ctx: *Context, vm: *Session) -> bool {
             ["\x14y", "Replaced all."], ["\x1a", "draft draft"], ["\x19", "final final"],
             ["\x07", "Go to: "], ["99\r", "Outside file."], ["\x152:2\rnote: \x13", "Saved in RAM."],
             ["\x1b", "jihoox> "], [":cat notes.txt\r", "final final\n\tnote: final\njihoox> "],
-            [":edit notes.txt:1:7\r", "Tab insert tab"], ["more \x13", "Saved in RAM."],
+            [":edit notes.txt:1:7\r", "Ln 1:7"],
+            ["\x1b[B", "Ln 2:4"], ["\x1b[A", "Ln 1:7"], ["more \x13", "Saved in RAM."],
             ["\x1b", "jihoox> "], [":cat notes.txt\r", "final more final\n\tnote: final\njihoox> "],
             [":shutdown\r", "[y/N] "]]) { return false }
     send(ctx, vm, "y\r")

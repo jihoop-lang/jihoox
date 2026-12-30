@@ -41,8 +41,9 @@ to jump to the next or previous match. Each search stays with the open file.
 For an existing file, copy a location from a compiler diagnostic into
 `:edit`. For example, `:edit /examples/greet.jhp:7:11` lands on
 `read_line_into`. Inside the editor press **Ctrl+G**, type `7:11` and
-press **Enter**. Entering only `7` goes to the first column. Both numbers
-start at one. A tab counts as one source byte and advances to the next
+press **Enter**. Entering only `7` goes to the first column. Look for
+`Ln 7:11` in the serial title or beside the hints on a wide framebuffer.
+Both numbers start at one. A tab counts as one source byte and advances to the next
 four-column stop on screen. An invalid position leaves the cursor in place.
 
 Spaces in a path do not need quotes. If a filename ends in digits after

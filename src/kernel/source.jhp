@@ -13,6 +13,14 @@ struct SerialRow {
     mark: i64, span: i64
 }
 
+struct CodeView {
+    revision: i64
+    rows: i64
+    top: i64, left: i64
+    x: i64, y: i64
+    highlight: i64
+}
+
 struct Panel {
     path: str
     message: str
@@ -27,6 +35,9 @@ struct Panel {
     last: [80]u8
     last_size: i64
     cache: [22]SerialRow
+    frame: CodeView
+    ansi: CodeView
+    coordinates: bool
     scroll: editor.Scroll
     saved_scroll: editor.Scroll
     prompt: edit_prompt.Prompt
@@ -66,11 +77,9 @@ fn draw_panel(k: *Kernel, w: *Workspace, p: *Panel) {
     let hint = edit_prompt.status(&p.prompt, status[..])
     let message = if p.message.len > 0 { p.message } else if hint.len > 0 { hint }
         else if editor.plain(b) { TEXT_KEYS } else { EDIT_KEYS }
-    fb.field(c, 0, 0, fb.width(c), message, if p.message.len + hint.len > 0 { fb.VALUE } else { fb.MUTED })
-    if p.output > 0 {
-        fb.field(c, p.rows + 1, 0, fb.width(c), "Output", fb.RUN)
-        fb.tail(c, p.output)
-    }
+    p.coordinates = fb.width(c) >= message.len + 16
+    let width = fb.width(c) - if p.coordinates { 14 } else { 0 }
+    fb.field(c, 0, 0, width, message, if p.message.len + hint.len > 0 { fb.VALUE } else { fb.MUTED })
     if fb.height(c) > 0 { draw_code(c, b, p, false) }
     if p.serial {
         serial_title(p, name, message)
@@ -93,7 +102,7 @@ fn serial_title(p: *Panel, name: str, message: str) {
         serial.write(name)
         serial.write("   ")
         let path = p.path
-        if path.len > 50 { serial.write(path[path.len - 50..]) }
+        if path.len > 42 { serial.write(path[path.len - 42..]) }
         else { serial.write(path) }
         p.shown = name
     }
@@ -148,15 +157,34 @@ fn draw_prompt(c: *fb.Console, p: *Panel, com1: bool) {
     }
 }
 
-fn draw_code(c: *fb.Console, b: *editor.Buffer, p: *Panel, com1: bool) {
-    var width = if com1 { SERIAL_WIDTH } else { fb.width(c) - GUTTER }
-    let inset = if edit_prompt.active(&p.prompt) { 1 } else { 0 }
-    let rows = (if com1 { p.cache.len } else { p.rows }) - inset
+fn draw_location(c: *fb.Console, v: editor.View, com1: bool) {
+    var row = zeroed(IntBuffer)
+    var col = zeroed(IntBuffer)
+    var text = zeroed([14]u8)
+    var n = 0
+    for part in ["Ln ", format_int_text(&row, v.top + v.y + 1), ":", format_int_text(&col, v.column)] {
+        if n < 0 || n > text.len || !copy_into(text[n..], part) { return }
+        n += part.len
+    }
+    if n < 0 || n > text.len { return }
+    if com1 {
+        locate_serial(0, 65)
+        serial.write("\x1b[K")
+        serial.write(str(text[..n]))
+    } else { fb.field(c, 0, fb.width(c) - text.len, text.len, str(text[..n]), fb.RUN) }
+}
+
+fn gutter(c: *fb.Console, y: i64, label: str, active: bool) {
+    let start = GUTTER - 2 - label.len
+    fb.field(c, y, 0, start, "", fb.PLAIN)
+    fb.field(c, y, start, GUTTER - start, label, if active { fb.OKAY } else { fb.MUTED })
+}
+
+fn draw_rows(c: *fb.Console, b: *editor.Buffer, p: *Panel, com1: bool, v: editor.View,
+    width: i64, rows: i64, inset: i64) {
     var storage = zeroed([1024]u8)
     var colors = zeroed([1024]u8)
-    if width > storage.len { width = storage.len }
     if width <= 0 || width > storage.len { return }
-    let v = editor.focus(b, if com1 { &p.scroll } else { null }, width, rows, p.prompt.highlight)
     var first = v.first
     let s = editor.text(b)
     let color = !com1 && !editor.plain(b)
@@ -182,14 +210,35 @@ fn draw_code(c: *fb.Console, b: *editor.Buffer, p: *Panel, com1: bool) {
             continue
         }
         let y = row + 1 + inset
-        let start = GUTTER - 2 - label.len
-        fb.field(c, y, 0, start, "", fb.PLAIN)
-        fb.field(c, y, start, GUTTER - start, label, if active { fb.OKAY } else { fb.MUTED })
+        gutter(c, y, label, active)
         if color || span > 0 {
             for i in v.x..v.x + span { if i >= 0 && i < colors.len { colors[i] = fb.MATCH } }
             fb.colored_field(c, y, GUTTER, fb.width(c) - GUTTER, text, fb.PLAIN, colors[..])
         } else { fb.field(c, y, GUTTER, fb.width(c) - GUTTER, text, fb.PLAIN) }
     }
+}
+
+// A move inside an unchanged viewport only moves the caret and the
+// active line marker. Each display may scroll at a different time.
+fn draw_code(c: *fb.Console, b: *editor.Buffer, p: *Panel, com1: bool) {
+    var width = if com1 { SERIAL_WIDTH } else { fb.width(c) - GUTTER }
+    if width > 1024 { width = 1024 }
+    let inset = if edit_prompt.active(&p.prompt) { 1 } else { 0 }
+    let rows = (if com1 { p.cache.len } else { p.rows }) - inset
+    let highlight = p.prompt.highlight
+    let v = editor.focus(b, if com1 { &p.scroll } else { null }, width, rows, highlight)
+    let prev = if com1 { &p.ansi } else { &p.frame }
+    let revision = editor.revision(b)
+    if prev.revision != revision || prev.rows != rows || prev.left != v.left || prev.top != v.top ||
+        prev.highlight != highlight || (highlight > 0 && (prev.x != v.x || prev.y != v.y)) {
+        draw_rows(c, b, p, com1, v, width, rows, inset)
+    } else if !com1 && prev.y != v.y {
+        var n = zeroed(IntBuffer)
+        gutter(c, prev.y + 1 + inset, format_int_text(&n, v.top + prev.y + 1), false)
+        gutter(c, v.y + 1 + inset, format_int_text(&n, v.top + v.y + 1), true)
+    }
+    *prev = CodeView { revision, rows, top: v.top, left: v.left, x: v.x, y: v.y, highlight }
+    if com1 || p.coordinates { draw_location(c, v, com1) }
     if inset > 0 { draw_prompt(c, p, com1) }
     else if com1 { locate_serial(v.y + 2, GUTTER + v.x) }
     else { fb.caret(c, GUTTER + v.x, 1 + v.y) }
@@ -200,10 +249,16 @@ fn open_panel(k: *Kernel, p: *Panel) -> bool {
     let h = fb.height(c)
     if h > 0 && (h < 4 || fb.width(c) <= GUTTER || !fb.suspend(c)) { return false }
     if h < 1 && !p.serial { return false }
+    p.frame = zeroed(CodeView)
+    p.ansi = zeroed(CodeView)
     p.rows = if h > 0 { h - 1 } else { p.cache.len }
     if p.output > p.rows / 3 { p.output = p.rows / 3 }
     if p.output > p.rows - 3 { p.output = p.rows - 3 }
-    if p.output > 0 { p.rows -= p.output + 1 }
+    if p.output > 0 {
+        p.rows -= p.output + 1
+        fb.field(c, p.rows + 1, 0, fb.width(c), "Output", fb.RUN)
+        fb.tail(c, p.output)
+    }
     return true
 }
 
