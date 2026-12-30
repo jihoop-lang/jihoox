@@ -1,0 +1,23 @@
+// An application can reuse a single page for an entire completion session.
+import "../api/catalog.jhp" as api
+pub import "../api/catalog.jhp" { Entry, LIMIT }
+
+pub struct Page { private rows: [LIMIT]api.Row }
+
+// Return the total number of byte-prefix matches or a negative error.
+// Names borrow the page until the next call. An empty slice counts only.
+// Copy names that must survive a refill before advancing the offset.
+pub fn list(page: *Page, path: str, prefix: str, offset: i64, entries: [var]Entry) -> i64 {
+    if offset < 0 || entries.len > LIMIT || (entries.len != 0 && page == null) { return -22 }
+    var query = api.Query { path, prefix }
+    let dest = if entries.len == 0 { 0 } else { &page.rows[0] as i64 }
+    let total = syscall(api.NR, &query, offset, dest, entries.len)
+    if total <= offset { return total }
+    for i in 0..entries.len {
+        if i >= total - offset { break }
+        let item = api.entry(&page.rows[i])
+        if item.name.len == 0 { return -5 }
+        entries[i] = item
+    }
+    total
+}

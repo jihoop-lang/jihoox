@@ -1,0 +1,18 @@
+// Jihoox indexed directory lookup, gated by the JX64 files service.
+// Pass &Query, a zero-based offset, a writable Row array and its capacity.
+// The result counts every match, including those outside the returned page.
+pub const NR: i64 = 0x4a580039
+pub const LIMIT = 32
+pub const NAME_MAX = 255
+pub struct Query { path: str, prefix: str }
+
+// Row is the wire format. Entry only borrows a name in the local address
+// space. A str or a pointer from the kernel must never cross this boundary.
+pub struct Row { length: u8, directory: u8, name: [NAME_MAX]u8 }
+pub struct Entry { name: str, directory: bool }
+
+pub fn entry(row: *Row) -> Entry {
+    let n = row.length as i64
+    if n <= 0 || n > row.name.len || row.directory > 1 { return zeroed(Entry) }
+    Entry { name: str(row.name[..n]), directory: row.directory == 1 }
+}
