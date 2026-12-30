@@ -1,0 +1,32 @@
+import std.bytes { ascii_digit }
+import "../../fs/ramfs.jhp" as fs
+
+pub struct Target { path: str, location: str, exists: bool }
+
+fn suffix(s: str) -> i64 {
+    var n = s.len
+    while n > 0 && n <= s.len && ascii_digit(s[n - 1]) { n -= 1 }
+    if n > 1 && n < s.len && s[n - 1] == ':' { return n - 1 }
+    -1
+}
+
+// Resolve the longest existing name first. A colon in a filename is
+// literal unless stripping one or two coordinates finds a regular file.
+pub fn resolve(disk: *fs.Volume, name: str) -> Target {
+    var path = name
+    for i in 0..3 {
+        if fs.regular(disk, path) {
+            let n = path.len
+            let location = if n < name.len { name[n + 1..] } else { "" }
+            return Target { path, location, exists: true }
+        }
+        let at = suffix(path)
+        if at < 1 || at > path.len { break }
+        path = path[..at]
+    }
+    Target { path: name, location: "", exists: false }
+}
+
+pub fn source(path: str) -> bool {
+    path.len >= 4 && path[path.len - 4..] == ".jhp"
+}

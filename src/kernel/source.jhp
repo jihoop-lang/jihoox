@@ -4,6 +4,7 @@
 const GUTTER = 7
 const SERIAL_WIDTH = 72
 const EDIT_KEYS: str = "Ctrl+S save  Ctrl+R run  Tab complete  Ctrl+Z undo  Ctrl+Y redo  Esc close"
+const TEXT_KEYS: str = "Ctrl+S save  Tab insert tab  Ctrl+Z undo  Ctrl+Y redo  Esc close"
 
 struct SerialRow {
     number: i64
@@ -57,7 +58,7 @@ fn draw_panel(k: *Kernel, w: *Workspace, p: *Panel) {
         p.title = name
     }
     fb.hide(c)
-    let message = if p.message.len > 0 { p.message } else { EDIT_KEYS }
+    let message = if p.message.len > 0 { p.message } else if editor.plain(b) { TEXT_KEYS } else { EDIT_KEYS }
     fb.field(c, 0, 0, fb.width(c), message, if p.message.len > 0 { fb.VALUE } else { fb.MUTED })
     if p.output > 0 {
         fb.field(c, p.rows + 1, 0, fb.width(c), "Output", fb.RUN)
@@ -123,7 +124,8 @@ fn draw_code(c: *fb.Console, b: *editor.Buffer, p: *Panel, com1: bool) {
     let v = if com1 { editor.view_at(b, &p.scroll, width, rows) } else { editor.view(b, width, rows) }
     var first = v.first
     let s = editor.text(b)
-    var state = editor.before(s, if com1 { 0 } else { first })
+    let color = !com1 && !editor.plain(b)
+    var state = editor.before(s, if color { first } else { 0 })
     for row in 0..rows {
         var n = zeroed(IntBuffer)
         var label: str = ""
@@ -133,7 +135,7 @@ fn draw_code(c: *fb.Console, b: *editor.Buffer, p: *Panel, com1: bool) {
             let old = first
             text = editor.row(s, &first, v.left, storage[..width])
             let last = first - 1
-            if !com1 && old >= 0 && old <= last && last <= s.len {
+            if color && old >= 0 && old <= last && last <= s.len {
                 syntax.styles(&state, s[old..last], v.left, colors[..])
             }
         }
@@ -233,20 +235,21 @@ fn editor_tab(k: *Kernel, w: *Workspace, p: *Panel) {
     p.next = 0
 }
 
-fn edit_file(k: *Kernel, w: *Workspace, path: str) {
+fn edit_file(k: *Kernel, w: *Workspace, name: str) {
     let log = &k.log
     let b = &w.buffer
-    if path.len < 4 || path[path.len - 4..] != ".jhp" {
-        problem(log, "Use a .jhp file. Try :edit hello.jhp\n")
-        return
-    }
-    let exists = fs.regular(k.disk, path)
-    if !exists && !fs.creatable(k.disk, path) {
+    let file = edit_target.resolve(k.disk, name)
+    let path = file.path
+    if !file.exists && !fs.creatable(k.disk, path) {
         problem(log, "Cannot create a file here. Use :ls to check the directory.\n")
         return
     }
-    if !editor.open(b, str(fs.file(k.disk, path)), exists) {
-        problem(log, "The editor supports ASCII source with LF line endings up to 64 KiB.\n")
+    if !editor.load(b, str(fs.file(k.disk, path)), file.exists, !edit_target.source(path)) {
+        problem(log, "The editor supports ASCII text with LF line endings up to 64 KiB.\n")
+        return
+    }
+    if file.location != "" && !editor.go_to(b, file.location) {
+        problem(log, "Outside the file. Use :edit path:line or :edit path:line:column starting at 1.\n")
         return
     }
     var p = zeroed(Panel)
@@ -269,8 +272,10 @@ fn edit_file(k: *Kernel, w: *Workspace, path: str) {
             if !editor.dirty(b) { break }
             p.message = "Discard unsaved changes? [y/N]"
             p.confirm = true
-        } else if ch == 9 {
+        } else if ch == 9 && !editor.plain(b) {
             editor_tab(k, w, &p)
+        } else if ch == 18 && editor.plain(b) {
+            p.message = "Only .jhp files can run. Ctrl+S saves this text."
         } else if ch == 19 || ch == 18 {
             if !save_buffer(k, w, &p) || ch == 19 { continue }
             close_panel(k, w, &p)

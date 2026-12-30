@@ -1,3 +1,8 @@
+import std.arena { alloc }
+import std.build { Context }
+import std.slice { clone }
+import "../../src/fs/ramfs.jhp" as fs
+import "../../src/kernel/editor/target.jhp" as target
 import std.testing { expect, expect_equal }
 import "../../src/drivers/keys.jhp" as keys
 import "../../src/kernel/editor.jhp" as ed
@@ -228,4 +233,62 @@ pub fn test_branch() {
     expect(ed.open(&b, "reset", true))
     expect(!ed.redo(&b) && !ed.undo(&b))
     expect_equal(ed.text(&b), "reset")
+}
+
+// Coordinates match compiler diagnostics. A tab counts as one source
+// byte and four displayed columns at the start of a line.
+pub fn test_location() {
+    var b = zeroed(ed.Buffer)
+    expect(ed.open(&b, "one\n\tabc\n\n", true))
+    expect(ed.go_to(&b, "2:2"))
+    expect_equal(ed.cursor(&b), 5)
+    expect_equal(ed.view(&b, 20, 4).x, 4)
+    for invalid in ["", "0", "-1", "1:0", "2:6", "4:2", "5", "1:2:3", "1:", ":1", "987654321234567890"] {
+        expect(!ed.go_to(&b, invalid))
+        expect_equal(ed.cursor(&b), 5)
+    }
+    expect(ed.go_to(&b, "003"))
+    expect_equal(ed.cursor(&b), 9)
+    expect(ed.go_to(&b, "4:1"))
+    expect_equal(ed.cursor(&b), 10)
+    expect(ed.go_to(&b, "1:4"))
+    expect_equal(ed.cursor(&b), 3)
+    expect(!ed.dirty(&b) && !ed.undo(&b))
+}
+
+// Resolve coordinates only after checking literal names including spaces
+// and colons. Prefer the longest file path if two interpretations exist.
+pub fn test_target(ctx: *Context) {
+    let image = clone(u8, ctx.mem, "JXFS\x01\0\0\0\0\0\0\0")
+    let disk = fs.mount(image.data, image.len, alloc(ctx.mem, 65536), 65536)
+    expect(disk != null)
+    let name: str = "/two words.jhp:12:3"
+    let missing = target.resolve(disk, name)
+    expect(!missing.exists && missing.path == name && missing.location == "")
+    expect(fs.save(disk, "/two words.jhp", "", false))
+    let site = target.resolve(disk, name)
+    expect(site.exists && target.source(site.path) && site.location == "12:3")
+    expect(fs.save(disk, "/two words.jhp:12", "", false))
+    let second = target.resolve(disk, name)
+    expect(second.exists && !target.source(second.path) && second.location == "3")
+    expect(fs.save(disk, name, "", false))
+    let literal = target.resolve(disk, name)
+    expect(literal.exists && literal.path == name && literal.location == "")
+}
+
+// Ordinary text keeps typed tabs and literal braces. Reopening source
+// restores Jihoop indentation, even after editing an unrelated text file.
+pub fn test_plain() {
+    var b = zeroed(ed.Buffer)
+    let literal: str = "{\n    }\t"
+    expect(ed.load(&b, "", false, true))
+    expect(ed.plain(&b))
+    for ch in literal { expect(ed.edit(&b, ch, 6)) }
+    expect_equal(ed.text(&b), literal)
+    expect(ed.undo(&b) && ed.redo(&b))
+    expect_equal(ed.text(&b), literal)
+    expect(ed.open(&b, "", false))
+    expect(!ed.plain(&b))
+    for ch in [123u8, 10] { expect(ed.edit(&b, ch, 6)) }
+    expect_equal(ed.text(&b), "{\n    ")
 }
