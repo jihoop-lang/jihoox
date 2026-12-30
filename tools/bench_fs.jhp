@@ -1,0 +1,97 @@
+// Native RAM filesystem workload. Run the same file at -O3 on each revision.
+// One warm-up and seven samples. Each sample visits 8192 generated modules.
+import std.arena { arena, alloc, alloc_slice, release }
+import std.slice { clone }
+import std.sort { insertion_sort }
+import std.testing { expect, expect_equal, fail }
+import std.time { monotonic_ns }
+import libjihoop.jihoox as jx
+import "../src/fs/ramfs.jhp" as fs
+
+const BYTES = 16 * 1024 * 1024
+const MODULES = 8192
+
+fn access(page: *u8, addr: i64, size: i64, write: bool) -> bool {
+    let offset = addr - page as i64
+    offset >= 0 && offset < 4096 && size >= 0 && size <= 4096 - offset
+}
+
+fn sample(n: i64, stride: i64) {
+    if n <= 0 || n > MODULES { fail("invalid module count") }
+    let mem = arena()
+    defer release(mem)
+    let image = clone(u8, mem, "JXFS\x01\0\0\0\0\0\0\0")
+    let scratch = alloc(mem, BYTES)
+    let page = alloc(mem, 4096)
+    let names = alloc_slice(str, mem, n)
+    for i in 0..n { names[i] = format(mem, f"module{10000 + i}.jhp") }
+    var p = zeroed(fs.Process)
+    var rows = zeroed([128]fs.Entry)
+    var saves = zeroed([7]i64)
+    var lookups = zeroed([7]i64)
+    var scans = zeroed([7]i64)
+    var lists = zeroed([7]i64)
+    let passes = MODULES / n
+    for trial in 0..8 {
+        let slot = if trial == 0 { 0 } else { trial - 1 }
+        saves[slot] = 0
+        lookups[slot] = 0
+        scans[slot] = 0
+        lists[slot] = 0
+        for pass in 0..passes {
+            let v = fs.mount(image.data, image.len, scratch, BYTES)
+            expect(v != null)
+            let start = monotonic_ns()
+            // Odd strides visit each name once at each power of two.
+            for i in 0..n {
+                expect(fs.save(v, names[(i * stride) % n], "fn main() {}\n", false))
+            }
+            let populated = monotonic_ns()
+            for i in 0..n { expect(fs.regular(v, names[(i * 977) % n])) }
+            let looked = monotonic_ns()
+            fs.init(&p, v, "")
+            p.access = access
+            p.context = page
+            page[0] = '/'
+            page[1] = 0
+            let fd = fs.native(&p, jx.NR_OPENAT, -100, page as i64, 0, 0, 0)
+            expect(fd >= 0)
+            var count = 0
+            let opened = monotonic_ns()
+            while true {
+                let next = fs.native(&p, jx.NR_NEXT, fd, page as i64, 0, 0, 0)
+                if next == 0 { break }
+                expect_equal(next, 1)
+                count += 1
+            }
+            let scanned = monotonic_ns()
+            let total = fs.list(v, "/", rows[..])
+            let listed = monotonic_ns()
+            expect_equal(count, n)
+            expect_equal(total, n)
+            for i, entry in rows {
+                if i >= names.len { break }
+                expect_equal(entry.name, names[i])
+            }
+            fs.finish(&p)
+            saves[slot] += populated - start
+            lookups[slot] += looked - populated
+            scans[slot] += scanned - opened
+            lists[slot] += listed - scanned
+        }
+    }
+    insertion_sort(saves[..])
+    insertion_sort(lookups[..])
+    insertion_sort(scans[..])
+    insertion_sort(lists[..])
+    println(n, if stride == 1 { "sorted" } else { "permuted" },
+        saves[3] / passes, lookups[3] / passes, scans[3] / passes, lists[3] / passes)
+}
+
+fn main() {
+    println("files order save_all_ns lookup_all_ns next_all_ns list_128_ns")
+    for n in [16, 128, 1024, MODULES] {
+        sample(n, 1)
+        sample(n, 541)
+    }
+}
