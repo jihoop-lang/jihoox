@@ -50,6 +50,14 @@ Add `-vga none` to boot without a framebuffer.
 To create a standalone 32 MiB FAT disk with mtools, run
 `jihoop build image --offline -O3`. This publishes `out/jihoox.img`.
 
+## Save work between boots
+
+Run `jihoop build studio --offline -O3` to attach a separate QEMU workspace
+disk. Try `:edit /work/main.jhp`, save with **Ctrl+S**, return with **Esc**
+and enter **`:sync`**. The next studio boot restores the files. Use `:disk`
+to check for unsaved changes. [Back up the disk](docs/studio.md) before
+cleaning `out/`. The default boot still runs entirely in RAM.
+
 ## Boot a PC from USB
 
 Run `jihoop build hardware --offline -O3` to prepare an experimental
@@ -92,7 +100,7 @@ Open `:edit /examples/greet.jhp` and press **Ctrl+R**. Enter your name at
 the prompt. `:run` runs the same example directly.
 
 **To power off**, enter `:shutdown`, then `y` and Enter. An empty answer
-cancels. `:system` reports ACPI support. All edits are lost on shutdown.
+cancels. `:system` reports ACPI support. Save `/work` with `:sync` first in studio mode.
 
 ## Check a change
 
@@ -124,8 +132,8 @@ The [JX64 loader](docs/jx.md) starts a program with Jihoop strings and
 slices. The [user ABI](docs/kernel.md) also accepts compatible static ELF
 programs. Use `:inspect /hello` to see the image format and requested
 services. Use `std.thread`, `std.process` and
-`std.task` for concurrency. Dynamic linking, `fork`, pipes, networking and
-persistent disk writes are unavailable. Rebooting restores the original files. Use trusted
+`std.task` for concurrency. Dynamic linking, `fork`, pipes and networking
+are unavailable. Only [studio](docs/studio.md) persists snapshots of `/work`. Use trusted
 guest programs. An earlier USB build booted on a physical PC. Automatic
 checks cover QEMU. See the [hardware limits](docs/usb.md) before testing
 a different keyboard or relying on ACPI shutdown.

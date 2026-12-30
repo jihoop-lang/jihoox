@@ -3,20 +3,20 @@
 import std.build { context, fresh_directory }
 import std.arena { release }
 import std.io { fatal }
-import "media.jhp" { prepare, disk, Hardware, Interactive }
+import "media.jhp" { prepare, disk, Hardware, Interactive, Studio }
 
 fn main(argc: i64, argv: **u8) {
     let ctx = context(argc, argv)
     defer release(ctx.mem)
     let args = ctx.args
-    if args.len != 3 || (args[0] != "esp" && args[0] != "image" && args[0] != "hardware") ||
+    if args.len != 3 || (args[0] != "esp" && args[0] != "image" && args[0] != "hardware" && args[0] != "studio") ||
         (args[1] != "-O0" && args[1] != "-O3") || !fresh_directory(ctx, "out", args[2]) {
-        fatal("expected esp, image or hardware, an optimization level and a fresh output directory")
+        fatal("expected esp, image, studio or hardware, an optimization level and a fresh output directory")
     }
     ctx.opt = args[1]
     let hardware = args[0] == "hardware"
-    let volume = if hardware { "hardware" } else { "esp" }
+    let volume = if hardware || args[0] == "studio" { args[0] } else { "esp" }
     let esp = format(ctx.mem, f"{args[2]}/{volume}")
-    prepare(ctx, esp, if hardware { Hardware } else { Interactive })
+    prepare(ctx, esp, if hardware { Hardware } else if volume == "studio" { Studio } else { Interactive })
     if args[0] == "image" { disk(ctx, esp, format(ctx.mem, f"{args[2]}/jihoox.img")) }
 }

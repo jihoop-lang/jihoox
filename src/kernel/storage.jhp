@@ -1,0 +1,69 @@
+// Only the opt-in studio boot archive requests a disk, before SMP startup.
+// Later the prompt snapshots a consistent view under the kernel lock. Guest
+// programs still only see the RAM filesystem.
+struct Storage {
+    requested: bool
+    controller: block.Controller
+    device: snapshot.Device
+    state: snapshot.State
+    scratch: [var]u8
+}
+
+fn open_storage(k: *Kernel) -> bool {
+    let store = &k.storage
+    store.requested = true
+    if !block.init(&store.controller, &k.pages, k.info.tsc_per_tick, &store.device) { return false }
+    let addr = phys.alloc(&k.pages, snapshot.LIMIT / phys.PAGE_SIZE) as *u8
+    if addr == null { return false }
+    let data = slice_from(addr, snapshot.LIMIT)
+    let state = snapshot.open(&store.device, data)
+    let n = state.bytes
+    if state.generation == 0 || n < 0 || n > data.len ||
+        !fs.restore_work(k.disk, data[..n], state.count) { return false }
+    store.scratch = data
+    store.state = state
+    true
+}
+
+fn storage_info(k: *Kernel, save: bool) {
+    let log = &k.log
+    let store = &k.storage
+    let state = &store.state
+    if state.generation == 0 {
+        if store.requested { problem(log, "Workspace disk unavailable. Check the image before rebooting.\n") }
+        else { note(log, "RAM only. Boot with jihoop build studio to save /work.\n") }
+        return
+    }
+    if !fs.item(k.disk, "/work").directory {
+        problem(log, "Missing /work directory. The saved copy is unchanged.\n")
+        return
+    }
+    var w = snapshot.writer(store.scratch)
+    if !fs.visit(snapshot.Writer, k.disk, "/work", &w, snapshot.append) {
+        problem(log, "Cannot save /work. Check path lengths and the 4096 entry, 4190208 byte limits.\n")
+        return
+    }
+    if save {
+        if !snapshot.save(&store.device, state, &w) {
+            problem(log, "Save failed. Check the disk before continuing.\n")
+            return
+        }
+        styled(log, "Saved /work", fb.OKAY)
+    } else {
+        let data = store.scratch
+        let n = w.used
+        if n >= 0 && n <= data.len && n == state.bytes && w.count == state.count &&
+            snapshot.crc(data[..n]) == state.checksum {
+            styled(log, "/work matches disk", fb.OKAY)
+        } else { styled(log, "/work has unsaved changes", fb.VALUE) }
+    }
+    write(log, "   generation ")
+    number(log, state.generation)
+    write(log, "\n  ")
+    number(log, w.count)
+    write(log, " entries   ")
+    number(log, w.used)
+    write(log, " of ")
+    number(log, snapshot.LIMIT)
+    write(log, " bytes\n")
+}

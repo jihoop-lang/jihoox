@@ -70,9 +70,9 @@ fn starts(text: str, prefix: str) -> bool {
 }
 
 fn command_names(m: *Matches, input: str) {
-    let names = [":begin", ":bg", ":cancel", ":cat", ":clear", ":cp", ":edit", ":end", ":fg", ":files",
+    let names = [":begin", ":bg", ":cancel", ":cat", ":clear", ":cp", ":disk", ":edit", ":end", ":fg", ":files",
         ":hello", ":help", ":inspect", ":jobs", ":kernel", ":kill", ":load", ":log", ":ls", ":mkdir", ":mv", ":output",
-        ":reset", ":rm", ":run", ":save", ":show", ":shutdown", ":stat", ":system", ":type", ":undo", ":version", ":wait"]
+        ":reset", ":rm", ":run", ":save", ":show", ":shutdown", ":stat", ":sync", ":system", ":type", ":undo", ":version", ":wait"]
     for name in names {
         let i = m.count
         if i >= 0 && i < m.items.len && starts(name, input) {

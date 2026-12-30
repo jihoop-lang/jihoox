@@ -51,6 +51,14 @@ jihoop build boot --offline -O3
 `jihoop build image --offline -O3`로 32MiB FAT 디스크 이미지
 `out/jihoox.img`를 만들 수 있습니다.
 
+## 다시 부팅해도 파일 유지하기
+
+`jihoop build studio --offline -O3`로 QEMU에 작업용 디스크를 따로 연결하세요.
+`:edit /work/main.jhp`를 열고 **Ctrl+S**로 저장한 뒤 **Esc**로 나와
+**`:sync`**를 입력하세요. 다음 studio 부팅 때 파일이 복원됩니다. `:disk`로
+저장 여부를 확인할 수 있습니다. `out/`을 정리하기 전에
+[디스크를 백업하세요](docs/ko/studio.md). 기본 부팅은 계속 RAM만 사용합니다.
+
 ## USB로 PC 부팅하기
 
 `jihoop build hardware --offline -O3`로 x86-64 UEFI 실기기 부팅을 준비합니다.
@@ -93,7 +101,7 @@ build.wait().code
 
 **전원을 끄려면** `:shutdown`을 입력한 뒤 확인 질문에 `y`를 쓰고 Enter를
 누르세요. Enter만 누르면 취소합니다. `:system`으로 ACPI 종료 지원 여부를
-확인할 수 있습니다. 전원을 끄면 수정한 내용은 모두 사라집니다.
+확인할 수 있습니다. studio 모드에서는 종료 전에 `:sync`로 `/work`를 저장하세요.
 
 ## 변경 사항 확인하기
 
@@ -125,8 +133,8 @@ QEMU의 OVMF 환경에서 테스트합니다. EFI 이미지는 서명하지 않�
 전달합니다. [사용자 ABI](docs/ko/kernel.md)는 호환되는 정적 ELF도 지원합니다.
 `:inspect /hello`로 실행 파일 형식과 요청한 서비스를 확인하세요.
 동시 실행에는 `std.thread`, `std.process`, `std.task`를
-사용하세요. 동적 링크, `fork`, 파이프, 네트워크, 디스크 영구 저장은 지원하지 않습니다.
-재부팅하면 원본 파일로 돌아갑니다. 신뢰할 수 있는 게스트 프로그램을
+사용하세요. 동적 링크, `fork`, 파이프와 네트워크는 지원하지 않습니다.
+[studio 모드](docs/ko/studio.md)에서만 `/work`의 스냅샷을 저장합니다. 신뢰할 수 있는 게스트 프로그램을
 사용하세요. 이전 USB 빌드의 실기기 부팅을 확인했고 자동 검사는 QEMU에서
 수행합니다. 키보드와 ACPI 종료 지원 범위는 [실기기 안내](docs/ko/usb.md)를 참고하세요.
 

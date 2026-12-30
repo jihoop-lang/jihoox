@@ -28,6 +28,8 @@ import "../arch/x86_64/cpu.jhp" as cpu
 import "../arch/x86_64/pic.jhp" as pic
 import "../arch/x86_64/trap.jhp" as trap
 import "../fs/ramfs.jhp" as fs
+import "../fs/snapshot.jhp" as snapshot
+import "../drivers/virtio_blk.jhp" as block
 import "../memory/paging.jhp" as paging
 import "../memory/physical.jhp" as phys
 import "../process/user.jhp" as user
@@ -79,6 +81,7 @@ struct Kernel {
     boot_log: [8192]u8
     power: acpi.Power
     disk: *fs.Volume
+    storage: Storage
     ticks: i64
     input: keys.Keys
     usb: *xhci.Controller
@@ -108,6 +111,7 @@ include "jobs.jhp"
 include "job_service.jhp"
 include "workspace.jhp"
 include "files.jhp"
+include "storage.jhp"
 include "source.jhp"
 
 fn kernel_main(context: *u8) -> never {
@@ -177,6 +181,10 @@ fn kernel_main(context: *u8) -> never {
     if k.disk == null || !fs.prepare_tmp(k.disk) { panic(log, "Cannot mount the boot archive") }
     log.testing = str(fs.file(k.disk, "/boot/mode")) == "verify"
     write(log, "[ok] Mounted Jihoox RAM disk\n")
+    if str(fs.file(k.disk, "/boot/mode")) == "studio" {
+        if open_storage(k) { write(log, "[ok] Workspace disk mounted at /work\n") }
+        else { write(log, "Workspace disk unavailable. Continuing in RAM.\n") }
+    }
     let count = smp.start(&k.machine, &k.kernel, &k.info, context, c_callback(dispatch), c_callback(idle_loop))
     write(log, "[ok] Online CPUs   ")
     number(log, count)

@@ -33,7 +33,7 @@ fn relative(dir: str, path: str) -> str {
     path[i..]
 }
 
-pub type Mode = Interactive | Verify | Hardware
+pub type Mode = Interactive | Verify | Hardware | Studio
 
 // Use the same file selection as the archive, with a fresh destination
 // beside the private boot tree. Only the completed boot tree is published.
@@ -56,6 +56,7 @@ fn name(mode: Mode) -> str {
         Interactive => "interactive"
         Verify => "verify"
         Hardware => "hardware"
+        Studio => "studio"
     }
 }
 
@@ -83,6 +84,9 @@ pub fn image(ctx: *Context, dest: str, inputs: Inputs) {
     }
     for src in extra {
         let path = relative(inputs.root, src)
+        if inputs.mode == Studio && (path == "work" || starts_with(path, "work/")) {
+            fatal("the studio target reserves /work for the workspace image")
+        }
         if path == "bin" || path == "bin/jihoop" || starts_with(path, "bin/jihoop/") ||
             path == "lib" || starts_with(path, "lib/") || path == "boot" || starts_with(path, "boot/") ||
             path == "src" || starts_with(path, "src/") {

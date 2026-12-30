@@ -1,0 +1,30 @@
+// The working disk is never part of the replaceable boot tree. Create it
+// exclusively and refuse to repurpose unrelated files or links.
+import std.build { Context }
+import std.arena { alloc_slice }
+import std.string { to_c, view }
+import std.file as file
+import std.io { fatal }
+import libjihoop.platform { os_file_info, OS_REGULAR }
+import "../src/fs/snapshot.jhp" as snap
+
+pub const IMAGE: str = "out/work.img"
+
+pub fn prepare(ctx: *Context, name: str) {
+    let path = to_c(ctx.mem, name)
+    let info = os_file_info(path, false)
+    if info.status == -2 {
+        let data = alloc_slice(u8, ctx.mem, snap.SIZE)
+        if !snap.format_disk(data) || !file.write_new(path, data.data, data.len) {
+            fatal("cannot create a new Jihoox workspace image")
+        }
+        return
+    }
+    if info.status != 0 || info.kind != OS_REGULAR || info.links != 1 || info.size != snap.SIZE {
+        fatal("expected a private 8 MiB Jihoox workspace image")
+    }
+    let data = file.read(ctx.mem, path, snap.SIZE)
+    if data == null || data.len != snap.SIZE || !snap.identified(view(data)) {
+        fatal("unrecognized Jihoox workspace image")
+    }
+}

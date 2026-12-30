@@ -1,0 +1,79 @@
+# Keep a project across QEMU boots
+
+[한국어](ko/studio.md) · [Workspace](workspace.md) · [Boot](boot.md)
+
+Run `jihoop build studio --offline -O3` in the Jihoox checkout. Add
+`-- -display none` to work over COM1. The first launch creates a private
+8 MiB file at `out/work.img`. Later launches reuse it. The EFI files in
+`out/studio` are rebuilt separately and attached read-only.
+
+At the prompt, copy a program, save a declaration and commit both.
+
+```text
+:mkdir /work/demo
+:cp /examples/hello.jhp -> /work/demo/main.jhp
+let scale = 7
+:save /work/demo/vars.jhp
+:disk
+:sync
+:shutdown
+```
+
+Confirm with `y` and Enter. Run the same build command again, then try
+
+```text
+:ls /work/demo
+:run /work/demo/main.jhp
+:load /work/demo/vars.jhp
+6 * scale
+```
+
+The expression prints `42`. `:load` checks the source before adding it to
+the session. Nothing in the saved tree runs automatically.
+
+## What gets saved
+
+- **Ctrl+S** in the editor writes to RAM. Return to the prompt with Esc
+  and enter **`:sync`** to save the entire `/work` directory to disk.
+  Wait for the saved generation number before powering off. Closing QEMU
+  or confirming `:shutdown` does not run `:sync`.
+- **`:disk`** compares the current tree's count, size and checksum to the
+  last saved generation. It reports the space used, including record headers
+  and paths. Up to 4,096 entries and 4,190,208 bytes fit in one snapshot.
+  Empty directories, binary files and execute permissions survive.
+  If the tree is too large or `/work` is missing, saving stops before I/O.
+- Wait for jobs writing project files to finish. A snapshot captures the
+  tree at one instant, which can be midway through a multi-file build.
+  The OS serializes access during the copy and synchronous disk I/O.
+- Files elsewhere, input history, jobs and unsaved declarations remain
+  temporary. The ordinary boot, image, test and hardware targets never
+  request a writable disk. Keep `root/work` free for studio mode.
+
+**Back up `out/work.img` while QEMU is stopped**, especially before
+cleaning `out/`. Use a trusted local image. The checksums detect damaged
+records and interrupted saves. They do not authenticate the contents.
+
+## Recovery and format
+
+Only the studio boot archive asks for the
+[virtio block device](../src/drivers/virtio_blk.jhp) in PCI slot 00:0a.0.
+The driver checks its ID, capacity, write and flush support, and serial
+`JIHOOX-WORK-V1`. It uses a legacy split queue and a pinned 64 KiB transfer
+buffer. It never formats a disk. No raw disk handle is exposed to applications.
+
+The [snapshot format](../src/fs/snapshot.jhp) divides the image into two
+4 MiB banks. Sector 0 identifies the image with `JXWORK01`. In each bank,
+sector 1 holds `JXSAVE01`, generation, byte length, record count, payload
+CRC-32 and header CRC-32. Records begin at sector 8 and contain path length,
+data length, mode, path and data. Numbers use unsigned little-endian 32-bit
+words. Paths start with a slash relative to `/work`. Parents precede children.
+
+A save writes the inactive payload, flushes, writes its commit sector,
+then flushes again. Boot tries the newest intact generation first. If a
+checksum fails, the previous intact copy can be recovered. The restored
+tree becomes visible only after every record has been accepted.
+With no valid copy or a device error, Jihoox continues in RAM and refuses
+to save. Preserve the image before trying another boot.
+
+Run `jihoop test --offline -O3 snapshot pci/workspace interactive/studio`
+for the host checks and four QEMU boots, including damaged images.

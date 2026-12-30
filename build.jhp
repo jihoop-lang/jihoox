@@ -1,5 +1,6 @@
 import std.build { Context, publish, run }
 import "tools/media.jhp" as media
+import "tools/work.jhp" as work
 
 const ESP: str = "out/esp"
 
@@ -25,4 +26,12 @@ pub fn boot(ctx: *Context) {
 pub fn image(ctx: *Context) {
     publish(ctx, "out", ["esp", "jihoox.img"], [ctx.compiler, "tools/stage.jhp", "image", ctx.opt])
     println("Ready in out/jihoox.img")
+}
+
+// Boot with an independent workspace image. Only :sync changes its contents.
+pub fn studio(ctx: *Context) {
+    publish(ctx, "out", ["studio"], [ctx.compiler, "tools/stage.jhp", "studio", ctx.opt])
+    work.prepare(ctx, work.IMAGE)
+    println("Use :sync to save /work to out/work.img")
+    run(ctx, media.studio(ctx, "out/studio", work.IMAGE, ctx.args))
 }

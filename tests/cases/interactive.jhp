@@ -1,7 +1,9 @@
 // Keyboard tests send keys through the monitor. The keyboardless test
 // talks to COM1 directly. All assertions read the guest's COM1 output.
 import libjihoop.platform { Pipe, os_pipe, os_write_pipe, os_close, os_millis, os_create_mode }
-import std.task { Context, command }
+import std.task { Context, command, read, replace_file }
+import std.slice { clone }
+import "../../tools/work.jhp" as work
 import std.string { to_c, view }
 import std.text { contains, replace, split, starts_with }
 import std.testing { expect, expect_equal, fail }
@@ -261,18 +263,60 @@ fn files(ctx: *Context, vm: *Session) -> bool {
     send(ctx, vm, "y\r")
 }
 
-type Script = Keyboard | Jobs | Project | Files
+type Script = Keyboard | Jobs | Project | Files | Save | Restore | Recover | Offline
+
+fn persistence(ctx: *Context, vm: *Session, script: Script) -> bool {
+    if !await_text(ctx, vm, "jihoox> ") { return false }
+    if script == Save {
+        if !serial(ctx, vm, [
+                [":disk\r", "/work matches disk   generation 1"],
+                [":mkdir /work/src\r", "Directory created."],
+                [":cp /bin/jihoop -> /work/compiler\r", "Copied."],
+                [":cp /hello -> /work/answer\r", "Copied."],
+                ["let x = 42\r", "Defined."],
+                [":save /work/src/my notes.jhp\r", "Saved in RAM."],
+                [":disk\r", "/work has unsaved changes"],
+                [":sync\r", "Saved /work   generation 2"],
+                [":mkdir /work/unsaved\r", "Directory created."]]) { return false }
+    } else if script == Restore {
+        if !serial(ctx, vm, [
+                [":disk\r", "/work matches disk   generation 2"],
+                [":stat /work/unsaved\r", "Path not found."],
+                [":run /work/answer\r", "Exit status 42"],
+                [":inspect /work/compiler\r", "JX64 v1"],
+                [":load /work/src/my notes.jhp\r", "Declarations loaded."],
+                ["x\r", "\n42\njihoox> "],
+                [":mv /work/answer -> /work/new\r", "Moved."],
+                [":sync\r", "Saved /work   generation 3"]]) { return false }
+    } else if script == Recover {
+        if !contains(vm.log, "Recovered a valid workspace snapshot.") ||
+            !serial(ctx, vm, [
+                [":disk\r", "/work matches disk   generation 2"],
+                [":stat /work/new\r", "Path not found."],
+                [":run /work/answer\r", "Exit status 42"]]) { return false }
+    } else if !serial(ctx, vm, [
+            [":sync\r", "Workspace disk unavailable."],
+            [":stat /work\r", "Path not found."]]) { return false }
+    serial(ctx, vm, [[":shutdown\r", "[y/N] "]]) && send(ctx, vm, "y\r")
+}
 
 fn boot(ctx: *Context, devices: media.Devices, script: Script) {
     let background = script != Keyboard
     let esp = format(ctx.mem, f"{ctx.tmp}/Boot files")
     let disk = format(ctx.mem, f"{ctx.tmp}/Jihoox volume.img")
     let serial = format(ctx.mem, f"{ctx.tmp}/COM1.log")
-    let log = replace(ctx.mem, serial, ",", ",,")
     media.prepare(ctx, esp, if devices == media.Ps2 { media.Interactive } else { media.Hardware })
     if !background { media.disk(ctx, esp, disk) }
-    let via_serial = background || devices == media.UsbSerial
-    var cmd = if background {
+    run_session(ctx, devices, script, esp, disk, serial)
+}
+
+fn run_session(ctx: *Context, devices: media.Devices, script: Script, esp: str, disk: str, serial: str) {
+    let log = replace(ctx.mem, serial, ",", ",,")
+    let studio = script == Save || script == Restore || script == Recover || script == Offline
+    let via_serial = script != Keyboard || devices == media.UsbSerial
+    var cmd = if studio {
+        command(ctx, media.studio(ctx, esp, disk, ["-display", "none", "-vga", "none"]))
+    } else if script != Keyboard {
         command(ctx, media.machine(ctx, esp, "512M", ["-display", "none", "-vga", "none"]))
     } else if via_serial {
         command(ctx, media.qemu(ctx, disk, "512M", devices, ["-display", "none", "-serial", "mon:stdio"]))
@@ -294,7 +338,8 @@ fn boot(ctx: *Context, devices: media.Devices, script: Script) {
     expect_equal(process.start(ctx.mem, &cmd, &vm.child), 0)
     os_close(input.read_fd)
     os_close(cmd.stdout)
-    let passed = if script == Files { files(ctx, &vm) }
+    let passed = if studio { persistence(ctx, &vm, script) }
+    else if script == Files { files(ctx, &vm) }
     else if script == Project { project(ctx, &vm) }
     else if script == Jobs { jobs(ctx, &vm) } else { exercise(ctx, &vm, devices) }
     var status = zeroed(process.Exit)
@@ -341,8 +386,29 @@ pub fn test_project(ctx: *Context) {
     boot(ctx, media.Ps2, Project)
 }
 
-
 // Use paths with spaces, run a copied executable and confirm only empty directory removal.
 pub fn test_files(ctx: *Context) {
     boot(ctx, media.Ps2, Files)
+}
+
+// Save and reboot on a separate virtio disk. Damage the newer bank, then
+// both banks, checking that recovery never overwrites the last good copy.
+pub fn test_studio(ctx: *Context) {
+    let esp = format(ctx.mem, f"{ctx.tmp}/Studio boot")
+    let disk = format(ctx.mem, f"{ctx.tmp}/Workspace, test.img")
+    media.prepare(ctx, esp, media.Studio)
+    work.prepare(ctx, disk)
+    run_session(ctx, media.Ps2, Save, esp, disk, format(ctx.mem, f"{ctx.tmp}/save.log"))
+    work.prepare(ctx, disk)
+    run_session(ctx, media.Ps2, Restore, esp, disk, format(ctx.mem, f"{ctx.tmp}/restore.log"))
+    let data = clone(u8, ctx.mem, read(ctx, disk))
+    if data.len != 8388608 { fail("incorrect workspace size") }
+    data[4096] = 0xff
+    replace_file(ctx, disk, str(data))
+    run_session(ctx, media.Ps2, Recover, esp, disk, format(ctx.mem, f"{ctx.tmp}/recover.log"))
+    expect(read(ctx, disk) == str(data))
+    data[4194304 + 4096] = 0xff
+    replace_file(ctx, disk, str(data))
+    run_session(ctx, media.Ps2, Offline, esp, disk, format(ctx.mem, f"{ctx.tmp}/offline.log"))
+    expect(read(ctx, disk) == str(data))
 }

@@ -99,7 +99,8 @@ It keeps 256 undo steps. If the program changes the file on disk, the
 editor refuses to overwrite that version. The parent directory must exist
 before you open a new file.
 
-**Everything lives in RAM.** A reboot discards files and declarations.
+In [studio mode](studio.md), use `:sync` to keep `/work` across boots.
+Other files and declarations live only in RAM.
 To start every boot with your program, put it at `root/main.jhp` in the
 host checkout and [rebuild the volume](../README.md#boot-from-the-workspace).
 
@@ -225,6 +226,7 @@ each has switched tasks.
 | `:clear`, `:log`, `:system` | Clear the display, replay boot output, or inspect keyboard, memory and ACPI status. |
 | `:version`, `:hello`, `:files` | Print the compiler version, build the hello example, or exercise binary file I/O. |
 | `:kernel` | Rebuild from the guest's current source and compare with the original EFI image. |
+| `:disk`, `:sync` | Compare or save the `/work` tree in [studio mode](studio.md). |
 | `:shutdown` | Ask to power off. Enter `y` and press Enter to confirm. Enter alone or Esc cancels. |
 
 Open delimiters, block comments and raw strings automatically continue

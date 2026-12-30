@@ -53,6 +53,7 @@ fn help(log: *Log) {
     styled(log, "Workspace\n", fb.RUN)
     write(log, "  :clear  :log  :system     Screen and startup details\n")
     write(log, "  :version  :hello  :files  :kernel    Compiler checks\n")
+    write(log, "  :disk   :sync             Check or save /work in studio mode\n")
     write(log, "  :shutdown                 Power off after confirmation\n\n")
     note(log, "  Tab complete code, paths and PIDs or show a call signature\n")
     note(log, "  Ctrl+R search history\n")
@@ -66,7 +67,10 @@ fn turn_off(k: *Kernel) {
         problem(log, "ACPI power off is unavailable on this machine.\n")
         return
     }
-    styled(log, "Power off Jihoox? All RAM files will be lost. [y/N] ", fb.VALUE)
+    if k.storage.state.generation != 0 {
+        storage_info(k, false)
+        styled(log, "Power off Jihoox? Unsaved RAM changes will be lost. [y/N] ", fb.VALUE)
+    } else { styled(log, "Power off Jihoox? All RAM files will be lost. [y/N] ", fb.VALUE) }
     var reply = zeroed(line.Line)
     if terminal.edit(log, &k.input, &reply, null) != 10 || !commands.confirm(line.text(&reply)) {
         note(log, "Shutdown cancelled.\n")
@@ -208,6 +212,7 @@ fn command(k: *Kernel, w: *Workspace, cmd: commands.Command) {
         else { note(log, "Nothing to undo.\n") }
     } else if name == ":reset" { session.reset(s); note(log, "Session cleared.\n") }
     else if name == ":shutdown" { turn_off(k) }
+    else if name == ":disk" || name == ":sync" { storage_info(k, name == ":sync") }
     else if name == ":system" { system_info(k, w) }
     else if name == ":log" { write(log, transcript(log)) }
     else if name == ":clear" { clear_screen(log) }
@@ -307,6 +312,12 @@ fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
     w.devices = if usb { "USB keyboard   /   RAM only" }
     else if ps2 { "PS/2 keyboard   /   RAM only" }
     else { "COM1   /   RAM only" }
+    let mounted = k.storage.state.generation != 0
+    if mounted {
+        w.devices = if usb { "USB keyboard   /   :sync /work" }
+        else if ps2 { "PS/2 keyboard   /   :sync /work" }
+        else { "COM1   /   :sync /work" }
+    }
     log.recording = false
     fb.clear(&log.console)
     fb.title(&log.console, "Workspace", w.devices)
@@ -328,11 +339,18 @@ fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
     write(log, " or ")
     styled(log, "build.", fb.VALUE)
     write(log, " to explore.\n")
-    styled(log, ":edit main.jhp", fb.RUN)
+    styled(log, if mounted { ":edit /work/main.jhp" } else { ":edit main.jhp" }, fb.RUN)
     note(log, "   Open a file     ")
     styled(log, ":help", fb.RUN)
     note(log, "   Examples and commands\n")
-    note(log, "Files live in RAM until shutdown. ")
+    if mounted {
+        if k.storage.state.recovered { styled(log, "Recovered a valid workspace snapshot.\n", fb.VALUE) }
+        styled(log, ":sync", fb.RUN)
+        note(log, " saves /work to disk. Other files stay in RAM. ")
+    } else {
+        if k.storage.requested { problem(log, "Workspace disk unavailable. Continuing in RAM.\n") }
+        note(log, "Files live in RAM until shutdown. ")
+    }
     if acpi.available(&k.power) {
         note(log, "Use ")
         styled(log, ":shutdown", fb.RUN)

@@ -5,9 +5,10 @@ import std.path as path
 import std.string { from_c, to_c }
 import std.text { replace }
 import std.testing { expect_image }
-pub import "pack.jhp" { Mode, Interactive, Verify, Hardware }
+pub import "pack.jhp" { Mode, Interactive, Verify, Hardware, Studio }
 import "pack.jhp" as pack
 import "../project.jhp" as config
+import "../src/fs/snapshot.jhp" as snap
 
 fn option(ctx: *Context, key: str, fallback: str) -> str {
     let value = getenv(ctx, key)
@@ -99,4 +100,14 @@ pub fn qemu(ctx: *Context, volume: str, memory: str, devices: Devices, extra: []
 pub fn machine(ctx: *Context, esp: str, memory: str, extra: []str) -> []str {
     qemu(ctx, format(ctx.mem, f"fat:{esp}"), memory, Ps2,
         arguments(ctx, ["-no-reboot", "-serial", "stdio", "-monitor", "none"], extra))
+}
+
+// Keep the EFI volume read-only. The guest only claims this second disk
+// in studio mode, checking the PCI slot, identity, size and format.
+pub fn studio(ctx: *Context, esp: str, file: str, extra: []str) -> []str {
+    let name = drive(ctx, file)
+    let serial = snap.SERIAL
+    let disk = format(ctx.mem, f"if=none,id=work,format=raw,file={name}")
+    let device = format(ctx.mem, f"virtio-blk-pci,drive=work,addr=0xa,disable-modern=on,disable-legacy=off,serial={serial}")
+    machine(ctx, esp, "512M", arguments(ctx, ["-drive", disk, "-device", device], extra))
 }

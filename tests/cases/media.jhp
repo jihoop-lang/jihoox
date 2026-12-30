@@ -77,7 +77,7 @@ fn volume(ctx: *Context, dir: str, efi: str, mode: str) -> []Entry {
     vec.view(v.files)
 }
 
-// All three volumes contain identical kernels and differ only in /boot/mode.
+// All four volumes contain identical kernels and differ only in /boot/mode.
 pub fn test_modes(ctx: *Context) {
     fixture(ctx)
     jihoop(ctx, ["build", "--offline", ctx.opt])
@@ -87,6 +87,8 @@ pub fn test_modes(ctx: *Context) {
     expect(volume(ctx, "out/hardware", efi, "hardware") == expected)
     media.prepare(ctx, "out/check", media.Verify)
     expect(volume(ctx, "out/check", efi, "verify") == expected)
+    media.prepare(ctx, "out/studio", media.Studio)
+    expect(volume(ctx, "out/studio", efi, "studio") == expected)
 }
 
 // An edit between EFI compilation and packing cannot change the source seen by :kernel.

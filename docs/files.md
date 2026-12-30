@@ -7,7 +7,7 @@ in `EFI/BOOT`. The [UEFI loader](../src/boot/uefi.jhp) reads the archive
 from the same volume as the kernel before it exits boot services.
 The [RAM filesystem](../src/fs/ramfs.jhp) then owns the guest's directory
 tree. Files written by one program are visible to later programs in the
-same boot. Rebooting discards all changes.
+same boot. Only [studio mode](studio.md) restores a saved `/work` on reboot.
 
 ## Add a file
 
@@ -37,7 +37,7 @@ It writes `/rebuilt.efi`. A background rebuild with `:bg :kernel` writes
 `/boot/original.efi`. The test volume sets `/boot/mode` to `verify`.
 Interactive volumes use `interactive`. The [USB build](usb.md) selects
 `hardware` to run the comparison at startup and keep accepting input.
-All three modes run the same kernel. These files
+The `studio` archive enables a separate workspace disk. All four modes run the same kernel. These files
 follow the ordinary RAM filesystem rules, so this is a reproducibility
 check for trusted inputs.
 
