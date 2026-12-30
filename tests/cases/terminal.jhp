@@ -113,3 +113,15 @@ pub fn test_transcript() {
     expect_equal(capture.text(&b), "other")
     expect(!b.truncated)
 }
+
+// Hangul reaches a raw-mode reader as UTF-8 without exposing key tokens.
+pub fn test_hangul() {
+    var q = zeroed(keys.Keys)
+    var out = zeroed([4]u8)
+    for ch in "한\x1b[D글" { keys.serial(&q, ch) }
+    for expected in ["한", "\x1b[D", "글"] {
+        expect_equal(tty.read_key(&q, out[..]), 3)
+        expect_equal(str(out[..3]), expected)
+    }
+    expect_equal(tty.read_key(&q, out[..]), 0)
+}

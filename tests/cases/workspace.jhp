@@ -555,3 +555,32 @@ pub fn test_destinations(ctx: *Context) {
         expect_equal(line.text(&l), step[1])
     }
 }
+
+// Keep whole characters on both sides of the caret, even when replacing
+// a composing syllable in a line with exactly 512 bytes.
+pub fn test_syllables() {
+    var l = zeroed(line.Line)
+    expect(line.insert(&l, "한글!"))
+    line.edit(&l, keys.LEFT)
+    line.edit(&l, keys.LEFT)
+    expect_equal(l.cursor, 3)
+    line.edit(&l, keys.DELETE)
+    expect_equal(line.text(&l), "한!")
+    line.edit(&l, 127)
+    expect_equal(line.text(&l), "!")
+    expect(line.insert(&l, "ㄱ"))
+    expect(!line.replace(&l, 2, "가"))
+    expect(line.replace(&l, 3, "가나"))
+    expect_equal(line.text(&l), "가나!")
+    line.edit(&l, keys.HOME)
+    line.edit(&l, keys.RIGHT)
+    expect_equal(l.cursor, 3)
+    for i in 0..line.WIDTH - 7 { line.edit(&l, 'a') }
+    expect_equal(line.text(&l).len, line.WIDTH)
+    line.edit(&l, keys.RIGHT)
+    expect(!line.replace(&l, 3, "나다"))
+    expect(line.replace(&l, 3, "난"))
+    let text = line.text(&l)
+    expect_equal(text.len, line.WIDTH)
+    if text.len >= 4 { expect_equal(text[text.len - 4..], "난!") }
+}

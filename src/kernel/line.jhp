@@ -3,6 +3,7 @@
 import std.bytes { copy_into, move_within }
 import std.repl as prompt
 import "../drivers/keys.jhp" as keys
+import "../text.jhp" as cells
 
 pub const WIDTH = 512
 pub const DEPTH = prompt.HISTORY_LIMIT
@@ -20,13 +21,22 @@ pub fn text(l: *Line) -> str {
 }
 
 pub fn insert(l: *Line, chars: str) -> bool {
+    replace(l, 0, chars)
+}
+
+// A composition can replace the character immediately before the caret.
+// Check the resulting size up front so even a full line can be recomposed.
+pub fn replace(l: *Line, remove: i64, chars: str) -> bool {
     let pos = l.cursor
     let end = l.len
-    if pos < 0 || pos > end || chars.len > l.bytes.len - end { return false }
-    if !move_within(l.bytes[..], pos + chars.len, pos, end - pos) { return false }
-    if pos > l.bytes.len || !copy_into(l.bytes[pos..], chars) { return false }
-    l.len += chars.len
-    l.cursor += chars.len
+    if remove < 0 || remove > pos || pos > end || end > l.bytes.len ||
+        chars.len > l.bytes.len - end + remove { return false }
+    let first = pos - remove
+    if !cells.boundary(text(l), first) || !cells.boundary(text(l), pos) { return false }
+    if !move_within(l.bytes[..], first + chars.len, pos, end - pos) { return false }
+    if first < 0 || first > l.bytes.len || !copy_into(l.bytes[first..], chars) { return false }
+    l.len += chars.len - remove
+    l.cursor = first + chars.len
     true
 }
 
@@ -42,10 +52,10 @@ pub fn edit(l: *Line, ch: u8) {
     let pos = l.cursor
     if ch == keys.HOME || ch == 1 { l.cursor = 0 }
     else if ch == keys.END || ch == 5 { l.cursor = l.len }
-    else if ch == keys.LEFT || ch == 2 { if pos > 0 { l.cursor -= 1 } }
-    else if ch == keys.RIGHT || ch == 6 { if pos < l.len { l.cursor += 1 } }
-    else if ch == keys.DELETE { erase(l, pos, pos + 1) }
-    else if ch == 8 || ch == 127 { erase(l, pos - 1, pos) }
+    else if ch == keys.LEFT || ch == 2 { l.cursor = cells.previous(text(l), pos) }
+    else if ch == keys.RIGHT || ch == 6 { l.cursor = cells.next(text(l), pos) }
+    else if ch == keys.DELETE { erase(l, pos, cells.next(text(l), pos)) }
+    else if ch == 8 || ch == 127 { erase(l, cells.previous(text(l), pos), pos) }
     else if ch == 21 { erase(l, 0, pos) } // Ctrl+U
     else if ch == 11 { erase(l, pos, l.len) } // Ctrl+K
     else if ch == 23 { // Ctrl+W

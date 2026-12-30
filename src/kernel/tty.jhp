@@ -52,6 +52,14 @@ pub fn control(m: *Mode, op: i64, data: *u8, rows: i64, cols: i64) -> i64 {
 
 // Navigation keys have already been decoded from PS/2, USB or serial.
 // Return the same byte sequences to a raw reader on every input device.
+pub fn read_key(q: *keys.Keys, out: [var]u8) -> i64 {
+    let ch = keys.pop(q)
+    if ch != keys.TEXT { return encode(ch, out) }
+    let text = keys.text(q)
+    if !copy_into(out, text) { return 0 }
+    text.len
+}
+
 pub fn encode(ch: u8, out: [var]u8) -> i64 {
     if ch == 0 || out.len == 0 { return 0 }
     if ch < 128 {
