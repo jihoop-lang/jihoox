@@ -1,0 +1,116 @@
+// One Tab request owns its names, hints and imported source in the
+// caller's arena. Nothing borrowed from the editor survives the call.
+import std.arena { Arena, alloc_one, alloc_slice }
+import std.directory { Dir, open_dir, next_file, close_dir }
+import std.file as file
+import std.repl as repl
+import std.slice { clone }
+import std.string { to_c, view }
+import libjihoop.platform { os_file_info, OS_REGULAR }
+
+const MAX_BYTES = 1048576
+const MAX_PATH = 4096
+
+struct Module { path: str, source: str }
+
+struct Lookup {
+    mem: *Arena
+    parent: str
+    library: str
+    // std.repl visits at most 16 modules, trying a target sibling first.
+    cache: [32]Module
+    count: i64
+    remaining: i64
+    truncated: bool
+}
+
+fn joined(mem: *Arena, base: str, leaf: str) -> *u8 {
+    if leaf.len == 0 || base.len > MAX_PATH || leaf.len > MAX_PATH - base.len { return null }
+    to_c(mem, format(mem, f"{base}{leaf}"))
+}
+
+// Charge the whole file before reading it, including a failed read. A
+// replacement or growth between stat and read cannot enlarge the budget.
+fn read(l: *Lookup, path: *u8) -> str {
+    let info = os_file_info(path, true)
+    if info.status != 0 || info.kind != OS_REGULAR || info.size <= 0 { return "" }
+    if info.size > l.remaining { l.truncated = true; return "" }
+    l.remaining -= info.size
+    let data = file.read(l.mem, path, info.size)
+    if data == null || data.len != info.size { l.truncated = true; return "" }
+    str(view(data))
+}
+
+fn load(l: *Lookup, name: str) -> str {
+    if name.len == 0 || l.truncated { return "" }
+    let path = if name[0] == '@' { joined(l.mem, l.library, name[1..]) }
+        else { joined(l.mem, if name[0] == '/' { "" } else { l.parent }, name) }
+    if path == null { l.truncated = true; return "" }
+    let full = str(path)
+    let n = l.count
+    if n < 0 || n >= l.cache.len { l.truncated = true; return "" }
+    for i in 0..n {
+        let old = l.cache[i]
+        if old.path == full { return old.source }
+    }
+    let source = read(l, path)
+    l.cache[n] = Module { path: full, source }
+    l.count += 1
+    source
+}
+
+// next_file reuses one name buffer on Jihoox. Save each candidate before
+// advancing, and stop even if a huge directory has no Jihoop files.
+fn scan(mem: *Arena, dir: *Dir, names: [var]str) -> i64 {
+    var count = 0
+    for i in 0..512 {
+        let raw = next_file(dir)
+        if raw == null { return count }
+        let name = str(raw)
+        if dir.file_type == 4 || name.len <= 4 || name[name.len - 4..] != ".jhp" { continue }
+        if count < 0 || count >= names.len { return names.len + 1 }
+        names[count] = str(clone(u8, mem, name))
+        count += 1
+    }
+    names.len + 1
+}
+
+fn list(l: *Lookup, root: str, names: [var]str) -> i64 {
+    let path = joined(l.mem, l.library, root)
+    if path == null { return -1 }
+    let dir = open_dir(l.mem, path)
+    let count = scan(l.mem, dir, names)
+    if close_dir(dir) == 0 { count } else { -1 }
+}
+
+// A staged library tree can be queried on the host before packing it.
+// library is a directory prefix, including the trailing slash.
+pub fn code_in(mem: *Arena, library: str, path: str, source: str, cursor: i64) -> repl.Completion {
+    let l = alloc_one(Lookup, mem)
+    l.mem = mem
+    l.library = library
+    l.remaining = MAX_BYTES
+    for i, ch in path { if ch == '/' { l.parent = path[..i + 1] } }
+    let names = alloc_slice(str, mem, 128)
+    var edit = repl.complete(source, cursor, names, "jihoox",
+        fn name => load(l, name), fn(root, dst) => list(l, root, dst))
+    // The compiler can return slices of the open file. Keep them stable
+    // while the caller edits that very same buffer or pages the choices.
+    for i, name in edit.names {
+        if i < names.len { names[i] = str(clone(u8, mem, name)) }
+    }
+    if l.truncated {
+        edit.truncated = true
+        edit.insert = ""
+        edit.skip = 0
+        edit.hint = ""
+    } else {
+        if edit.insert.len != 0 { edit.insert = str(clone(u8, mem, edit.insert)) }
+        if edit.hint.len != 0 { edit.hint = str(clone(u8, mem, edit.hint)) }
+    }
+    edit
+}
+
+pub fn code(mem: *Arena, path: str, source: str, cursor: i64) -> repl.Completion {
+    code_in(mem, "/lib/", path, source, cursor)
+}
