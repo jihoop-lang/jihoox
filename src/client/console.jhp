@@ -62,13 +62,13 @@ fn show(op: i64, before: *line.Line, l: *line.Line, history: *line.History) -> b
     syscall(api.NR_CONSOLE, op, &packet, size_of(api.Header) + last + old.len) == 0
 }
 
-pub fn changed(before: *line.Line, after: *line.Line) {
-    show(api.CHANGED, before, after, null);
+pub fn changed(before: *line.Line, after: *line.Line) -> bool {
+    show(api.CHANGED, before, after, null)
 }
 
 // Submit a line, including a newline on COM1. Only edit updates history.
-pub fn finish(l: *line.Line, history: *line.History) {
-    show(api.FINISH, null, l, history);
+pub fn finish(l: *line.Line, history: *line.History) -> bool {
+    show(api.FINISH, null, l, history)
 }
 
 fn update(l: *line.Line, history: *line.History, ch: u8, input: str) {
@@ -83,34 +83,39 @@ fn update(l: *line.Line, history: *line.History, ch: u8, input: str) {
 
 // Set raw mode before entering. Tab and Ctrl+L return an unfinished
 // shell line to the caller. A null history is a plain confirmation prompt.
+// Zero reports a failed console operation. Ctrl+D cancels just one draft.
 pub fn edit(l: *line.Line, history: *line.History) -> u8 {
-    if !show(api.DRAFT, null, l, history) { return 4 }
+    if !show(api.DRAFT, null, l, history) { return 0 }
     var reading = false
     while true {
         var raw = zeroed([4]u8)
         let n = terminal.read_input(0, &raw[0], raw.len)
         if n <= 0 || n > raw.len {
-            finish(l, history)
+            // Leave the unfinished draft for teardown. Committing it here
+            // would classify a broken input stream as a working shell.
             if history != null { line.cancel(history) }
-            return 4
+            return 0
         }
         let input = str(raw[..n])
         let ch = keys.decode(input)
         if ch == 0 { continue }
         if ch == keys.PAGE_UP || ch == keys.PAGE_DOWN {
             reading = syscall(api.NR_CONSOLE, api.PAGE, (ch == keys.PAGE_UP) as i64) == 1
-            if !reading { show(api.DRAFT, null, l, history); }
+            if !reading && !show(api.DRAFT, null, l, history) { return 0 }
             continue
         }
         if reading {
             syscall(api.NR_CONSOLE, api.RESUME);
             reading = false
-            if ch == 27 { show(api.DRAFT, null, l, history); continue }
+            if ch == 27 {
+                if !show(api.DRAFT, null, l, history) { return 0 }
+                continue
+            }
         }
         var before = *l
         if !line.compose(l, ch) {
             if ch == 27 || ch == 3 || ch == 4 || ch == 10 {
-                finish(l, history)
+                if !finish(l, history) { return 0 }
                 if history != null {
                     if ch == 10 { line.remember(history, l) }
                     else { line.cancel(history) }
@@ -120,6 +125,6 @@ pub fn edit(l: *line.Line, history: *line.History) -> u8 {
             if history != null && (ch == 9 || ch == 12) { return ch }
             update(l, history, ch, input)
         }
-        show(api.DRAFT, &before, l, history);
+        if !show(api.DRAFT, &before, l, history) { return 0 }
     }
 }

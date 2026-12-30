@@ -10,6 +10,7 @@ import std.testing { expect, expect_equal, fail }
 import std.file as file
 import std.process as process
 import "../../tools/media.jhp" as media
+import "../../tools/pack.jhp" as pack
 
 struct Session {
     child: process.Child
@@ -265,6 +266,8 @@ fn project(ctx: *Context, vm: *Session) -> bool {
 fn files(ctx: *Context, vm: *Session) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
     if !serial(ctx, vm, [
+            [":inspect /bin/shell\r", "services: console files\n"],
+            [":run /bin/shell\r", "The workspace shell is started by init."],
             [":help\r", "Quick reference"], [":help ed\t\r", "Ctrl+G go to line"],
             [":help projects\r", ":test demo"],
             [":find greet.jhp\r", "1  /examples/greet.jhp"],
@@ -316,7 +319,7 @@ fn editor(ctx: *Context, vm: *Session) -> bool {
     send(ctx, vm, "y\r")
 }
 
-type Script = Keyboard | Jobs | Project | Files | Editor | Korean | Isolation | Save | Restore | Recover | Offline
+type Script = Keyboard | Jobs | Project | Files | Editor | Korean | Isolation | Shell | Save | Restore | Recover | Offline
 
 fn persistence(ctx: *Context, vm: *Session, script: Script) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
@@ -377,7 +380,7 @@ fn run_session(ctx: *Context, devices: media.Devices, script: Script, esp: str, 
         command(ctx, media.studio(ctx, esp, disk, ["-display", "none"]))
     } else if studio {
         command(ctx, media.studio(ctx, esp, disk, ["-display", "none", "-vga", "none"]))
-    } else if script == Editor || script == Korean {
+    } else if script == Editor || script == Korean || script == Shell {
         command(ctx, media.machine(ctx, esp, "512M", ["-display", "none"]))
     } else if script != Keyboard {
         command(ctx, media.machine(ctx, esp, "512M", ["-display", "none", "-vga", "none"]))
@@ -403,6 +406,7 @@ fn run_session(ctx: *Context, devices: media.Devices, script: Script, esp: str, 
     os_close(cmd.stdout)
     let passed = if studio { persistence(ctx, &vm, script) }
     else if script == Isolation { isolation(ctx, &vm) }
+    else if script == Shell { restart(ctx, &vm) }
     else if script == Editor { editor(ctx, &vm) }
     else if script == Korean { korean(ctx, &vm) }
     else if script == Files { files(ctx, &vm) }
@@ -568,4 +572,30 @@ pub fn test_isolation(ctx: *Context) {
     media.prepare_from(ctx, esp, media.Studio, input)
     work.prepare(ctx, disk)
     run_session(ctx, media.Ps2, Isolation, esp, disk, format(ctx.mem, f"{ctx.tmp}/fault.log"))
+}
+
+fn restart(ctx: *Context, vm: *Session) -> bool {
+    if !await_text(ctx, vm, "jihoox> ") { return false }
+    vm.waiting = "restarted shell after an invalid opcode"
+    if !contains(vm.log, "Exception 6 RIP ") || !contains(vm.log, "Starting a fresh session.") { return false }
+    if !serial(ctx, vm, [
+            [":jobs\r", "   Running"],
+            [":kill \t\r", "exited with 137"],
+            [":cat /tmp/booted\r", "first\njihoox> "],
+            [":run /bin/shell -- Restored\r", "Hello from Restored"],
+            [":run /tmp/original\r", "The workspace shell is started by init."],
+            ["6*7\r", "\n42\njihoox> "],
+            [":shutdown\r", "[y/N] "]]) { return false }
+    send(ctx, vm, "y\r")
+}
+
+// A fault in the shell must preserve running jobs and RAM files. An
+// executable occupying its former pathname must not inherit its channel.
+pub fn test_shell(ctx: *Context) {
+    let entry = read(ctx, "tests/fixtures/shell_fault.jhp")
+    pack.snapshot(ctx, "src", format(ctx.mem, f"{ctx.tmp}/src"))
+    pack.snapshot(ctx, "root", format(ctx.mem, f"{ctx.tmp}/root"))
+    cd(ctx, ctx.tmp)
+    replace_file(ctx, "src/client/shell.jhp", entry)
+    boot(ctx, media.Ps2, Shell)
 }

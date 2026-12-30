@@ -202,7 +202,9 @@ fn service(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, core: i
         if p.pid != k.foreground || !user.attached(p) { return -13 }
         if nr == NR_CONSOLE {
             if k.screen.owner != 0 { return -16 }
-            return console.call(&k.prompt, terminal.output(&k.log), p.pid, user.memory(p), f.rdi, f.rsi, f.rdx, f.r10)
+            let result = console.call(&k.prompt, terminal.output(&k.log), p.pid, user.memory(p), f.rdi, f.rsi, f.rdx, f.r10)
+            if result == 0 && f.rdi == FINISH_LINE { shell_submitted(k, p.pid) }
+            return result
         }
         if f.rdi == screen_api.OPEN && k.prompt.owner != 0 { return -16 }
         return screen.call(&k.screen, display(k), p.pid, user.memory(p), f.rdi, f.rsi, f.rdx)

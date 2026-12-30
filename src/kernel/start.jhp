@@ -9,7 +9,7 @@ import "../process/compat.jhp" as compat
 import "../process/services.jhp" as services
 import "../process/request.jhp" as request
 import "../api/screen.jhp" as screen_api
-import "../api/console.jhp" { NR_CONSOLE }
+import "../api/console.jhp" { NR_CONSOLE, FINISH as FINISH_LINE }
 import "screen.jhp" as screen
 import "../ui/bindings.jhp" as bindings
 import "../api/shell.jhp" as shell

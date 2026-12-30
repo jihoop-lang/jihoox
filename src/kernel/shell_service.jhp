@@ -20,6 +20,7 @@ fn shell_call(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, retr
         }
         return channel.snapshot(user.memory(p), f.rsi, &snapshot)
     }
+    if k.prompt.owner == p.pid { return -16 }
     let result = channel.post(q, user.memory(p), t.process, op, f.rsi, f.rdx)
     if result != 0 { return result }
     sched.block(t, sched.Workspace, p.pid, 0)
@@ -27,13 +28,21 @@ fn shell_call(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, retr
     0
 }
 
-// Init runs one command at a time. The shell is asleep during interactive
-// input, even while another program borrows the separate job channel.
-fn serve(k: *Kernel, w: *Workspace, op: i64, text: str) -> i64 {
+// Only a completed prompt counts as a successful launch. An image
+// faulting in its own startup requests must still reach recovery.
+fn shell_submitted(k: *Kernel, pid: i64) {
+    let w = k.workspace
+    if w == null || w.owner != pid { return }
+    w.served = true
     if w.overview {
         fb.title(&k.log.console, "Workspace", w.devices)
         w.overview = false
     }
+}
+
+// Init runs one command at a time. The shell is asleep during interactive
+// input, even while another program borrows the separate job channel.
+fn serve(k: *Kernel, w: *Workspace, op: i64, text: str) -> i64 {
     if op == shell.COMMAND { command(k, w, commands.parse(text)); return 0 }
     if op == shell.CHECK { return run_input(k, ["/bin/jihoop", "repl", "--check", "--en"], text) }
     if op == shell.EVAL { return run_input(k, ["/bin/jihoop", "eval", "--en", "-"], text) }
@@ -47,7 +56,6 @@ fn answer_shell(k: *Kernel, w: *Workspace) -> () {
     k.waiting = 0
     q.status = serve(k, w, q.operation, channel.text(q))
     q.complete = true
-    w.served = true
     sched.wake(&k.queue, q.slot, sched.Workspace, w.owner, 1);
     k.waiting = w.owner
     k.foreground = w.owner

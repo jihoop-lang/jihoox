@@ -1,0 +1,228 @@
+// The interactive shell runs in its own address space. Only init may
+// launch it with the private command channel. Evaluated programs execute
+// in fresh processes and never inherit this channel or the shell's memory.
+import std.arena { Arena, alloc_one, alloc_slice, arena, reset_arena, release }
+import std.repl as repl
+import std.string { to_c }
+import std.terminal as terminal
+import "../api/shell.jhp" as api
+import "../text.jhp" as cells
+import "../ui/session.jhp" as session
+import "../ui/line.jhp" as line
+import "commands.jhp" as commands
+import "console.jhp" as console
+import "file.jhp" as file
+
+struct Workspace {
+    temp: *Arena
+    state: session.Session
+    history: line.History
+    input: line.Line
+    matches: commands.Matches
+    jobs: api.Snapshot
+}
+
+fn note(text: str) { console.styled(text, console.MUTED) }
+fn problem(text: str) { console.styled(text, console.ERROR) }
+
+include "help.jhp"
+
+fn issue(w: *Workspace, op: i64, text: str) -> i64 {
+    let data = to_c(w.temp, text)
+    if data == null { return -22 }
+    syscall(api.NR_SHELL, op, data, text.len)
+}
+
+// Job names and PIDs must describe the same instant. Keep the snapshot
+// alive until all completion and declaration checks have finished.
+fn refresh(w: *Workspace) -> bool {
+    if syscall(api.NR_SHELL, api.JOBS, &w.jobs) != 0 { return false }
+    for i in 0..w.jobs.jobs.len {
+        let job = &w.jobs.jobs[i]
+        let n = job.size
+        let m = &w.matches
+        if n < 0 || n > job.name.len || i >= m.jobs.len || i >= m.live.len { return false }
+        m.jobs[i] = job.pid
+        m.live[i] = str(job.name[..n])
+    }
+    true
+}
+
+fn evaluate(w: *Workspace, code: str, loaded: bool) {
+    let s = &w.state
+    if code.len == 0 { return }
+    if !loaded && session.local_var(s, code) {
+        note("Keep var in one block. Try { var n = 1; n += 1; n }\n")
+        return
+    }
+    if !refresh(w) { problem("Cannot read the current job list.\n"); return }
+    let submission = commands.prepare(w.temp, s, code, loaded, w.matches.live[..])
+    if submission.error.len > 0 { problem(submission.error); return }
+    let source = submission.source
+    if s.type_only {
+        issue(w, api.TYPE, source);
+        return
+    }
+    let kind = issue(w, api.CHECK, source)
+    if kind == 0 {
+        if !session.commit(s) { problem("Session full. Use :save and :reset.\n"); return }
+        if loaded { note("Declarations loaded.\n") }
+        else { note("Defined.\n") }
+    } else if kind == repl.EXPRESSION {
+        if loaded { problem("Use :run for a program. :load takes declarations only.\n") }
+        else { issue(w, api.EVAL, source); }
+    } else if loaded {
+        note("For a program with main, use :run instead.\n")
+    } else if repl.binding(code) {
+        note("A single let is stored as const. For runtime values use { let x = ...; x }.\n")
+    }
+}
+
+fn declarations(w: *Workspace, name: str, arg: str) {
+    let s = &w.state
+    if arg == "" { problem("Enter a file name after the command.\n"); return }
+    let path = if arg.len > 0 && arg[0] == '/' { arg } else { format(w.temp, f"/{arg}") }
+    if name == ":save" {
+        let code = session.saved(s)
+        if code.len == 0 { note("No declarations to save.\n"); return }
+        let result = file.save(path, false, "", code)
+        if result == 0 { note("Saved in RAM.\n") }
+        else if result == -11 { problem("File exists. Choose another name or use :edit.\n") }
+        else { problem("Cannot create this file.\n") }
+        return
+    }
+    let bytes = alloc_slice(u8, w.temp, 65536)
+    let size = file.read(path, bytes)
+    if size == -27 { problem("File is larger than 64 KiB.\n"); return }
+    if size < 0 || size > bytes.len { problem("File not found.\n"); return }
+    let text = str(bytes[..size])
+    for byte in text {
+        if byte < 32 && byte != 9 && byte != 10 && byte != 13 {
+            problem("This is not a text file.\n")
+            return
+        }
+    }
+    evaluate(w, session.left(text), true)
+    session.cancel(s)
+}
+
+fn command(w: *Workspace, cmd: commands.Command, raw: str) {
+    let s = &w.state
+    let name = cmd.name
+    if name == ":help" { help(cmd.arg); return }
+    if name == ":save" || name == ":load" { declarations(w, name, cmd.arg); return }
+    if name != ":begin" && name != ":undo" && name != ":reset" && name != ":show" && name != ":clear" {
+        if issue(w, api.COMMAND, raw) != 0 { problem("Cannot submit command.\n") }
+        return
+    }
+    if cmd.arg.len > 0 { problem("Unexpected argument. Try :help.\n"); return }
+    if name == ":clear" { console.clear() }
+    else if name == ":begin" { session.begin(s) }
+    else if name == ":show" {
+        let code = session.saved(s)
+        if code.len == 0 { note("No saved declarations.\n") }
+        else { print(code) }
+    } else if name == ":undo" {
+        if session.undo(s) { note("Removed the last declaration.\n") }
+        else { note("Nothing to undo.\n") }
+    } else if name == ":reset" { session.reset(s); note("Session cleared.\n") }
+}
+
+fn submit(w: *Workspace, raw: str) {
+    let s = &w.state
+    let pending = session.editing(s)
+    var text = raw
+    let start = session.left(raw)
+    if start.len > 0 && start[0] == ':' && session.commands(s) {
+        let cmd = commands.parse(start)
+        if cmd.name == ":cancel" && cmd.arg.len == 0 { session.cancel(s); return }
+        if cmd.name == ":end" && cmd.arg.len == 0 && pending {
+            evaluate(w, session.draft(s), false)
+            session.cancel(s)
+            return
+        }
+        if pending { note("Use :end to submit or Esc to cancel.\n"); return }
+        if cmd.name != ":type" { command(w, cmd, start); return }
+        if cmd.arg.len == 0 { note("Try :type 6 * 7\n"); return }
+        s.type_only = true
+        text = cmd.arg
+    }
+    if !session.append(s, text) {
+        problem("Input too large. Cancelled this submission.\n")
+    } else {
+        if session.more(s) { return }
+        evaluate(w, session.draft(s), false)
+    }
+    session.cancel(s)
+}
+
+fn prompt(w: *Workspace) {
+    if console.partial() { print("\n") }
+    if session.editing(&w.state) { console.styled("    ... ", console.RUN) }
+    else { console.styled("jihoox> ", console.OKAY) }
+}
+
+fn read_input(w: *Workspace) -> u8 {
+    let input = &w.input
+    *input = zeroed(line.Line)
+    w.history.lines = session.scanner(&w.state)
+    prompt(w)
+    while true {
+        let ch = console.edit(input, &w.history)
+        if ch != 9 && ch != 12 { return ch }
+        var before = *input
+        if ch == 9 {
+            reset_arena(w.temp)
+            if !refresh(w) { return 0 }
+            commands.complete(w.temp, &w.state, input, &w.matches)
+            if w.matches.count == 0 && w.matches.hint.len == 0 && !w.matches.truncated {
+                if !console.changed(&before, input) { return 0 }
+                continue
+            }
+            if !console.finish(input, &w.history) { return 0 }
+            if w.matches.hint.len > 0 {
+                console.styled(w.matches.hint, console.VALUE)
+                if w.matches.count != 0 || w.matches.truncated { print("\n") }
+            }
+            var used = 0
+            let width = console.width()
+            for i in 0..w.matches.count {
+                if i >= w.matches.items.len { break }
+                let item = w.matches.items[i]
+                note(repl.choice_gap(&used, cells.width(item.name) + (item.directory as i64), width, "\n"))
+                note(item.name)
+                if item.directory { note("/") }
+            }
+            if w.matches.truncated {
+                note(repl.choice_gap(&used, 3, width, "\n"))
+                note("...")
+            }
+            print("\n")
+        } else {
+            console.clear()
+        }
+        before = zeroed(line.Line)
+        prompt(w)
+        if !console.changed(&before, input) { return 0 }
+    }
+}
+
+pub fn run() -> i64 {
+    let mem = arena()
+    defer release(mem)
+    let w = alloc_one(Workspace, mem)
+    if !refresh(w) { println("The workspace shell is started by init."); return 1 }
+    let temp = arena()
+    defer release(temp)
+    w.temp = temp
+    var mode = zeroed(terminal.RawMode)
+    if terminal.raw(0, &mode) != 0 { return 1 }
+    while true {
+        reset_arena(temp)
+        let ch = read_input(w)
+        if ch == 0 { return 1 }
+        if ch == 10 { submit(w, line.text(&w.input)) }
+        else { session.cancel(&w.state) }
+    }
+    0
+}
