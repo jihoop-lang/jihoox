@@ -1,14 +1,47 @@
 import std.testing { expect, expect_equal }
+import std.hashmap
 import std.arena { arena, release, alloc_array, buffer }
 import std.string { append, view }
 import std.bytes { IntBuffer, format_int_text }
 import libjihoop.uefi as efi
 import libjihoop.platform { os_map, os_unmap }
 import "../../src/drivers/framebuffer.jhp" as fb
+import "../../src/drivers/hangul.jhp" as ko
 import "../../src/boot/info.jhp" { BootInfo, Screen }
 import "../../src/memory/layout.jhp" { VIDEO_BASE }
 import "../../src/memory/physical.jhp" as phys
 import "../../src/memory/video.jhp" as video
+
+fn hash_glyph(rows: [16]u32) -> i64 {
+    var h = 0
+    for row in rows { h = h * 31 + row as i64 }
+    h ^ (h >> 17)
+}
+
+fn same_glyph(a: [16]u32, b: [16]u32) -> bool = a == b
+
+// Every modern syllable and compatibility jamo has a distinct, nonempty mask at both sizes.
+pub fn test_hangul() {
+    let mem = arena()
+    defer release(mem)
+    let empty = zeroed([16]u32)
+    for large in [false, true] {
+        let seen = hashmap.new([16]u32, bool, mem, hash_glyph, same_glyph)
+        let limit = if large { 1 << 24 } else { 1 << 12 }
+        for i in 0..11223 {
+            let code = if i < 11172 { 0xac00 + i } else { 0x3131 + i - 11172 }
+            let mask = ko.bitmap(code, large)
+            expect(mask != empty)
+            expect(hashmap.put(seen, mask, true))
+            for y, row in mask {
+                expect(row as i64 < limit)
+                if !large && y >= 8 { expect_equal(row, 0u32) }
+            }
+        }
+        expect(ko.bitmap(0xd7a4, large) == empty)
+        expect(ko.bitmap(0x3130, large) == empty)
+    }
+}
 
 fn attach(info: *BootInfo, base: *u32, width: u32, height: u32, stride: u32) {
     info.screen = Screen {
