@@ -32,7 +32,7 @@ struct Panel {
     alternate: bool
     modified: bool
     shown: str
-    last: [80]u8
+    last: [120]u8
     last_size: i64
     cache: [22]SerialRow
     frame: CodeView
@@ -41,7 +41,7 @@ struct Panel {
     scroll: editor.Scroll
     saved_scroll: editor.Scroll
     prompt: edit_prompt.Prompt
-    feedback: [80]u8
+    feedback: [120]u8
     next: i64
 }
 
@@ -281,27 +281,37 @@ fn save_buffer(k: *Kernel, w: *Workspace, p: *Panel) -> bool {
     true
 }
 
+fn feedback(p: *Panel, at: i64, part: str) -> bool {
+    at >= 0 && at <= p.feedback.len && copy_into(p.feedback[at..], part)
+}
+
+struct SuggestionPage { bytes: i64, columns: i64 }
+
+fn offer_name(p: *Panel, page: *SuggestionPage, name: str, limit: i64) -> bool {
+    let shown = if cells.printable(name) { cells.prefix(name, limit) } else { "?" }
+    let width = cells.width(shown)
+    if page.bytes > 0 {
+        if page.columns + 2 + width > limit || !feedback(p, page.bytes, "  ") { return false }
+        page.bytes += 2
+        page.columns += 2
+    }
+    if !feedback(p, page.bytes, shown) { return false }
+    page.bytes += shown.len
+    page.columns += width
+    true
+}
+
 // Copy borrowed text before the editor next waits for input. Tab can
 // page through a long list without modifying the buffer or undo history.
 fn suggestions(p: *Panel, m: *commands.Matches, width: i64) {
-    let limit = if width > 8 && width < p.feedback.len { width } else { p.feedback.len - 1 }
+    let limit = if width > 8 && width < 80 { width } else { 79 }
     var i = if p.next >= 0 && p.next < m.count { p.next } else { 0 }
-    var size = 0
+    var page = zeroed(SuggestionPage)
     while i >= 0 && i < m.count && i < m.items.len {
-        let name = m.items[i].name
-        if size > 0 && size + 2 + name.len > limit - 4 { break }
-        if size > 0 && size <= p.feedback.len - 2 {
-            p.feedback[size] = ' '
-            p.feedback[size + 1] = ' '
-            size += 2
-        }
-        for ch in name {
-            if size < 0 || size >= limit - 4 || size >= p.feedback.len { break }
-            p.feedback[size] = ch
-            size += 1
-        }
+        if !offer_name(p, &page, m.items[i].name, limit - 4) { break }
         i += 1
     }
+    var size = page.bytes
     p.next = if i < m.count { i } else { 0 }
     if size >= 0 && size <= p.feedback.len - 4 && (p.next != 0 || m.truncated) {
         copy_into(p.feedback[size..], " ...");
@@ -319,9 +329,9 @@ fn editor_tab(k: *Kernel, w: *Workspace, p: *Panel) {
     } else if edit.insert.len != 0 || edit.skip != 0 {
         if !editor.complete(b, edit.insert, edit.skip) { p.message = "Completion does not fit." }
     } else if edit.hint.len > 0 {
-        let n = if edit.hint.len < p.feedback.len { edit.hint.len } else { p.feedback.len - 1 }
-        if n >= 0 && n <= p.feedback.len && n <= edit.hint.len {
-            copy_into(p.feedback[..], edit.hint[..n]);
+        let shown = cells.prefix(edit.hint, 79)
+        let n = shown.len
+        if n >= 0 && n <= p.feedback.len && cells.printable(shown) && copy_into(p.feedback[..], shown) {
             p.message = str(p.feedback[..n])
         }
     } else if m.count > 0 {
@@ -329,6 +339,14 @@ fn editor_tab(k: *Kernel, w: *Workspace, p: *Panel) {
         return
     } else { p.message = "No matching name." }
     p.next = 0
+}
+
+fn insert_panel(p: *Panel, b: *editor.Buffer, remove: i64, value: str) -> bool {
+    if edit_prompt.active(&p.prompt) { return edit_prompt.insert_text(&p.prompt, b, remove, value) }
+    edit_prompt.key(&p.prompt, b, keys.TEXT); // Dismiss a previous match.
+    if editor.insert_text(b, remove, value) { return true }
+    p.message = "Buffer full. Remove text to continue."
+    false
 }
 
 fn edit_file(k: *Kernel, w: *Workspace, file: edit_target.Target) {
@@ -340,7 +358,7 @@ fn edit_file(k: *Kernel, w: *Workspace, file: edit_target.Target) {
         return
     }
     if !editor.load(b, str(fs.file(k.disk, path)), file.exists, !edit_target.source(path)) {
-        problem(log, "The editor supports ASCII text with LF line endings up to 64 KiB.\n")
+        problem(log, "Use ASCII or Hangul with tabs and LF line endings, up to 64 KiB.\n")
         return
     }
     if file.location != "" && !editor.go_to(b, file.location) {
@@ -361,6 +379,10 @@ fn edit_file(k: *Kernel, w: *Workspace, file: edit_target.Target) {
         if p.confirm {
             if ch == 'y' || ch == 'Y' { break }
             p.confirm = false
+            continue
+        }
+        if ch == keys.TEXT {
+            insert_panel(&p, b, 0, keys.text(&k.input));
             continue
         }
         let asking = edit_prompt.active(&p.prompt)

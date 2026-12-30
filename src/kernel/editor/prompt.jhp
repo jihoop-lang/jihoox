@@ -99,6 +99,20 @@ fn edit(p: *Prompt, b: *ed.Buffer, ch: u8) {
     if p.mode == Finding && n != line.text(input).len { locate(p, b, AtCaret) }
 }
 
+// Input methods may replace a just-typed syllable with another of the
+// same byte length. Recompute the live match even when the size is stable.
+pub fn insert_text(p: *Prompt, b: *ed.Buffer, remove: i64, value: str) -> bool {
+    if p.mode == Writing || p.mode == Confirm { return false }
+    let input = if p.mode == Replacing { &p.replacement } else { &p.input }
+    if !cells.printable(value) || !line.replace(input, remove, value) {
+        p.message = "Cannot insert. Check the 512-byte limit or press Esc to cancel."
+        return false
+    }
+    p.message = ""
+    if p.mode == Finding { locate(p, b, AtCaret) }
+    true
+}
+
 // Consume the entire interaction, including the key that dismisses a
 // prompt. Esc may cancel a preview but must never also close the file.
 pub fn key(p: *Prompt, b: *ed.Buffer, ch: u8) -> bool {
@@ -106,6 +120,7 @@ pub fn key(p: *Prompt, b: *ed.Buffer, ch: u8) -> bool {
     let next = ch == 14
     let previous = ch == 16
     if p.mode == Writing {
+        let selected = p.highlight > 0
         p.highlight = 0
         if ch != 6 && ch != 7 && !next && !previous { return false }
         p.origin = ed.bookmark(b)
@@ -113,7 +128,8 @@ pub fn key(p: *Prompt, b: *ed.Buffer, ch: u8) -> bool {
         p.index = 0
         if next || previous {
             p.input = p.accepted
-            locate(p, b, if next { Next } else { Previous })
+            // After replacement the next match may start at this caret.
+            locate(p, b, if previous { Previous } else if selected { Next } else { AtCaret })
             if p.count == 0 { p.message = "No match. Ctrl+F starts a new search." }
         } else {
             p.input = zeroed(line.Line)
@@ -159,10 +175,13 @@ pub fn field(p: *Prompt, width: i64) -> Field {
         else if p.mode == Jump { "Go to: " } else { "Find: " }
     let text = line.text(input)
     let room = width - label.len
-    let left = if input.cursor < room { 0 } else { input.cursor - room + 1 }
-    let end = if left + room < text.len { left + room } else { text.len }
-    if left < 0 || end < left || end > text.len { return zeroed(Field) }
-    Field { label, text: text[left..end], caret: label.len + input.cursor - left }
+    let at = input.cursor
+    if at < 0 || at > text.len || !cells.boundary(text, at) { return zeroed(Field) }
+    let reserve = if room >= 2 && at < text.len && text[at] >= 128 { 2 } else { 1 }
+    let before = cells.suffix(text[..at], room - reserve)
+    let left = at - before.len
+    if left < 0 || left > text.len { return zeroed(Field) }
+    Field { label, text: cells.prefix(text[left..], room), caret: label.len + cells.width(before) }
 }
 
 pub fn status(p: *Prompt, dst: [var]u8) -> str {
