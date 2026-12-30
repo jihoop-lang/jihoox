@@ -56,9 +56,9 @@ pub struct Console {
     private cells: [var]Cell
     private style: u8
     private caret: bool, private cx: i64, private cy: i64
-    private past: [var]Cell, private saved: [var]Cell
+    private transcript: [var]Cell
     private lines: i64, private first: i64, private offset: i64
-    private suspended: bool
+    private suspended: bool, private pending: bool
     private written: i64
 }
 
@@ -159,6 +159,44 @@ fn paint(c: *Console, col: i64, row: i64, cell: Cell) {
     }
 }
 
+// The transcript holds the visible rows and the preceding HISTORY rows.
+// first points at the top of the live output. Negative rows reach into
+// scrollback. Both the editor and Page Up draw only on the scanout grid.
+const HISTORY = 256
+
+fn row_start(c: *Console, row: i64) -> i64 {
+    let count = c.rows + HISTORY
+    var at = c.first + row
+    if at < 0 { at += count }
+    if at >= count { at -= count }
+    at * c.cols
+}
+
+fn record(c: *Console, col: i64, cell: Cell) {
+    let text = c.transcript
+    if text.len > 0 {
+        let at = row_start(c, c.row) + col
+        if at < 0 || at >= text.len { return }
+        text[at] = cell
+        if c.pending || c.suspended { return }
+    }
+    paint(c, col, c.row, cell)
+}
+
+fn scroll(c: *Console) {
+    c.first += 1
+    if c.first == c.rows + HISTORY { c.first = 0 }
+    if c.lines < HISTORY { c.lines += 1 }
+    if c.offset > 0 && c.offset < c.lines { c.offset += 1 }
+    let first = row_start(c, c.rows - 1)
+    let end = first + c.cols
+    let text = c.transcript
+    if first >= 0 && first <= end && end <= text.len {
+        for i in first..end { text[i] = zeroed(Cell) }
+    }
+    c.pending = true
+}
+
 fn newline(c: *Console) {
     c.written += 1
     c.col = 0
@@ -168,8 +206,8 @@ fn newline(c: *Console) {
         c.row = c.rows
         return
     }
-    archive_row(c)
-    // Move from the top down so each source row survives until consumed.
+    if c.transcript.len > 0 { scroll(c); return }
+    // Only the grid fit in memory. Consume each row before overwriting it.
     for row in 0..c.rows {
         for col in 0..c.cols {
             let src = (row + 1) * c.cols + col
@@ -191,7 +229,7 @@ fn highlight(c: *Console, byte: u8) {
     if tag == "[panic]" || tag == "[fail]" { style = ERROR }
     else if tag == "[run]" { style = RUN }
     else if tag != "[ok]" { return }
-    for col, ch in tag { paint(c, col, c.row, Cell { byte: ch, style }) }
+    for col, ch in tag { record(c, col, Cell { byte: ch, style }) }
 }
 
 fn emit(c: *Console, byte: u8) {
@@ -201,13 +239,12 @@ fn emit(c: *Console, byte: u8) {
         box(c, c.left, c.top, c.cols * CELL * c.scale, c.rows * LINE * c.scale, PAPER)
     }
     let cell = if byte == ' ' && c.style != MATCH { zeroed(Cell) } else { Cell { byte, style: c.style } }
-    paint(c, c.col, c.row, cell)
+    record(c, c.col, cell)
     if c.style == PLAIN { highlight(c, byte) }
     c.col += 1
 }
 
-pub fn put(c: *Console, byte: u8) {
-    if c.screen.base == null { return }
+fn feed(c: *Console, byte: u8) {
     if byte == 10 { newline(c); return }
     if byte == 13 { c.col = 0; return }
     if byte == 8 {
@@ -227,13 +264,27 @@ pub fn put(c: *Console, byte: u8) {
     emit(c, if byte > 126 { '?' } else { byte })
 }
 
+// A write can scroll hundreds of lines. Keep every row in the ring but
+// repaint just the final view. A single put still appears immediately.
+fn flush(c: *Console) {
+    if c.pending && !c.suspended { viewport(c) }
+    c.pending = false
+}
+
+pub fn put(c: *Console, byte: u8) {
+    if c.screen.base == null { return }
+    feed(c, byte)
+    flush(c)
+}
+
 pub fn write(c: *Console, text: str) {
-    for byte in text { put(c, byte) }
+    if c.screen.base == null { return }
+    if c.transcript.len > 0 && text.len >= c.cells.len { c.pending = true }
+    for byte in text { feed(c, byte) }
+    flush(c)
 }
 
 // The upper strip stays put as the transcript scrolls.
-const HISTORY = 256
-
 pub fn title(c: *Console, name: str, status: str) {
     if c.top == 0 { return }
     let width = c.screen.width as i64
@@ -272,11 +323,7 @@ pub fn start(c: *Console, info: *BootInfo, pages: *phys.Allocator) {
     let bytes = n * size_of(Cell)
     let base = phys.alloc(pages, (bytes + phys.PAGE_SIZE - 1) / phys.PAGE_SIZE)
     if base == 0 { return }
-    let cells = slice_from(base as *Cell, n)
-    let size = c.cells.len
-    if size < 0 || size > cells.len { return }
-    c.saved = cells[..size]
-    c.past = cells[size..]
+    c.transcript = slice_from(base as *Cell, n)
 }
 
 pub fn styled(c: *Console, text: str, style: u8) {
@@ -288,18 +335,6 @@ pub fn styled(c: *Console, text: str, style: u8) {
 pub fn width(c: *Console) -> i64 { c.cols }
 pub fn height(c: *Console) -> i64 { c.rows }
 pub fn lines(c: *Console) -> i64 { c.written }
-
-fn archive_row(c: *Console) {
-    if c.past.len == 0 { return }
-    let start = c.first * c.cols
-    for i in 0..c.cols {
-        let at = start + i
-        if at < 0 || at >= c.past.len || i >= c.cells.len { return }
-        c.past[at] = c.cells[i]
-    }
-    c.first = (c.first + 1) & (HISTORY - 1)
-    if c.lines < HISTORY { c.lines += 1 }
-}
 
 // The caret occupies the gap below a glyph. It can move without changing
 // a character or reading any pixels back from the device.
@@ -321,29 +356,26 @@ pub fn caret(c: *Console, col: i64, row: i64) {
     underline(c, MINT)
 }
 
-// Save the live transcript for Page Up or a temporary full-screen view.
+// The live transcript remains in the ring, even if a program prints
+// while the user reviews earlier output.
 pub fn suspend(c: *Console) -> bool {
-    if c.suspended || c.cells.len == 0 || c.cells.len != c.saved.len { return false }
+    if c.suspended || c.transcript.len == 0 { return false }
     hide(c)
-    let saved = c.saved
-    for i, cell in c.cells {
-        if i >= saved.len { return false }
-        saved[i] = cell
-    }
     c.suspended = true
     true
 }
 
-fn viewport(c: *Console) {
-    for row in 0..c.rows {
-        let delta = row - c.offset
-        let source = if delta < 0 { c.past } else { c.saved }
-        let start = if delta < 0 { ((c.first + delta) & (HISTORY - 1)) * c.cols } else { delta * c.cols }
-        for col in 0..c.cols {
-            let at = start + col
-            if at >= 0 && at < source.len { paint(c, col, row, source[at]) }
-        }
+fn draw_row(c: *Console, row: i64, source: i64) {
+    let start = row_start(c, source)
+    let text = c.transcript
+    for col in 0..c.cols {
+        let at = start + col
+        if at >= 0 && at < text.len { paint(c, col, row, text[at]) }
     }
+}
+
+fn viewport(c: *Console) {
+    for row in 0..c.rows { draw_row(c, row, row - c.offset) }
 }
 
 pub fn resume(c: *Console) {
@@ -354,8 +386,7 @@ pub fn resume(c: *Console) {
     c.suspended = false
 }
 
-// Paint a clipped field on a temporary view. The transcript position,
-// saved cells and scrollback ring stay untouched.
+// Paint a clipped field without touching the transcript or its cursor.
 pub fn field(c: *Console, row: i64, col: i64, width: i64, text: str, style: u8) {
     let empty: str = ""
     colored_field(c, row, col, width, text, style, empty)
@@ -378,12 +409,7 @@ pub fn colored_field(c: *Console, row: i64, col: i64, width: i64, text: str, sty
 // at c.row is where the prompt will resume after the editor closes.
 pub fn tail(c: *Console, count: i64) {
     if !c.suspended || count < 1 || count > c.row || count > c.rows { return }
-    for i in 0..count {
-        for j in 0..c.cols {
-            let at = (c.row - count + i) * c.cols + j
-            if at >= 0 && at < c.saved.len { paint(c, j, c.rows - count + i, c.saved[at]) }
-        }
-    }
+    for i in 0..count { draw_row(c, c.rows - count + i, c.row - count + i) }
 }
 
 pub fn page(c: *Console, up: bool) -> bool {
@@ -403,6 +429,11 @@ pub fn clear(c: *Console) {
     box(c, c.left, c.top, c.cols * CELL * c.scale, c.rows * LINE * c.scale, PAPER)
     let cells = c.cells
     for i in 0..cells.len { cells[i] = zeroed(Cell) }
+    let text = c.transcript
+    if cells.len <= text.len {
+        for i in 0..cells.len { text[i] = zeroed(Cell) }
+    }
+    c.pending = false
     c.row = 0
     c.col = 0
     c.first = 0
@@ -439,8 +470,9 @@ pub fn colored_draft(c: *Console, text: str, cursor: i64, colors: []u8, suggesti
             if ghost >= 0 && ghost < suggestion.len { cell = Cell { byte: suggestion[ghost], style: GHOST } }
         }
         if i == 0 && first != 0 && room > 1 { cell = Cell { byte: '<', style: MUTED } }
-        paint(c, c.col + i, c.row, cell)
+        record(c, c.col + i, cell)
     }
+    flush(c)
     caret(c, c.col + cursor - first, c.row)
 }
 
@@ -449,12 +481,13 @@ pub fn finish(c: *Console, text: str) {
 }
 
 pub fn colored_finish(c: *Console, text: str, colors: []u8) {
+    if c.screen.base == null { return }
     resume(c)
     draft(c, "", 0)
     hide(c)
     for i, byte in text {
         c.style = if i < colors.len { colors[i] } else { PLAIN }
-        put(c, byte)
+        feed(c, byte)
     }
     c.style = PLAIN
     put(c, 10)

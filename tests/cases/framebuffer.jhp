@@ -1,5 +1,7 @@
 import std.testing { expect, expect_equal }
-import std.arena { arena, release, alloc_array }
+import std.arena { arena, release, alloc_array, buffer }
+import std.string { append, view }
+import std.bytes { IntBuffer, format_int_text }
 import libjihoop.uefi as efi
 import libjihoop.platform { os_map, os_unmap }
 import "../../src/drivers/framebuffer.jhp" as fb
@@ -388,4 +390,178 @@ pub fn test_match() {
     expect_equal(pixels[6], paper)
     fb.resume(&c)
     expect(pixels == original)
+}
+
+// A single write wraps the ring twice. Compare each page with a fresh
+// unbuffered drawing of the same numbered rows, including the oldest one.
+pub fn test_batch() {
+    let base = os_map(RAM)
+    defer os_unmap(base as *u8, RAM)
+    var pages = allocator(base)
+    var info = zeroed(BootInfo)
+    var pixels = zeroed([1617]u32)
+    var reference = zeroed([1617]u32)
+    attach(&info, &pixels[0], 48, 33, 49)
+    info.screen.bgr = false
+    var c = zeroed(fb.Console)
+    var expected = zeroed(fb.Console)
+    fb.start(&c, &info, &pages)
+    let available = pages.available
+    info.screen.base = &reference[0]
+    let mem = arena()
+    defer release(mem)
+    let log = buffer(mem)
+    var number = zeroed(IntBuffer)
+    for i in 0..541 {
+        append(log, if i % 2 == 0 { "[ok] " } else { "[run]" })
+        append(log, format_int_text(&number, i))
+        append(log, "\n")
+    }
+    fb.write(&c, str(view(log)))
+    expect_equal(fb.lines(&c), 541)
+    let live = pixels
+    for page in 0..129 {
+        if page > 0 { expect(fb.page(&c, true)) }
+        fb.init(&expected, &info)
+        for row in 0..3 {
+            let i = 539 - page * 2 + row
+            if i < 541 {
+                fb.write(&expected, if i % 2 == 0 { "[ok] " } else { "[run]" })
+                fb.write(&expected, format_int_text(&number, i))
+            }
+            if row != 2 { fb.put(&expected, 10) }
+        }
+        expect(pixels == reference)
+    }
+    expect(fb.page(&c, true))
+    expect(pixels == reference)
+    fb.resume(&c)
+    expect(pixels == live)
+    expect_equal(pages.available, available)
+}
+
+// CR, tabs, UTF-8, a split tag and a long edited line survive a scroll.
+pub fn test_stream() {
+    let base = os_map(RAM)
+    defer os_unmap(base as *u8, RAM)
+    var pages = allocator(base)
+    var info = zeroed(BootInfo)
+    var pixels = zeroed([3168]u32)
+    var reference = zeroed([3168]u32)
+    attach(&info, &pixels[0], 36, 88, 36)
+    var c = zeroed(fb.Console)
+    var expected = zeroed(fb.Console)
+    fb.start(&c, &info, &pages)
+    info.screen.base = &reference[0]
+    fb.init(&expected, &info)
+    fb.buffer(&expected, &pages)
+    // A plain grid and a buffered transcript need three data pages total.
+    expect_equal(pages.available, 0)
+    let text: str = "first row\nsecond\nabcdef\ng\nh\ni\nj\n[ok] a\n[fail]\nX\tZ\x08Y\n한\rAB\n[ru"
+    fb.write(&c, text)
+    for ch in text { fb.put(&expected, ch) }
+    fb.write(&c, "n]>")
+    fb.write(&expected, "n]>")
+    expect(pixels == reference)
+    fb.colored_draft(&c, "test", 4, [fb.VALUE], "hidden")
+    fb.colored_draft(&expected, "test", 4, [fb.VALUE], "hidden")
+    expect(pixels == reference)
+    fb.colored_finish(&c, "test", [fb.VALUE])
+    fb.colored_finish(&expected, "test", [fb.VALUE])
+    expect(pixels == reference)
+    expect_equal(fb.lines(&c), fb.lines(&expected))
+    fb.clear(&c)
+    fb.clear(&expected)
+    fb.write(&c, "abc\n\n\n\n\n\n\n\n")
+    fb.write(&expected, "abc\n\n\n\n\n\n\n\n")
+    expect(pixels == reference)
+}
+
+// Hidden output never overwrites a borrowed view or enters it as source text.
+pub fn test_background() {
+    let base = os_map(RAM)
+    defer os_unmap(base as *u8, RAM)
+    var pages = allocator(base)
+    var info = zeroed(BootInfo)
+    var pixels = zeroed([792]u32)
+    attach(&info, &pixels[0], 24, 33, 24)
+    var c = zeroed(fb.Console)
+    fb.start(&c, &info, &pages)
+    fb.write(&c, "one\ntwo\n")
+    expect(fb.suspend(&c))
+    fb.field(&c, 0, 0, 4, "Edit", fb.RUN)
+    let panel = pixels
+    fb.write(&c, "more\ntext\n")
+    expect(pixels == panel)
+    fb.resume(&c)
+    let live = pixels
+    expect(fb.page(&c, true))
+    let past = pixels
+    fb.write(&c, "end\n")
+    expect(pixels == past)
+    fb.resume(&c)
+    let final = pixels
+    fb.init(&c, &info)
+    fb.write(&c, "one\ntwo\nmore")
+    expect(pixels == past)
+    fb.init(&c, &info)
+    fb.write(&c, "more\ntext\n")
+    expect(pixels == live)
+    fb.init(&c, &info)
+    fb.write(&c, "text\nend\n")
+    expect(pixels == final)
+}
+
+// A one-cell display repaints only the final view, leaving no intermediate writes.
+pub fn test_coalesce() {
+    let base = os_map(RAM)
+    defer os_unmap(base as *u8, RAM)
+    var pages = allocator(base)
+    var info = zeroed(BootInfo)
+    var pixels = zeroed([66]u32)
+    attach(&info, &pixels[0], 6, 11, 6)
+    var c = zeroed(fb.Console)
+    fb.start(&c, &info, &pages)
+    fb.put(&c, 'A')
+    let ink = pixels[1]
+    expect(ink != pixels[0])
+    pixels[1] = 0xdeadbeef
+    fb.write(&c, "\nX\nA")
+    expect_equal(pixels[1], 0xdeadbeefu32)
+    pixels[1] = ink
+    let live = pixels
+    expect(fb.page(&c, true))
+    expect(pixels != live)
+    expect(fb.page(&c, true))
+    expect(pixels == live)
+    fb.resume(&c)
+    expect(pixels == live)
+}
+
+// Borrowing an idle console with no output keeps its contents and cursor position.
+pub fn test_idle() {
+    let base = os_map(RAM)
+    defer os_unmap(base as *u8, RAM)
+    var pages = allocator(base)
+    var info = zeroed(BootInfo)
+    var pixels = zeroed([792]u32)
+    attach(&info, &pixels[0], 24, 33, 24)
+    var c = zeroed(fb.Console)
+    fb.start(&c, &info, &pages)
+    let blank = pixels
+    expect(fb.suspend(&c))
+    fb.resume(&c)
+    expect(pixels == blank)
+    fb.write(&c, "AB")
+    let partial = pixels
+    expect(fb.suspend(&c))
+    fb.resume(&c)
+    expect(pixels == partial)
+    fb.write(&c, "CD")
+    expect_equal(fb.lines(&c), 0)
+    expect(!fb.page(&c, true))
+    let line = pixels
+    fb.init(&c, &info)
+    fb.write(&c, "ABCD")
+    expect(pixels == line)
 }
