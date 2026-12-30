@@ -37,9 +37,11 @@ the session. Nothing in the saved tree runs automatically.
   and enter **`:sync`** to save the entire `/work` directory to disk.
   Wait for the saved generation number before powering off. Closing QEMU
   or confirming `:shutdown` does not run `:sync`.
-- **`:disk`** compares the current tree's count, size and checksum to the
-  last saved generation. It reports the space used, including record headers
-  and paths. Up to 4,096 entries and 4,190,208 bytes fit in one snapshot.
+- **`:disk`** compares each path, permission and file byte against the
+  saved copy in memory. Repeating **`:sync`** without changes keeps both
+  generations. After recovery, an explicit sync writes a fresh second copy.
+- The usage report includes record headers and paths, even when the
+  tree is too large. One snapshot holds 4,096 entries and 4,190,208 bytes.
   Empty directories, binary files and execute permissions survive.
   If the tree is too large or `/work` is missing, saving stops before I/O.
 - Wait for jobs writing project files to finish. A snapshot captures the

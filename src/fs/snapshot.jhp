@@ -152,6 +152,44 @@ fn valid(mode: i64, size: i64) -> bool {
     kind == OS_REGULAR || (kind == OS_DIRECTORY && size == 0)
 }
 
+// The kernel keeps the exact active payload in memory. Size a proposed
+// save and compare it in place. A status request never overwrites this
+// evidence and a second :sync need not evict the previous generation.
+pub struct Survey {
+    saved: []u8
+    used: i64
+    count: i64
+    private changed: bool
+}
+
+pub fn survey(saved: []u8) -> Survey {
+    Survey { saved, used: 0, count: 0, changed: false }
+}
+
+pub fn measure(s: *Survey, path: str, mode: i64, contents: []u8) -> bool {
+    if path.len + 5 >= archive.PATH_MAX || !archive.canonical(path) || !valid(mode, contents.len) { return false }
+    let pos = s.used
+    let start = bounded_end(pos, 12, 0x7fffffffffffffff)
+    let body = bounded_end(start, path.len, 0x7fffffffffffffff)
+    let end = bounded_end(body, contents.len, 0x7fffffffffffffff)
+    if start < 0 || body < start || end < body { return false }
+    s.count += 1
+    s.used = end
+    let data = s.saved
+    if !s.changed {
+        s.changed = end > data.len || get(data, pos) != path.len ||
+            get(data, pos + 4) != contents.len || get(data, pos + 8) != mode ||
+            str(data[start..body]) != path || str(data[body..end]) != str(contents)
+    }
+    true
+}
+
+pub fn fits(s: *Survey) -> bool { s.count <= MAX_ENTRIES && s.used <= LIMIT }
+
+pub fn unchanged(s: *Survey, state: *State) -> bool {
+    !s.changed && state.generation != 0 && state.bytes == s.used && state.count == s.count
+}
+
 // The paths are relative to the dedicated tree, written with a leading
 // slash. Directories are explicit, including empty ones. Parents come first.
 pub fn append(w: *Writer, path: str, mode: i64, contents: []u8) -> bool {

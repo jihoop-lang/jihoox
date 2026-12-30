@@ -38,31 +38,35 @@ fn storage_info(k: *Kernel, save: bool) {
         problem(log, "Missing /work directory. The saved copy is unchanged.\n")
         return
     }
-    var w = snapshot.writer(store.scratch)
-    if !fs.visit(snapshot.Writer, k.disk, "/work", &w, snapshot.append) {
-        problem(log, "Cannot save /work. Check path lengths and the 4096 entry, 4190208 byte limits.\n")
+    var usage = snapshot.survey(store.scratch)
+    if !fs.visit(snapshot.Survey, k.disk, "/work", &usage, snapshot.measure) {
+        problem(log, "Cannot save /work. Check the paths and file types.\n")
         return
     }
-    if save {
-        if !snapshot.save(&store.device, state, &w) {
+    let same = snapshot.unchanged(&usage, state)
+    if !snapshot.fits(&usage) {
+        styled(log, "/work exceeds disk capacity. Saved copy unchanged.", fb.ERROR)
+    } else if save && (!same || state.recovered) {
+        // No other process can change the tree between the two visits.
+        // A failed transfer invalidates the active state until reboot.
+        var w = snapshot.writer(store.scratch)
+        if !fs.visit(snapshot.Writer, k.disk, "/work", &w, snapshot.append) ||
+            !snapshot.save(&store.device, state, &w) {
+            state.generation = 0
             problem(log, "Save failed. Check the disk before continuing.\n")
             return
         }
         styled(log, "Saved /work", fb.OKAY)
-    } else {
-        let data = store.scratch
-        let n = w.used
-        if n >= 0 && n <= data.len && n == state.bytes && w.count == state.count &&
-            snapshot.crc(data[..n]) == state.checksum {
-            styled(log, "/work matches disk", fb.OKAY)
-        } else { styled(log, "/work has unsaved changes", fb.VALUE) }
-    }
+    } else if same { styled(log, "/work matches disk", fb.OKAY) }
+    else { styled(log, "/work has unsaved changes", fb.VALUE) }
     write(log, "   generation ")
     number(log, state.generation)
     write(log, "\n  ")
-    number(log, w.count)
+    number(log, usage.count)
+    write(log, " of ")
+    number(log, snapshot.MAX_ENTRIES)
     write(log, " entries   ")
-    number(log, w.used)
+    number(log, usage.used)
     write(log, " of ")
     number(log, snapshot.LIMIT)
     write(log, " bytes\n")

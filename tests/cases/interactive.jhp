@@ -319,6 +319,7 @@ fn persistence(ctx: *Context, vm: *Session, script: Script) -> bool {
                 [":save /work/src/my notes.jhp\r", "Saved in RAM."],
                 [":disk\r", "/work has unsaved changes"],
                 [":sync\r", "Saved /work   generation 2"],
+                [":sync\r", "/work matches disk   generation 2"],
                 [":mkdir /work/unsaved\r", "Directory created."]]) { return false }
     } else if script == Restore {
         if !serial(ctx, vm, [

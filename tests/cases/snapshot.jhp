@@ -224,3 +224,41 @@ pub fn test_extract(ctx: *Context) {
     write(ctx, "out/work-3/empty/check", "present")
     expect(read(ctx, work.IMAGE) == str(disk.data))
 }
+
+// A probe compares every path, mode and byte without replacing the saved
+// payload. Even a same-length edit and a deletion must mark it dirty.
+pub fn test_unchanged() {
+    var data = zeroed([128]u8)
+    let w = payload(data[..], "한글")
+    var state = zeroed(snap.State)
+    state.generation = 4
+    state.bytes = w.used
+    state.count = w.count
+    let saved = data
+    for i in 0..5 {
+        var usage = snap.survey(data[..])
+        expect(snap.measure(&usage, "/src", OS_DIRECTORY | 0o755, ""))
+        let name = if i == 1 { "/src/a c" } else { "/src/a b" }
+        let mode = if i == 2 { 0o600 } else { 0o700 }
+        let text = if i == 3 { "한강" } else { "한글" }
+        if i != 4 { expect(snap.measure(&usage, name, OS_REGULAR | mode, text)) }
+        expect(snap.fits(&usage))
+        expect_equal(snap.unchanged(&usage, &state), i == 0)
+        expect_equal(data, saved)
+    }
+}
+
+// Show the required space or entry count even when a save will not fit.
+pub fn test_capacity(ctx: *Context) {
+    let bytes = alloc_slice(u8, ctx.mem, snap.LIMIT)
+    var usage = snap.survey("")
+    expect(snap.measure(&usage, "/x", OS_REGULAR, bytes))
+    expect_equal(usage.used, snap.LIMIT + 14)
+    expect(!snap.fits(&usage))
+    usage = snap.survey("")
+    for i in 0..snap.MAX_ENTRIES { expect(snap.measure(&usage, "/x", OS_REGULAR, "")) }
+    expect(snap.fits(&usage))
+    expect(snap.measure(&usage, "/y", OS_DIRECTORY, ""))
+    expect(!snap.fits(&usage))
+    expect_equal(usage.count, snap.MAX_ENTRIES + 1)
+}
