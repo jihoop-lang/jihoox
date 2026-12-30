@@ -1,6 +1,6 @@
 fn directory(k: *Kernel, w: *Workspace) {
     let log = &k.log
-    let entries = w.matches.items[..]
+    let entries = w.entries[..]
     let page = &w.results
     let offset = page.offset
     page.more = false
@@ -24,7 +24,6 @@ fn directory(k: *Kernel, w: *Workspace) {
 
 fn file_command(k: *Kernel, w: *Workspace, name: str, path: str) {
     let log = &k.log
-    let s = &w.state
     if name == ":ls" || name == ":find" || name == ":grep" {
         if !browse.begin(&w.results, name, path) { problem(log, "Try :find greet or :grep /src -> fn boot\n"); return }
         if w.results.listing { directory(k, w) } else { show_results(k, w) }
@@ -52,14 +51,6 @@ fn file_command(k: *Kernel, w: *Workspace, name: str, path: str) {
         return
     }
     if name == ":edit" { edit_file(k, edit_target.resolve(k.disk, path)); return }
-    if name == ":save" {
-        let code = session.saved(s)
-        if code.len == 0 { note(log, "No declarations to save.\n") }
-        else if fs.regular(k.disk, path) { problem(log, "File exists. Choose another name or use :edit.\n") }
-        else if fs.save(k.disk, path, code, false) { note(log, "Saved in RAM.\n") }
-        else { problem(log, "Cannot create this file.\n") }
-        return
-    }
     if !fs.regular(k.disk, path) { problem(log, "File not found.\n"); return }
     if name == ":inspect" { inspect_image(log, fs.file(k.disk, path)); return }
     let text = str(fs.file(k.disk, path))
@@ -71,10 +62,6 @@ fn file_command(k: *Kernel, w: *Workspace, name: str, path: str) {
         }
     }
     if name == ":cat" { write(log, text) }
-    else if name == ":load" {
-        evaluate(k, s, session.left(text), true)
-        session.cancel(s)
-    }
 }
 
 fn file_result(log: *Log, status: i64, success: str) {
@@ -115,7 +102,7 @@ fn remove_item(k: *Kernel, path: str) {
     write(log, path)
     write(log, "? [y/N] ")
     var reply = zeroed(line.Line)
-    if terminal.edit(log, &k.input, &reply, null) != 10 || !commands.confirm(line.text(&reply)) {
+    if terminal.edit(log, &k.input, &reply) != 10 || !commands.confirm(line.text(&reply)) {
         note(log, "Removal cancelled.\n")
         return
     }
@@ -161,7 +148,7 @@ fn next_results(k: *Kernel, w: *Workspace) {
     let page = &w.results
     if !page.more { note(&k.log, "No more results.\n"); return }
     if page.listing {
-        page.offset += w.matches.items.len
+        page.offset += w.entries.len
         directory(k, w)
     } else {
         page.offset += page.count

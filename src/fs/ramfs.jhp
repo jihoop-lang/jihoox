@@ -94,6 +94,26 @@ pub fn file(v: *Volume, path: str) -> []u8 {
     contents(walk(&v.root, path, null).node)
 }
 
+// Only archive bytes survive an unlink or write without a retained
+// handle. Init uses this at mount time to pin its original boot shell.
+pub fn archived(v: *Volume, path: str) -> []u8 {
+    if v == null { return "" }
+    let n = walk(&v.root, path, null).node
+    if n == null || n.capacity != 0 { return "" }
+    contents(n)
+}
+
+// A pinned archive executable may have lost its original name. Do not
+// claim that a later, unrelated inode at that path is the running image.
+pub fn init_image(p: *Process, v: *Volume, path: str, image: []u8) {
+    init(p, v, path)
+    let current = contents(p.exe)
+    if current.len != image.len || str(current) != str(image) {
+        release(v, p.exe)
+        p.exe = null
+    }
+}
+
 fn contents(node: *Node) -> []u8 {
     if node == null || directory(node) || node.data == null || node.len <= 0 { return "" }
     slice_from(node.data, node.len)

@@ -2,6 +2,7 @@
 // Untrusted descriptors stay pairs of integers until we have copied their
 // contents into the caller's kernel scratch space.
 import libjihoop.jihoox as jx
+import std.bytes { copy_into }
 import "../fs/archive.jhp" { PATH_MAX }
 import "../fs/bounds.jhp" { bounded_end }
 import "../memory/layout.jhp" { PAGE_SIZE }
@@ -32,10 +33,22 @@ pub struct Start {
 
 struct View { address: i64, len: i64 }
 
-fn readable(m: Memory, address: i64, n: i64, alignment: i64) -> bool {
+pub fn mapped(m: Memory, address: i64, n: i64, alignment: i64, writing: bool) -> bool {
     address > 0 && (address & (alignment - 1)) == 0 &&
         bounded_end(address, n, 0x7fffffffffffffff) >= 0 &&
-        m.access != null && m.access(m.context, address, n, false)
+        m.access != null && m.access(m.context, address, n, writing)
+}
+
+fn readable(m: Memory, address: i64, n: i64, alignment: i64) -> bool {
+    mapped(m, address, n, alignment, false)
+}
+
+// Copy one bounded, pointer-free message. Interpret the header only after
+// copying, as a peer may still write to the calling process's memory.
+pub fn snapshot(m: Memory, address: i64, n: i64, alignment: i64, dest: [var]u8) -> bool {
+    if n == 0 { return true }
+    if address == 0 || n < 0 || n > dest.len || !readable(m, address, n, alignment) { return false }
+    copy_into(dest, slice_from(address as *u8, n))
 }
 
 // Reserve one byte for the launch page terminator or PATH_MAX. Empty

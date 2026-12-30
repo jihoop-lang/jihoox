@@ -1,0 +1,52 @@
+// The shell is just another JX64 process. Its one private channel copies
+// each submission under the kernel lock. The caller can then sleep while
+// init runs a compiler or waits for a job, without retaining a user address.
+import "../api/shell.jhp" as api
+import "../ui/line.jhp" { WIDTH }
+import "../text.jhp" as cells
+import "../process/request.jhp" { Memory, mapped, snapshot as copy_request }
+
+pub struct Request {
+    slot: i64
+    operation: i64
+    complete: bool
+    status: i64
+    private data: [api.JOINED]u8
+    private size: i64
+}
+
+pub fn owns(owner: i64, caller: i64, foreground: i64, parent: i64, replaced: bool) -> bool {
+    caller > 1 && caller == owner && caller == foreground && parent == 1 && !replaced
+}
+
+pub fn text(q: *Request) -> str {
+    let n = q.size
+    if q.operation == 0 || n <= 0 || n > q.data.len { return "" }
+    str(q.data[..n])
+}
+
+pub fn post(q: *Request, m: Memory, slot: i64, op: i64, address: i64, size: i64) -> i64 {
+    if q.operation != 0 { return -16 }
+    if op != api.COMMAND && op != api.EVAL && op != api.CHECK && op != api.TYPE { return -22 }
+    if size <= 0 || size > q.data.len || (op == api.COMMAND && size > WIDTH) { return -22 }
+    if !copy_request(m, address, size, 1, q.data[..]) { return -14 }
+    if op == api.COMMAND && (q.data[0] != ':' || !cells.printable(str(q.data[..size]))) { return -22 }
+    q.size = size
+    q.slot = slot
+    q.operation = op
+    q.complete = false
+    0
+}
+
+pub fn take(q: *Request, slot: i64, op: i64) -> i64 {
+    if q.operation == 0 || !q.complete || q.operation != op || q.slot != slot { return -4 }
+    q.operation = 0
+    q.complete = false
+    q.status
+}
+
+pub fn snapshot(m: Memory, address: i64, jobs: *api.Snapshot) -> i64 {
+    if address == 0 || !mapped(m, address, size_of(api.Snapshot), 8, true) { return -14 }
+    *(address as *api.Snapshot) = *jobs
+    0
+}

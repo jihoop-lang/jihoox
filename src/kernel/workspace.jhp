@@ -1,10 +1,10 @@
-// Init owns the session for this boot. Foreground commands and background
-// tasks share the RAM volume.
+// Init owns scheduling, jobs and the terminal handoff. The JX64 shell
+// owns source declarations, completion and command history.
 struct Workspace {
-    state: session.Session
-    history: line.History
-    input: line.Line
-    matches: commands.Matches
+    owner: i64
+    served: bool
+    request: channel.Request
+    entries: [128]fs.Entry
     results: browse.Page
     devices: str
     overview: bool
@@ -24,7 +24,7 @@ fn turn_off(k: *Kernel) {
         styled(log, "Power off Jihoox? Unsaved RAM changes will be lost. [y/N] ", fb.VALUE)
     } else { styled(log, "Power off Jihoox? All RAM files will be lost. [y/N] ", fb.VALUE) }
     var reply = zeroed(line.Line)
-    if terminal.edit(log, &k.input, &reply, null) != 10 || !commands.confirm(line.text(&reply)) {
+    if terminal.edit(log, &k.input, &reply) != 10 || !commands.confirm(line.text(&reply)) {
         note(log, "Shutdown cancelled.\n")
         return
     }
@@ -32,47 +32,6 @@ fn turn_off(k: *Kernel) {
     cpu.disable()
     power.shutdown(&k.power, k.info.tsc_per_tick)
     problem(log, "The machine did not power off. Your session is still open.\n")
-}
-
-// Read the live table under the kernel lock before every check and Tab.
-// Only the generated source is needed once a user process starts.
-fn job_names(k: *Kernel) -> [JOB_SLOTS]str {
-    var names = zeroed([JOB_SLOTS]str)
-    for i in 0..k.jobs.len {
-        let job = &k.jobs[i]
-        if job.pid > 0 { names[i] = line.text(&job.binding) }
-    }
-    names
-}
-
-fn evaluate(k: *Kernel, s: *session.Session, code: str, loaded: bool) {
-    let log = &k.log
-    if code.len == 0 { return }
-    if !loaded && session.local_var(s, code) {
-        note(log, "Keep var in one block. Try { var n = 1; n += 1; n }\n")
-        return
-    }
-    let names = job_names(k)
-    let submission = commands.prepare(k.disk, s, code, loaded, names[..])
-    if submission.error.len > 0 { problem(log, submission.error); return }
-    let source = submission.source
-    if s.type_only {
-        run_input(k, ["/bin/jihoop", "eval", "--en", "--type", "-"], source);
-        return
-    }
-    let kind = run_input(k, ["/bin/jihoop", "repl", "--check", "--en"], source)
-    if kind == 0 {
-        if !session.commit(s) { problem(log, "Session full. Use :save and :reset.\n"); return }
-        if loaded { note(log, "Declarations loaded.\n") }
-        else { note(log, "Defined.\n") }
-    } else if kind == repl.EXPRESSION {
-        if loaded { problem(log, "Use :run for a program. :load takes declarations only.\n") }
-        else { run_input(k, ["/bin/jihoop", "eval", "--en", "-"], source); }
-    } else if loaded {
-        note(log, "For a program with main, use :run instead.\n")
-    } else if repl.binding(code) {
-        note(log, "A single let is stored as const. For runtime values use { let x = ...; x }.\n")
-    }
 }
 
 fn inspect_image(log: *Log, bytes: []u8) {
@@ -181,122 +140,22 @@ fn system_info(k: *Kernel, w: *Workspace) {
     note(log, "Use :log for boot details.\n")
 }
 
-fn clear_screen(log: *Log) {
-    fb.clear(&log.console)
-    serial.write("\x1b[2J\x1b[H")
-}
-
 fn command(k: *Kernel, w: *Workspace, cmd: commands.Command) {
     let log = &k.log
-    let s = &w.state
     let name = cmd.name
     if job_command(k, name, cmd.arg) { return }
     if commands.file_arg(name) { file_command(k, w, name, cmd.arg); return }
-    if name == ":help" { help(log, cmd.arg); return }
     if cmd.arg.len > 0 { problem(log, "Unexpected argument. Try :help.\n"); return }
     if name == ":more" { next_results(k, w) }
-    else if name == ":begin" { session.begin(s) }
-    else if name == ":show" {
-        let code = session.saved(s)
-        if code.len == 0 { note(log, "No saved declarations.\n") }
-        else { write(log, code) }
-    } else if name == ":undo" {
-        if session.undo(s) { note(log, "Removed the last declaration.\n") }
-        else { note(log, "Nothing to undo.\n") }
-    } else if name == ":reset" { session.reset(s); note(log, "Session cleared.\n") }
     else if name == ":shutdown" { turn_off(k) }
     else if name == ":disk" || name == ":sync" { storage_info(k, name == ":sync") }
     else if name == ":system" { system_info(k, w) }
     else if name == ":log" { write(log, transcript(log)) }
-    else if name == ":clear" { clear_screen(log) }
     else if name == ":version" { version(k); }
     else if name == ":kernel" { if !rebuild(k) { problem(log, "Rebuild failed.\n") } }
     else if name == ":hello" { if !compile(k) { problem(log, "Build failed.\n") } }
     else if name == ":files" { if !files(k) { problem(log, "File example failed.\n") } }
     else { problem(log, "Unknown command. Try :help.\n") }
-}
-
-fn submit(k: *Kernel, w: *Workspace, raw: str) {
-    let s = &w.state
-    let pending = session.editing(s)
-    var text = raw
-    let start = session.left(raw)
-    if start.len > 0 && start[0] == ':' && session.commands(s) {
-        let cmd = commands.parse(start)
-        if cmd.name == ":cancel" && cmd.arg.len == 0 { session.cancel(s); return }
-        if cmd.name == ":end" && cmd.arg.len == 0 && pending {
-            evaluate(k, s, session.draft(s), false)
-            session.cancel(s)
-            return
-        }
-        if pending { note(&k.log, "Use :end to submit or Esc to cancel.\n"); return }
-        if cmd.name != ":type" { command(k, w, cmd); return }
-        if cmd.arg.len == 0 { note(&k.log, "Try :type 6 * 7\n"); return }
-        s.type_only = true
-        text = cmd.arg
-    }
-    if !session.append(s, text) {
-        problem(&k.log, "Input too large. Cancelled this submission.\n")
-    } else {
-        if session.more(s) { return }
-        evaluate(k, s, session.draft(s), false)
-    }
-    session.cancel(s)
-}
-
-fn prompt(log: *Log, w: *Workspace) {
-    if log.partial { write(log, "\n") }
-    if session.editing(&w.state) { styled(log, "    ... ", fb.RUN) }
-    else { styled(log, "jihoox> ", fb.OKAY) }
-}
-
-fn read_input(k: *Kernel, w: *Workspace) -> bool {
-    let log = &k.log
-    let input = &w.input
-    *input = zeroed(line.Line)
-    w.history.lines = session.scanner(&w.state)
-    prompt(log, w)
-    while true {
-        let ch = terminal.edit(log, &k.input, input, &w.history)
-        if ch == 10 { return true }
-        if ch != 9 && ch != 12 { return false }
-        var before = *input
-        if ch == 9 {
-            for i in 0..k.jobs.len { w.matches.jobs[i] = k.jobs[i].pid }
-            w.matches.live = job_names(k)
-            commands.complete(k.disk, &w.state, input, &w.matches)
-            if w.matches.count == 0 && w.matches.hint.len == 0 && !w.matches.truncated {
-                terminal.changed(log, &before, input)
-                continue
-            }
-            terminal.draw(log, input, &w.history, true)
-            serial.put(10)
-            if w.matches.hint.len > 0 {
-                styled(log, w.matches.hint, fb.VALUE)
-                if w.matches.count != 0 || w.matches.truncated { write(log, "\n") }
-            }
-            var used = 0
-            let width = fb.width(&log.console)
-            for i in 0..w.matches.count {
-                if i >= w.matches.items.len { break }
-                let item = w.matches.items[i]
-                note(log, repl.choice_gap(&used, cells.width(item.name) + (item.directory as i64), width, "\n"))
-                note(log, item.name)
-                if item.directory { note(log, "/") }
-            }
-            if w.matches.truncated {
-                note(log, repl.choice_gap(&used, 3, width, "\n"))
-                note(log, "...")
-            }
-            write(log, "\n")
-        } else {
-            clear_screen(log)
-            log.partial = false
-        }
-        before = zeroed(line.Line)
-        prompt(log, w)
-        terminal.changed(log, &before, input)
-    }
 }
 
 fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
@@ -362,13 +221,44 @@ fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
         styled(log, ":shutdown", fb.RUN)
         note(log, " to power off.\n\n")
     } else { note(log, "ACPI power off unavailable.\n\n") }
+    k.workspace = w
+    supervise(k, w)
+}
+
+// Always restart from the original boot image, even if a user program
+// has replaced /bin/shell in RAM. Never enter a tight fault/restart loop.
+fn supervise(k: *Kernel, w: *Workspace) -> never {
+    let log = &k.log
+    var failed = false
     while true {
-        let accepted = read_input(k, w)
-        if w.overview {
+        let p = if k.shell_image.len == 0 { null } else { launch_image(k, ["/bin/shell"], "", null, k.shell_image) }
+        if p != null {
+            w.owner = p.pid
+            w.served = false
+            w.request.operation = 0
+            wait_program(k, p, true)
+            w.owner = 0
+            p.pid = 0
+            fb.resume(&log.console)
             fb.title(&log.console, "Workspace", w.devices)
-            w.overview = false
+            if log.partial { write(log, "\n") }
+            problem(log, "Shell stopped. Files and background jobs are still available.\n")
+            if !failed || w.served {
+                failed = !w.served
+                note(log, "Starting a fresh session.\n")
+                continue
+            }
         }
-        if accepted { submit(k, w, line.text(&w.input)) }
-        else { session.cancel(&w.state) }
+        // Preserve a way to save work and shut down on an incomplete disk.
+        problem(log, "Shell unavailable. Try :retry, :jobs, :disk, :sync or :shutdown.\n")
+        while true {
+            styled(log, "recovery> ", fb.VALUE)
+            var reply = zeroed(line.Line)
+            if terminal.edit(log, &k.input, &reply) != 10 { continue }
+            let cmd = commands.parse(line.text(&reply))
+            if cmd.name == ":retry" { failed = false; break }
+            if cmd.name == ":jobs" || cmd.name == ":disk" || cmd.name == ":sync" ||
+                cmd.name == ":shutdown" || cmd.name == ":system" { command(k, w, cmd) }
+        }
     }
 }

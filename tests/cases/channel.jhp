@@ -1,0 +1,102 @@
+import std.arena { alloc_one }
+import std.build { Context }
+import std.bytes { copy_into }
+import std.testing { expect, expect_equal }
+import libjihoop.jihoox as jx
+import "../../src/api/shell.jhp" as api
+import "../../src/kernel/channel.jhp" as channel
+import "../../src/process/request.jhp" { Memory }
+import "../../src/process/services.jhp" as services
+
+struct Caller {
+    snapshot: api.Snapshot
+    bytes: [api.JOINED]u8
+}
+
+fn access(ctx: *u8, address: i64, n: i64, writing: bool) -> bool {
+    let base = ctx as i64
+    if writing { return address == base && n == size_of(api.Snapshot) }
+    address >= base + offset_of(Caller, bytes) && n > 0 && address <= base + size_of(Caller) - n
+}
+
+fn memory(c: *Caller) -> Memory { Memory { context: c as *u8, access: access } }
+
+// The grant is necessary but only init's unreplaced foreground child
+// can ask it to switch the console or run an evaluation.
+pub fn test_owner() {
+    expect_equal(services.required(api.NR_SHELL, false, 0), jx.CONSOLE | jx.FILES)
+    expect(channel.owns(6, 6, 6, 1, false))
+    expect(!channel.owns(6, 8, 8, 1, false))
+    expect(!channel.owns(0, 0, 0, 1, false))
+    expect(!channel.owns(6, 6, 8, 1, false))
+    expect(!channel.owns(6, 6, 6, 4, false))
+    expect(!channel.owns(6, 6, 6, 1, true))
+}
+
+// The command remains in the kernel until one matching retry consumes
+// its status. Neither a nested request nor a stale wake can replace it.
+pub fn test_handoff(ctx: *Context) {
+    let c = alloc_one(Caller, ctx.mem)
+    let q = alloc_one(channel.Request, ctx.mem)
+    let text: str = ":edit /work/안녕.jhp"
+    expect(copy_into(c.bytes[..], text))
+    let data = &c.bytes[0] as i64
+    expect_equal(channel.post(q, memory(c), 2, api.COMMAND, data, text.len), 0)
+    c.bytes[0] = 'x'
+    expect_equal(channel.text(q), text)
+    expect_equal(channel.post(q, memory(c), 2, api.EVAL, data, 1), -16)
+    expect_equal(channel.take(q, 2, api.COMMAND), -4)
+    q.status = 42
+    q.complete = true
+    expect_equal(channel.take(q, 3, api.COMMAND), -4)
+    expect_equal(channel.take(q, 2, api.EVAL), -4)
+    expect_equal(channel.take(q, 2, api.COMMAND), 42)
+    expect_equal(channel.take(q, 2, api.COMMAND), -4)
+    expect_equal(channel.text(q), "")
+    c.bytes[api.JOINED - 1] = 'y'
+    expect_equal(channel.post(q, memory(c), 1, api.TYPE, data, api.JOINED), 0)
+    expect_equal(channel.text(q), str(c.bytes[..]))
+}
+
+// Reject unknown operations, invalid ranges and command control bytes
+// before queueing. Source can span lines, a command cannot.
+pub fn test_limits(ctx: *Context) {
+    let c = alloc_one(Caller, ctx.mem)
+    let q = alloc_one(channel.Request, ctx.mem)
+    let data = &c.bytes[0] as i64
+    for addr in [0, data - 1, data + 1, 0x7fffffffffffffff] {
+        expect_equal(channel.post(q, memory(c), 0, api.CHECK, addr, api.JOINED), -14)
+    }
+    for n in [-1, 0, api.JOINED + 1, 0x7fffffffffffffff] {
+        expect_equal(channel.post(q, memory(c), 2, api.EVAL, data, n), -22)
+    }
+    expect_equal(channel.post(q, memory(c), 2, api.COMMAND, data, 513), -22)
+    expect_equal(channel.post(q, memory(c), 2, api.JOBS, data, 1), -22)
+    expect_equal(channel.post(q, memory(c), 2, 99, data, 1), -22)
+    for bad in ["hello", ":log\n", ":x\x1b", ":\xea\xb0"] {
+        let input = str(bad)
+        expect(copy_into(c.bytes[..], input))
+        expect_equal(channel.post(q, memory(c), 2, api.COMMAND, data, input.len), -22)
+    }
+    expect_equal(channel.text(q), "")
+    expect(copy_into(c.bytes[..], "x\n"))
+    expect_equal(channel.post(q, memory(c), 2, api.CHECK, data, 2), 0)
+}
+
+// Job names and PIDs travel together. Validate the full output range and
+// alignment, and never expose a borrowed name in the kernel job table.
+pub fn test_jobs(ctx: *Context) {
+    let c = alloc_one(Caller, ctx.mem)
+    var jobs = zeroed(api.Snapshot)
+    jobs.jobs[0].pid = 123
+    jobs.jobs[0].size = 4
+    expect(copy_into(jobs.jobs[0].name[..], "demo"))
+    for addr in [0, c as i64 + 1, c as i64 + 8, -8] {
+        expect_equal(channel.snapshot(memory(c), addr, &jobs), -14)
+    }
+    expect_equal(c.snapshot.jobs[0].pid, 0)
+    expect_equal(channel.snapshot(memory(c), c as i64, &jobs), 0)
+    jobs.jobs[0].name[0] = 'X'
+    expect_equal(c.snapshot.jobs[0].pid, 123)
+    expect_equal(str(c.snapshot.jobs[0].name[..4]), "demo")
+}

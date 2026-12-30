@@ -110,16 +110,17 @@ fn initialize(p: *Process, kernel: *vm.Space, log: *Log, keyboard: *keys.Keys, p
 }
 
 pub fn launch(p: *Process, kernel: *vm.Space, volume: *fs.Volume, log: *Log,
-    keyboard: *keys.Keys, pid: i64, argv: []str, top: i64) -> *trap.Frame {
+    keyboard: *keys.Keys, pid: i64, argv: []str, pinned: []u8, top: i64) -> *trap.Frame {
     if argv.len < 1 { return null }
-    let file = fs.file(volume, argv[0])
+    let file = if pinned.len != 0 { pinned } else { fs.file(volume, argv[0]) }
     *p = zeroed(Process)
     let start = loader.prepare(&p.space, kernel, file, argv,
         ["PATH=/bin", "HOME=/", "TMPDIR=/tmp", "LC_ALL=C"], jx.SERVICES)
     if start.pc == 0 { return null }
     p.legacy = start.legacy
     p.services = start.services
-    fs.init(&p.files, volume, argv[0])
+    if pinned.len == 0 { fs.init(&p.files, volume, argv[0]) }
+    else { fs.init_image(&p.files, volume, argv[0], file) }
     initialize(p, kernel, log, keyboard, pid)
     p.parent = 1
     p.group = pid

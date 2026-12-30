@@ -35,6 +35,8 @@ fn interrupt_target(k: *Kernel, host: *user.Process) -> *user.Process {
 fn keyboard_signals(k: *Kernel, waiting: *user.Process) -> bool {
     for i in 0..k.processes.len {
         let p = &k.processes[i]
+        // The prompt is blocked in init during the foreground job.
+        if k.workspace != null && p.pid == k.workspace.owner && k.foreground != p.pid { continue }
         if p != waiting && p.pid != 0 && !p.exited && user.attached(p) && !user.signals(p) { return false }
     }
     true

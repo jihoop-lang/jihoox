@@ -8,9 +8,13 @@ import "../process/inspect.jhp" { describe }
 import "../process/compat.jhp" as compat
 import "../process/services.jhp" as services
 import "../process/request.jhp" as request
-import "../api/screen.jhp" { NR_SCREEN }
+import "../api/screen.jhp" as screen_api
+import "../api/console.jhp" { NR_CONSOLE }
 import "screen.jhp" as screen
-import "bindings.jhp" as bindings
+import "../ui/bindings.jhp" as bindings
+import "../api/shell.jhp" as shell
+import "channel.jhp" as channel
+import "console.jhp" as console
 import "../boot/clock.jhp" as wallclock
 import "../arch/x86_64/smp.jhp" as smp
 import "../arch/x86_64/smp.jhp" { MAX_CPUS }
@@ -39,11 +43,10 @@ import "../process/user.jhp" as user
 import "schedule.jhp" as sched
 import "terminal.jhp" as terminal
 import "../ui/line.jhp" as line
-import "session.jhp" as session
-import "commands.jhp" as commands
+import "../ui/command.jhp" as commands
 import "browse.jhp" as browse
-import "invocation.jhp" as invocation
-import "commands.jhp" { JOB_SLOTS }
+import "../ui/invocation.jhp" as invocation
+import "../ui/bindings.jhp" { JOB_SLOTS }
 import "edit_target.jhp" as edit_target
 import std.bytes { IntBuffer, format_int_text, copy_into }
 import std.repl as repl
@@ -97,10 +100,13 @@ struct Kernel {
     waiting: i64
     foreground: i64
     screen: screen.Session
+    prompt: console.Session
     screen_status: str
     last: Report
     jobs: [JOB_SLOTS]Job
     pending: JobRequest
+    workspace: *Workspace
+    shell_image: []u8
 }
 
 fn frame_pages(k: *Kernel, count: i64) -> i64 {
@@ -115,7 +121,7 @@ include "dispatch.jhp"
 include "init.jhp"
 include "jobs.jhp"
 include "job_service.jhp"
-include "help.jhp"
+include "shell_service.jhp"
 include "workspace.jhp"
 include "files.jhp"
 include "storage.jhp"
@@ -185,6 +191,7 @@ fn kernel_main(context: *u8) -> never {
     let scratch = frame_pages(k, 4096)
     k.disk = fs.mount(k.info.fs, k.info.fs_size as i64, scratch as *u8, 4096 * phys.PAGE_SIZE)
     if k.disk == null || !fs.prepare_tmp(k.disk) { panic(log, "Cannot mount the boot archive") }
+    k.shell_image = fs.archived(k.disk, "/bin/shell")
     log.testing = str(fs.file(k.disk, "/boot/mode")) == "verify"
     write(log, "[ok] Mounted Jihoox RAM disk\n")
     if str(fs.file(k.disk, "/boot/mode")) == "studio" {

@@ -1,6 +1,6 @@
 // The build and the emulator test use the same firmware layout. Only
 // the kernel and boot adapter target UEFI. Guest code targets Jihoox.
-import std.build { Context, arguments, executable, getenv, run, set_env }
+import std.build { Context, jihoop, arguments, executable, getenv, run, set_env }
 import std.path as path
 import std.string { from_c, to_c }
 import std.text { replace }
@@ -61,8 +61,14 @@ pub fn prepare_from(ctx: *Context, esp: str, mode: Mode, inbox: str) {
     guest.target = "x86_64-jihoox"
     executable(&guest, format(ctx.mem, f"{source}/client/edit.jhp"), client)
     expect_image(client, "x86_64-jihoox")
+    // The shell needs no task, thread or clock grant. Init keeps control
+    // of process lifetimes, privilege transitions and terminal ownership.
+    let shell = format(ctx.mem, f"{esp}.shell")
+    jihoop(&guest, ["build", "--offline", ctx.opt, "--target", guest.target, "--services", "console,files",
+            format(ctx.mem, f"{source}/client/shell.jhp"), "-o", shell])
+    expect_image(shell, "x86_64-jihoox")
     pack.image(ctx, format(ctx.mem, f"{dir}/JIHOOX.FS"), pack.Inputs {
-            compiler, client, lib: option(ctx, "JIHOOX_LIB", lib), root: "root", source, efi: file, mode, inbox
+            compiler, client, shell, lib: option(ctx, "JIHOOX_LIB", lib), root: "root", source, efi: file, mode, inbox
         })
 }
 

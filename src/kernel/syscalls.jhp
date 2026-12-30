@@ -197,12 +197,18 @@ fn service(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, core: i
     if nr == jx.NR_EXIT_GROUP { stop_process(p, f.rdi & 255, 0); return 0 }
     if nr == jx.NR_EXIT { exit_thread(k, p, t, f.rdi); return 0 }
     if nr == jx.NR_GETTID { return t.tid }
-    if !p.legacy && nr == NR_SCREEN {
-        if !user.attached(p) { return -13 }
+    if !p.legacy && nr == shell.NR_SHELL { return shell_call(k, p, t, f, retry) }
+    if !p.legacy && (nr == screen_api.NR_SCREEN || nr == NR_CONSOLE) {
+        if p.pid != k.foreground || !user.attached(p) { return -13 }
+        if nr == NR_CONSOLE {
+            if k.screen.owner != 0 { return -16 }
+            return console.call(&k.prompt, terminal.output(&k.log), p.pid, user.memory(p), f.rdi, f.rsi, f.rdx, f.r10)
+        }
+        if f.rdi == screen_api.OPEN && k.prompt.owner != 0 { return -16 }
         return screen.call(&k.screen, display(k), p.pid, user.memory(p), f.rdi, f.rsi, f.rdx)
     }
-    // Do not hand the keyboard to another job under an active panel.
-    if nr == jx.NR_JOB_FOREGROUND && k.screen.owner == p.pid { return -16 }
+    // Finish the active draft or panel before handing off the keyboard.
+    if nr == jx.NR_JOB_FOREGROUND && (k.screen.owner == p.pid || k.prompt.owner == p.pid) { return -16 }
     if nr >= jx.NR_JOBS && nr <= jx.NR_JOB_TEST { return workspace_call(k, p, t, f, retry) }
     if nr == jx.NR_INSPECT {
         if !paging.access(&p.space, f.rsi, size_of(jx.ImageInfo), true) { return -14 }

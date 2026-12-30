@@ -29,7 +29,7 @@ pub fn styled(text: str, style: u8) {
 }
 
 fn hint(l: *line.Line, history: *line.History) -> str {
-    if line.composing(l) { return "   [KO] Ctrl+O for ASCII" }
+    if line.composing(l) { return line.KOREAN_HINT }
     if history == null { return "" }
     line.suggestion(history, l)
 }

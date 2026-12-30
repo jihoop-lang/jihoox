@@ -15,7 +15,7 @@ import "../../src/fs/ramfs.jhp" as fs
 import "../../tools/pack.jhp" as pack
 
 fn inputs(lib: str, root: str) -> pack.Inputs {
-    pack.Inputs { compiler: "kit/compiler", client: "kit/client", lib, root, source: "src", efi: "kernel", mode: pack.Interactive, inbox: "" }
+    pack.Inputs { compiler: "kit/compiler", client: "kit/client", shell: "kit/shell", lib, root, source: "src", efi: "kernel", mode: pack.Interactive, inbox: "" }
 }
 
 // Use real task paths including a space. The mock executable and source
@@ -28,6 +28,7 @@ fn fixture(ctx: *Context) -> [var]u8 {
     write(ctx, "src/main.jhp", "entry")
     write(ctx, "kernel", "firmware")
     write(ctx, "kit/client", "client")
+    write(ctx, "kit/shell", "shell")
     write(ctx, "kit/compiler", "Jihoop\0x64")
     write(ctx, "kit/lib dir/std/io.jhp", "io")
     write(ctx, "root/examples/hello.jhp", "hello")
@@ -45,6 +46,7 @@ pub fn test_pack(ctx: *Context) {
     expect(v != null)
     expect_equal(str(fs.file(v, "/bin/jihoop")), "Jihoop\0x64")
     expect_equal(str(fs.file(v, "/bin/edit")), "client")
+    expect_equal(str(fs.archived(v, "/bin/shell")), "shell")
     expect_equal(str(fs.file(v, "/boot/original.efi")), "firmware")
     expect_equal(str(fs.file(v, "/boot/mode")), "interactive")
     expect_equal(str(fs.file(v, "/boot/opt")), ctx.opt)
@@ -1087,4 +1089,27 @@ pub fn test_redirect(ctx: *Context) {
     expect_equal(fs.native(p, jx.NR_LSEEK, fd, 0, 1, 0, 0), 1)
     expect_equal(fs.native(p, jx.NR_CLOSE, fd, 0, 0, 0, 0), 0)
     expect_equal(fs.native(p, jx.NR_READ, 0, g.out, 1, 0, 0), 1)
+}
+
+// Restarting init's shell must use the immutable boot bytes. A new file
+// at the old path cannot claim to be the current process executable.
+pub fn test_archived(ctx: *Context) {
+    let image = fixture(ctx)
+    let v = fs.mount(image.data, image.len, alloc(ctx.mem, 65536), 65536)
+    expect(v != null)
+    let name: str = "/bin/shell"
+    let original = fs.archived(v, name)
+    expect_equal(str(original), "shell")
+    var p = zeroed(fs.Process)
+    fs.init_image(&p, v, name, original)
+    expect_equal(str(fs.program_bytes(&p)), "shell")
+    expect(fs.save(v, name, "other", true))
+    expect_equal(str(fs.program_bytes(&p)), "shell")
+    fs.finish(&p)
+    expect_equal(str(fs.file(v, name)), "other")
+    expect_equal(fs.archived(v, name).len, 0)
+    fs.init_image(&p, v, name, original)
+    expect_equal(fs.program_bytes(&p).len, 0)
+    expect_equal(str(original), "shell")
+    fs.finish(&p)
 }

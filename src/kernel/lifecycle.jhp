@@ -23,18 +23,26 @@ fn vacant_process(k: *Kernel) -> i64 {
 fn live_programs(k: *Kernel) -> bool {
     for i in 0..k.processes.len {
         let p = &k.processes[i]
+        // A blocked shell holds a fixed number of pages across the
+        // foreground launch. Keep checking the child's page balance.
+        if k.workspace != null && p.pid == k.workspace.owner && k.workspace.request.operation != 0 { continue }
         if p.pid != 0 && !p.exited { return true }
     }
     false
 }
 
 fn launch(k: *Kernel, argv: []str, source: str, output: *capture.Output) -> *user.Process {
+    if argv.len == 0 { return null }
+    launch_image(k, argv, source, output, "")
+}
+
+fn launch_image(k: *Kernel, argv: []str, source: str, output: *capture.Output, image: []u8) -> *user.Process {
     let slot = vacant_process(k)
     let index = sched.vacant(&k.queue)
     if slot < 0 || index < sched.FIRST || index >= COUNT || k.next_pid >= 0x7fffffff { return null }
     let p = process_at(k, slot)
     let top = k.frames[index] as i64 + size_of(trap.Frame)
-    let f = user.launch(p, &k.kernel, k.disk, &k.log, &k.input, k.next_pid + 1, argv, top)
+    let f = user.launch(p, &k.kernel, k.disk, &k.log, &k.input, k.next_pid + 1, argv, image, top)
     if f == null { return null }
     k.next_pid += 1
     p.source = source
@@ -50,17 +58,16 @@ fn stop_process(p: *user.Process, status: i64, signal: i64) {
     p.stopping = true
 }
 
-fn screen_serial(context: *u8, bytes: str) { serial.write(bytes) }
-
 fn display(k: *Kernel) -> screen.Display {
     screen.Display {
         console: &k.log.console, foreground: k.foreground, status: k.screen_status,
-        serial: keys.serial_active(&k.input), context: null, write: screen_serial
+        serial: keys.serial_active(&k.input), context: null, write: terminal.transmit
     }
 }
 
 fn release_screen(k: *Kernel, pid: i64) {
     if k.screen.owner == pid { screen.release(&k.screen, display(k), pid) }
+    if k.prompt.owner == pid { console.release(&k.prompt, terminal.output(&k.log), pid) }
 }
 
 // Descendants cannot outlive the job that owns their console. Stop any
@@ -124,6 +131,10 @@ fn wait_program(k: *Kernel, p: *user.Process, foreground: bool) -> () {
         wake_readers(k)
     }
     while !p.exited {
+        let w = k.workspace
+        if w != null && w.owner == p.pid && w.request.operation != 0 && !w.request.complete {
+            answer_shell(k, w)
+        }
         if k.pending.owner == p.pid && !k.pending.complete {
             answer_job(k)
             k.waiting = p.pid

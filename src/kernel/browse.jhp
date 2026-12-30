@@ -6,7 +6,7 @@ import std.repl { printable }
 import "../fs/ramfs.jhp" as fs
 import "../ui/line.jhp" as line
 import "../ui/document.jhp" as document
-import "commands.jhp" as commands
+import "../ui/command.jhp" as commands
 import "../ui/search.jhp" as search
 import "../text.jhp" as cells
 

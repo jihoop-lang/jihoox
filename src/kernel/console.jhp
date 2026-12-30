@@ -1,0 +1,142 @@
+// The live transcript belongs to the foreground process. A draft and
+// scrollback view are temporary, with no user pointers kept across calls.
+import "../api/console.jhp" as api
+import "../drivers/framebuffer.jhp" as fb
+import "../process/request.jhp" { Memory, snapshot }
+import "../text.jhp" as cells
+
+pub struct Session {
+    owner: i64
+    private drafting: bool
+    private packet: api.Packet
+}
+
+pub struct Output {
+    console: *fb.Console
+    partial: *bool
+    context: *u8
+    write: fn(*u8, str)
+    styled: fn(*u8, str, u8)
+}
+
+fn repeat(out: Output, byte: u8, count: i64) {
+    if count <= 0 || count > api.LINE { return }
+    var data = zeroed([api.LINE]u8)
+    for i in 0..count { data[i] = byte }
+    out.write(out.context, str(data[..count]))
+}
+
+// Canonical reads and JX64 prompts share the same COM1 echo. A caret
+// move only crosses the intervening columns. On edits, repaint the tail
+// from a scalar boundary, since two syllables can share leading bytes.
+pub fn changed(out: Output, old: str, before: i64, text: str, cursor: i64) {
+    if before < 0 || before > old.len || cursor < 0 || cursor > text.len { return }
+    if old == text {
+        if before > cursor && before <= text.len { repeat(out, 8, cells.width(text[cursor..before])) }
+        else if before < cursor { out.write(out.context, text[before..cursor]) }
+        return
+    }
+    repaint(out, old, before, text, cursor)
+}
+
+fn repaint(out: Output, old: str, before: i64, text: str, cursor: i64) {
+    var at = 0
+    while at >= 0 && at < old.len && at < text.len && at < before && old[at] == text[at] { at += 1 }
+    while at > 0 && !cells.boundary(text, at) { at -= 1 }
+    if at < 0 || at > text.len || before < at || before > old.len || cursor < 0 || cursor > text.len { return }
+    repeat(out, 8, cells.width(old[at..before]))
+    out.write(out.context, text[at..])
+    let erased = cells.width(old[at..]) - cells.width(text[at..])
+    repeat(out, 32, erased)
+    repeat(out, 8, cells.width(text[cursor..]) + (if erased > 0 { erased } else { 0 }))
+}
+
+fn submit(s: *Session, out: Output, text: str, styles: []u8) {
+    fb.colored_finish(out.console, text, styles)
+    out.write(out.context, "\n")
+    *out.partial = false
+    s.owner = 0
+    s.drafting = false
+}
+
+// Discard any unsubmitted input, including the completion hint. Leave
+// the next diagnostic or prompt on a clean line.
+pub fn release(s: *Session, out: Output, pid: i64) {
+    if pid < 2 || s.owner != pid { return }
+    fb.resume(out.console)
+    if s.drafting { submit(s, out, "", "") }
+    s.owner = 0
+}
+
+fn present(s: *Session, out: Output, pid: i64, op: i64, size: i64) -> i64 {
+    let h = s.packet.header
+    let data = s.packet.data[..]
+    if h.length < 0 || h.length > api.LINE || h.styles < 0 || h.styles > api.LINE ||
+        h.hint < 0 || h.hint > api.LINE { return -22 }
+    let first = h.length
+    let hint = first + h.styles
+    let last = hint + h.hint
+    let n = size - size_of(api.Header)
+    if first < 0 || first > hint || hint > last || last > n || n > data.len || n - last > api.LINE { return -22 }
+    let text = str(data[..first])
+    let styles = data[first..hint]
+    let suffix = str(data[hint..last])
+    let old = str(data[last..n])
+    if !cells.printable(text) || !cells.boundary(text, h.cursor) || styles.len > cells.width(text) ||
+        !cells.printable(suffix) || !cells.printable(old) { return -22 }
+    for style in styles { if style > fb.MATCH { return -22 } }
+    if h.previous == -1 {
+        if old.len != 0 || op == api.CHANGED { return -22 }
+    } else if !cells.boundary(old, h.previous) || op == api.FINISH { return -22 }
+    if op != api.DRAFT && suffix.len != 0 || op == api.CHANGED && styles.len != 0 { return -22 }
+
+    if op == api.FINISH { submit(s, out, text, styles); return 0 }
+    if h.previous >= 0 { changed(out, old, h.previous, text, h.cursor) }
+    if op == api.DRAFT {
+        fb.resume(out.console)
+        fb.colored_draft(out.console, text, h.cursor, styles, suffix)
+    }
+    s.owner = pid
+    s.drafting = true
+    0
+}
+
+// The dispatcher checks the CONSOLE service, attachment and exact
+// foreground PID. No request can alter a separate full-screen view.
+pub fn call(s: *Session, out: Output, pid: i64, m: Memory, op: i64, a: i64, b: i64, style: i64) -> i64 {
+    if pid < 2 || (s.owner != 0 && pid != s.owner) { return -13 }
+    if op == api.WIDTH { return fb.width(out.console) }
+    if op == api.PARTIAL { return if *out.partial { 1 } else { 0 } }
+    if op == api.CLEAR {
+        fb.clear(out.console)
+        out.write(out.context, "\x1b[2J\x1b[H")
+        *out.partial = false
+        s.owner = 0
+        s.drafting = false
+        return 0
+    }
+    if op == api.PAGE {
+        if a != 0 && a != 1 { return -22 }
+        if fb.page(out.console, a == 1) { s.owner = pid; return 1 }
+        if !s.drafting { s.owner = 0 }
+        return 0
+    }
+    if op == api.RESUME {
+        if s.owner == pid { fb.resume(out.console) }
+        if !s.drafting { s.owner = 0 }
+        return 0
+    }
+    if op == api.STYLED {
+        if b < 0 || b > s.packet.data.len || style < 0 || style > fb.MATCH as i64 { return -22 }
+        if b == 0 { return 0 }
+        if !snapshot(m, a, b, 1, s.packet.data[..]) { return -14 }
+        release(s, out, pid)
+        out.styled(out.context, str(s.packet.data[..b]), style as u8)
+        return 0
+    }
+    if op != api.CHANGED && op != api.DRAFT && op != api.FINISH { return -22 }
+    if b < size_of(api.Header) || b > size_of(api.Packet) { return -22 }
+    let packet = &s.packet
+    if packet == null || !snapshot(m, a, b, 8, slice_from(packet as *u8, size_of(api.Packet))) { return -14 }
+    present(s, out, pid, op, b)
+}

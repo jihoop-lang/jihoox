@@ -1,10 +1,8 @@
 // One owner per physical console. No address from the calling process
 // survives the syscall, so cleanup also works after switching page tables.
-import std.bytes { copy_into }
 import "../api/screen.jhp" as api
 import "../drivers/framebuffer.jhp" as fb
-import "../fs/bounds.jhp" { bounded_end }
-import "../process/request.jhp" { Memory }
+import "../process/request.jhp" { Memory, mapped, snapshot }
 import "../text.jhp" as cells
 
 pub struct Session {
@@ -30,18 +28,9 @@ pub fn release(s: *Session, d: Display, pid: i64) {
     *s = zeroed(Session)
 }
 
-fn mapped(m: Memory, address: i64, n: i64, alignment: i64, writing: bool) -> bool {
-    address > 0 && (address & (alignment - 1)) == 0 &&
-        bounded_end(address, n, 0x7fffffffffffffff) >= 0 &&
-        m.access != null && m.access(m.context, address, n, writing)
-}
-
 fn draw(p: *api.Packet, c: *fb.Console, m: Memory, op: i64, address: i64, size: i64) -> i64 {
     if p == null || size < size_of(api.Header) || size > size_of(api.Packet) { return -22 }
-    if address == 0 || !mapped(m, address, size, 8, false) { return -14 }
-    // Another thread can still write to these pages. Interpret only the
-    // kernel copy, even for the header and the per-column palette bytes.
-    if !copy_into(slice_from(p as *u8, size), slice_from(address as *u8, size)) { return -22 }
+    if !snapshot(m, address, size, 8, slice_from(p as *u8, size_of(api.Packet))) { return -14 }
     let h = p.header
     let n = size - size_of(api.Header)
     if n < 0 || n > p.data.len || h.length < 0 || h.length > n { return -22 }
@@ -64,8 +53,7 @@ fn draw(p: *api.Packet, c: *fb.Console, m: Memory, op: i64, address: i64, size: 
 fn serial(s: *Session, d: Display, m: Memory, address: i64, size: i64) -> i64 {
     if size < 0 || size > s.packet.data.len { return -22 }
     if size == 0 { return 0 }
-    if address == 0 || !mapped(m, address, size, 1, false) { return -14 }
-    if !copy_into(s.packet.data[..], slice_from(address as *u8, size)) { return -22 }
+    if !snapshot(m, address, size, 1, s.packet.data[..]) { return -14 }
     // Keep a child's output on screen until the app actually draws again.
     if !s.alternate {
         d.write(d.context, "\x1b[?1049h\x1b[2J")
