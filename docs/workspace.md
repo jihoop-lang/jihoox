@@ -94,7 +94,9 @@ Try typing `printl` followed by **Tab** for `println`. The editor searches
 the open file and its imports. Press Tab again to page through a list of
 choices. At the start of a blank line Tab indents. **Ctrl+Z** undoes a
 completion in one step. **Ctrl+S** saves and **Ctrl+R** runs the file.
-The editor accepts printable ASCII, tabs and LF, up to 64 KiB.
+Press **Ctrl+K** to save and check. If the compiler suggests a fix,
+press **Ctrl+T** to preview it and **Y** to apply it.
+The editor accepts printable ASCII, Hangul, tabs and LF, up to 64 KiB.
 It keeps 256 undo steps. If the program changes the file on disk, the
 editor refuses to overwrite that version. The parent directory must exist
 before you open a new file.
@@ -287,7 +289,10 @@ To switch projects, use `:save math.jhp`, `:reset` and later `:load math.jhp`.
 
 - **Up / Down** recall up to 32 input lines and restore the current draft.
   **Left / Right**, **Home / End**, **Backspace** and **Delete** edit a
-  line of up to 512 printable ASCII characters.
+  line of up to 512 UTF-8 bytes of printable ASCII and Hangul.
+- **Ctrl+O** switches between English and two-set Korean. Try `gksrmf`
+  for `한글`, or send UTF-8 Hangul over COM1. Use `:help ko` or
+  `:help 한글` for a Korean quick reference.
 - **Tab** completes Jihoop code at the cursor and commands or paths at
   the end of a line. It extends the shared prefix or displays the choices.
 - Type part of a previous line and press **Ctrl+R** to search for it.

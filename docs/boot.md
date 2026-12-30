@@ -106,7 +106,11 @@ so row padding stays untouched. The [video window](../src/memory/video.jhp)
 maps the scan lines even for a GPU above 4 GiB. Scrolling compares text
 cells in RAM to avoid reading pixels back from the GPU. COM1 remains
 available if graphics are missing or unsupported. The built-in font covers
-printable ASCII. For other text, read the original bytes from COM1.
+printable ASCII, all 11,172 modern Hangul syllables and 51 compatibility
+jamo. A Hangul character occupies two columns. Press **Ctrl+O** for a
+two-set keyboard, or use UTF-8 over COM1. Enter `:help ko` for an
+introduction in Korean. Other glyphs appear as `?` on the framebuffer.
+COM1 preserves the original bytes. See the [display guide](framebuffer.md).
 
 The title shows the active [workspace](workspace.md) or file and the
 input device. Use `:log` to inspect the boot transcript. Page Up and Page Down

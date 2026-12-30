@@ -493,6 +493,8 @@ pub fn test_editor(ctx: *Context) {
 fn korean(ctx: *Context, vm: *Session) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
     if !serial(ctx, vm, [
+            [":help k\t\r", "한글 사용법\n\n"],
+            [":help 한글\r", "수정 제안 확인"],
             ["println(\"안녕하세요\")\r", "\n안녕하세요\njihoox> "],
             ["println(\"\x0fdkssudgktpdy\x0f\")\r", "\n안녕하세요\njihoox> "],
             [":cp /examples/korean.jhp -> /인사.jhp\r", "Copied."],

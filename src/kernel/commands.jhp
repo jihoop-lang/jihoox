@@ -101,7 +101,7 @@ fn candidates(disk: *fs.Volume, m: *Matches, text: str) -> str {
     }
     let arg = cmd.arg
     if cmd.name == ":help" {
-        choices(m, arg, ["code", "editor", "files", "jobs", "projects"])
+        choices(m, arg, ["code", "editor", "files", "jobs", "ko", "projects"])
         return arg
     }
     if pid_command(cmd.name) {
