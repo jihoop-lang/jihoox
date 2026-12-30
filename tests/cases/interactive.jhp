@@ -263,7 +263,27 @@ fn files(ctx: *Context, vm: *Session) -> bool {
     send(ctx, vm, "y\r")
 }
 
-type Script = Keyboard | Jobs | Project | Files | Save | Restore | Recover | Offline
+fn editor(ctx: *Context, vm: *Session) -> bool {
+    if !await_text(ctx, vm, "jihoox> ") { return false }
+    if !serial(ctx, vm, [
+            [":edit draft.jhp\r", "Ctrl+S save"],
+            ["fn main() {\rprintln(6 + 6)\r}\x13", "Saved in RAM."],
+            ["\x066", "\x1b[7m6\x1b[27m"],
+            ["\x1b[A", "2/2"], ["\t7", "With: 7"], ["\r", "Replaced."],
+            ["\x06+\t*\r", "Replaced."], ["\x12", "Running draft.jhp\n42\n"],
+            ["\x1b", "jihoox> "], [":edit notes.txt\r", "Tab insert tab"],
+            ["draft draft\r\tdraft\x12", "Only .jhp files can run."],
+            ["\x06draft\tfinal\x14", "Replace all?"], ["n", "Ctrl+T replace all"],
+            ["\x14y", "Replaced all."], ["\x1a", "draft draft"], ["\x19", "final final"],
+            ["\x07", "Go to: "], ["99\r", "Outside file."], ["\x152:2\rnote: \x13", "Saved in RAM."],
+            ["\x1b", "jihoox> "], [":cat notes.txt\r", "final final\n\tnote: final\njihoox> "],
+            [":edit notes.txt:1:7\r", "Tab insert tab"], ["more \x13", "Saved in RAM."],
+            ["\x1b", "jihoox> "], [":cat notes.txt\r", "final more final\n\tnote: final\njihoox> "],
+            [":shutdown\r", "[y/N] "]]) { return false }
+    send(ctx, vm, "y\r")
+}
+
+type Script = Keyboard | Jobs | Project | Files | Editor | Save | Restore | Recover | Offline
 
 fn persistence(ctx: *Context, vm: *Session, script: Script) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
@@ -316,6 +336,8 @@ fn run_session(ctx: *Context, devices: media.Devices, script: Script, esp: str, 
     let via_serial = script != Keyboard || devices == media.UsbSerial
     var cmd = if studio {
         command(ctx, media.studio(ctx, esp, disk, ["-display", "none", "-vga", "none"]))
+    } else if script == Editor {
+        command(ctx, media.machine(ctx, esp, "512M", ["-display", "none"]))
     } else if script != Keyboard {
         command(ctx, media.machine(ctx, esp, "512M", ["-display", "none", "-vga", "none"]))
     } else if via_serial {
@@ -339,6 +361,7 @@ fn run_session(ctx: *Context, devices: media.Devices, script: Script, esp: str, 
     os_close(input.read_fd)
     os_close(cmd.stdout)
     let passed = if studio { persistence(ctx, &vm, script) }
+    else if script == Editor { editor(ctx, &vm) }
     else if script == Files { files(ctx, &vm) }
     else if script == Project { project(ctx, &vm) }
     else if script == Jobs { jobs(ctx, &vm) } else { exercise(ctx, &vm, devices) }
@@ -411,4 +434,9 @@ pub fn test_studio(ctx: *Context) {
     replace_file(ctx, disk, str(data))
     run_session(ctx, media.Ps2, Offline, esp, disk, format(ctx.mem, f"{ctx.tmp}/offline.log"))
     expect(read(ctx, disk) == str(data))
+}
+
+// Edit a running program and plain text with both framebuffer and COM1 active.
+pub fn test_editor(ctx: *Context) {
+    boot(ctx, media.Ps2, Editor)
 }

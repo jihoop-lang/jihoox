@@ -1,0 +1,191 @@
+// One prompt belongs to an open file. Reuse the workspace's line editor
+// so Home, Delete and Ctrl+U have the same behavior here and at jihoox>.
+import std.bytes { copy_into, IntBuffer, format_int_text }
+import "../../drivers/keys.jhp" as keys
+import "../line.jhp" as line
+import "../search.jhp" as search
+import "../editor.jhp" as ed
+
+type Mode = Writing | Finding | Replacing | Confirm | Jump
+type Direction = AtCaret | Next | Previous
+
+pub struct Prompt {
+    private mode: Mode
+    private origin: ed.Bookmark
+    private input: line.Line
+    private replacement: line.Line
+    private accepted: line.Line
+    private query: search.Query
+    private message: str
+    index: i64
+    count: i64
+    highlight: i64
+}
+
+pub fn active(p: *Prompt) -> bool { p.mode != Writing }
+
+// Enumerate disjoint matches in file order. The same rule drives both
+// the displayed count and Replace All, including overlapping patterns.
+fn locate(p: *Prompt, b: *ed.Buffer, how: Direction) {
+    if how == AtCaret { ed.restore(b, p.origin) }
+    let text = ed.text(b)
+    let pivot = ed.cursor(b)
+    let needle = line.text(&p.input)
+    p.index = 0
+    p.count = 0
+    p.highlight = 0
+    if !search.compile(&p.query, needle) { return }
+    var first = -1
+    var last = -1
+    var chosen = -1
+    var from = 0
+    while from < text.len {
+        let at = search.find(&p.query, text, from)
+        if at < 0 { break }
+        if first < 0 { first = at }
+        last = at
+        p.count += 1
+        let take = if how == Previous { at < pivot }
+            else { chosen < 0 && (at > pivot || (how == AtCaret && at == pivot)) }
+        if take { chosen = at; p.index = p.count }
+        from = at + needle.len
+    }
+    if first < 0 { return }
+    if chosen < 0 {
+        chosen = if how == Previous { last } else { first }
+        p.index = if how == Previous { p.count } else { 1 }
+    }
+    ed.seek(b, chosen);
+    p.highlight = needle.len
+}
+
+fn close(p: *Prompt, b: *ed.Buffer, all: bool) {
+    if p.mode == Jump {
+        if !ed.go_to(b, line.text(&p.input)) {
+            p.message = "Outside file. Use line or line:column starting at 1. Esc cancels."
+            return
+        }
+    } else if p.mode == Replacing || p.mode == Confirm {
+        let add = line.text(&p.replacement)
+        if add == search.pattern(&p.query) {
+            p.mode = Replacing
+            p.message = "Same text. Change the replacement or press Esc to cancel."
+            return
+        }
+        let n = ed.replace(b, &p.query, add, all)
+        if n < 0 {
+            p.mode = Replacing
+            p.message = "Does not fit. Shorten replacement or press Esc to cancel."
+            return
+        }
+        if n == 0 { p.message = "No match. Esc cancels."; return }
+        p.message = if all { "Replaced all. Ctrl+Z undoes the entire change." }
+            else { "Replaced. Ctrl+Z undo   Ctrl+N next   Ctrl+P previous" }
+        p.highlight = 0
+    }
+    if p.mode != Jump { p.accepted = p.input }
+    p.mode = Writing
+}
+
+fn edit(p: *Prompt, b: *ed.Buffer, ch: u8) {
+    let input = if p.mode == Replacing { &p.replacement } else { &p.input }
+    let n = line.text(input).len
+    if n == line.WIDTH && ch >= 32 && ch <= 126 {
+        p.message = "Input full. Delete some text or press Esc to cancel."
+        return
+    }
+    line.edit(input, ch)
+    if p.mode == Finding && n != line.text(input).len { locate(p, b, AtCaret) }
+}
+
+// Consume the entire interaction, including the key that dismisses a
+// prompt. Esc may cancel a preview but must never also close the file.
+pub fn key(p: *Prompt, b: *ed.Buffer, ch: u8) -> bool {
+    p.message = ""
+    let next = ch == 14
+    let previous = ch == 16
+    if p.mode == Writing {
+        p.highlight = 0
+        if ch != 6 && ch != 7 && !next && !previous { return false }
+        p.origin = ed.bookmark(b)
+        p.count = 0
+        p.index = 0
+        if next || previous {
+            p.input = p.accepted
+            locate(p, b, if next { Next } else { Previous })
+            if p.count == 0 { p.message = "No match. Ctrl+F starts a new search." }
+        } else {
+            p.input = zeroed(line.Line)
+            p.replacement = zeroed(line.Line)
+            p.mode = if ch == 6 { Finding } else { Jump }
+        }
+        return true
+    }
+    if ch == 27 || ch == 3 {
+        ed.restore(b, p.origin)
+        p.mode = Writing
+        p.highlight = 0
+    } else if p.mode == Confirm {
+        if ch == 'y' || ch == 'Y' { close(p, b, true) }
+        else if ch == 'n' || ch == 'N' || ch == 10 { p.mode = Replacing }
+    } else if p.mode == Jump {
+        if ch == 10 { close(p, b, false) } else { edit(p, b, ch) }
+    } else if ch == 9 || ch == 10 || next || previous || ch == keys.UP || ch == keys.DOWN {
+        if line.text(&p.input).len == 0 {
+            p.input = p.accepted
+            locate(p, b, AtCaret)
+        }
+        if ch == 9 && p.mode == Replacing { p.mode = Finding }
+        else if p.count == 0 { p.message = "No match. Edit the search text or press Esc to cancel." }
+        else if ch == 9 { p.mode = Replacing }
+        else if ch == 10 { close(p, b, false) }
+        else { locate(p, b, if ch == keys.UP || previous { Previous } else { Next }) }
+    } else if ch == 20 && p.mode == Replacing {
+        p.mode = Confirm
+    } else { edit(p, b, ch) }
+    true
+}
+
+pub struct Field { label: str, text: str, caret: i64 }
+
+// Clip around the input caret independently for each display. A caret
+// just past the end of a full row still needs its own visible cell.
+pub fn field(p: *Prompt, width: i64) -> Field {
+    if width <= 0 { return zeroed(Field) }
+    let replacing = p.mode == Replacing || p.mode == Confirm
+    let input = if replacing { &p.replacement } else { &p.input }
+    let label: str = if width < 10 { "" } else if replacing { "With: " }
+        else if p.mode == Jump { "Go to: " } else { "Find: " }
+    let text = line.text(input)
+    let room = width - label.len
+    let left = if input.cursor < room { 0 } else { input.cursor - room + 1 }
+    let end = if left + room < text.len { left + room } else { text.len }
+    if left < 0 || end < left || end > text.len { return zeroed(Field) }
+    Field { label, text: text[left..end], caret: label.len + input.cursor - left }
+}
+
+pub fn status(p: *Prompt, dst: [var]u8) -> str {
+    if p.message.len != 0 { return p.message }
+    if p.mode == Jump { return "Line or line:column   Enter jump   Esc cancel" }
+    if p.mode == Writing && p.highlight == 0 { return "" }
+    if p.count == 0 {
+        if line.text(&p.input).len > 0 { return "No match. Edit the search text or press Esc to cancel." }
+        if line.text(&p.accepted).len != 0 { return "Type to find   Enter reuse search   Tab replace   Esc cancel" }
+        return "Type to find   Up/Down move   Tab replace   Esc cancel"
+    }
+    let hint: str = if p.mode == Confirm { "Replace all?   Y replace   N back   Esc cancel" }
+        else if p.mode == Replacing && line.text(&p.replacement).len == 0 {
+            "Enter delete   Ctrl+T delete all   Tab find   Esc cancel"
+        } else if p.mode == Replacing { "Enter replace   Ctrl+T replace all   Tab find   Esc cancel" }
+        else if p.mode == Finding { "Up/Down move   Tab replace   Enter jump   Esc cancel" }
+        else { "Ctrl+N next   Ctrl+P previous   Ctrl+F find" }
+    var current = zeroed(IntBuffer)
+    var total = zeroed(IntBuffer)
+    var n = 0
+    for part in [format_int_text(&current, p.index), "/", format_int_text(&total, p.count), "   ", hint] {
+        if n < 0 || n > dst.len || !copy_into(dst[n..], part) { return hint }
+        n += part.len
+    }
+    if n < 0 || n > dst.len { return hint }
+    str(dst[..n])
+}

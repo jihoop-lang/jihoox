@@ -40,6 +40,7 @@ import "session.jhp" as session
 import "commands.jhp" as commands
 import "commands.jhp" { JOB_SLOTS }
 import "editor.jhp" as editor
+import "editor/prompt.jhp" as edit_prompt
 import "editor/target.jhp" as edit_target
 import "syntax.jhp" as syntax
 import std.bytes { IntBuffer, format_int_text, copy_into }

@@ -3,9 +3,11 @@ import std.build { Context }
 import std.slice { clone }
 import "../../src/fs/ramfs.jhp" as fs
 import "../../src/kernel/editor/target.jhp" as target
+import "../../src/kernel/editor/prompt.jhp" as prompt
 import std.testing { expect, expect_equal }
 import "../../src/drivers/keys.jhp" as keys
 import "../../src/kernel/editor.jhp" as ed
+import "../../src/kernel/search.jhp" as search
 import "../../src/kernel/syntax.jhp" as syntax
 import "../../src/drivers/framebuffer.jhp" as fb
 
@@ -291,4 +293,186 @@ pub fn test_plain() {
     expect(!ed.plain(&b))
     for ch in [123u8, 10] { expect(ed.edit(&b, ch, 6)) }
     expect_equal(ed.text(&b), "{\n    ")
+}
+
+// Replace one or every disjoint occurrence without searching inserted
+// bytes. Deleting all matches is a single step with its own caret.
+pub fn test_replace() {
+    var b = zeroed(ed.Buffer)
+    var q = zeroed(search.Query)
+    expect(ed.open(&b, "!aaab aa?", true))
+    expect(search.compile(&q, "aa"))
+    expect_equal(ed.replace(&b, &q, "bad", false), 0)
+    expect(ed.seek(&b, 1))
+    expect_equal(ed.replace(&b, &q, "\x1b", true), 0)
+    expect(!ed.dirty(&b))
+    expect_equal(ed.replace(&b, &q, "aaaa", false), 1)
+    expect_equal(ed.text(&b), "!aaaaab aa?")
+    expect_equal(ed.cursor(&b), 5)
+    expect(ed.undo(&b))
+    expect(ed.seek(&b, 6))
+    expect_equal(ed.replace(&b, &q, "", true), 2)
+    expect_equal(ed.text(&b), "!ab ?")
+    expect_equal(ed.cursor(&b), 4)
+    expect(ed.undo(&b))
+    expect_equal(ed.cursor(&b), 6)
+    expect(!ed.dirty(&b))
+    expect(ed.redo(&b))
+    expect_equal(ed.text(&b), "!ab ?")
+    expect(ed.undo(&b))
+    expect_equal(ed.replace(&b, &q, "aaa", true), 2)
+    expect_equal(ed.text(&b), "!aaaab aaa?")
+    expect_equal(ed.cursor(&b), 10)
+    expect(ed.undo(&b))
+    expect(!ed.undo(&b))
+}
+
+// A result that fits the edited span but overflows the file must preserve
+// the text, caret and redo branch. A full edit wraps the byte ring, evicts
+// only entire edits and can still be undone or redone without loss.
+pub fn test_replace_limit() {
+    var b = zeroed(ed.Buffer)
+    var q = zeroed(search.Query)
+    var file = zeroed([ed.CAPACITY]u8)
+    for i in 0..file.len { file[i] = 'x' }
+    file[2] = 'y'
+    expect(ed.open(&b, str(file[..]), true))
+    expect(search.compile(&q, "y"))
+    expect(ed.seek(&b, 2))
+    expect_equal(ed.replace(&b, &q, "x", false), 1)
+    expect(ed.undo(&b))
+    expect_equal(ed.replace(&b, &q, "yy", true), -1)
+    expect_equal(ed.cursor(&b), 2)
+    expect(!ed.dirty(&b) && ed.redo(&b))
+    expect(search.compile(&q, "x"))
+    expect_equal(ed.replace(&b, &q, "xx", true), -1)
+    expect_equal(ed.replace(&b, &q, "z", true), ed.CAPACITY)
+    expect_equal(ed.cursor(&b), 4)
+    for i in 0..file.len { file[i] = 'z' }
+    expect_equal(ed.text(&b), str(file[..]))
+    expect(ed.undo(&b))
+    expect(!ed.undo(&b))
+    for i in 0..file.len { file[i] = 'x' }
+    expect_equal(ed.text(&b), str(file[..]))
+    expect(ed.redo(&b))
+    expect(search.compile(&q, "z"))
+    expect_equal(ed.replace(&b, &q, "", true), ed.CAPACITY)
+    expect_equal(ed.text(&b), "")
+    expect_equal(ed.cursor(&b), 0)
+    expect(ed.undo(&b))
+    expect_equal(ed.text(&b).len, ed.CAPACITY)
+    expect(!ed.undo(&b))
+}
+
+fn type_keys(p: *prompt.Prompt, b: *ed.Buffer, input: str) {
+    for ch in input { expect(prompt.key(p, b, ch)) }
+}
+
+// Find previews from the current caret and wraps in either direction.
+// Cancelling a new query preserves the old one, position and scroll.
+pub fn test_find() {
+    var b = zeroed(ed.Buffer)
+    var p = zeroed(prompt.Prompt)
+    expect(ed.open(&b, "cat\nCat\n\tcat\ncat", true))
+    expect(ed.go_to(&b, "2"))
+    let origin = ed.view(&b, 4, 2)
+    type_keys(&p, &b, "\x06cat")
+    expect(prompt.active(&p))
+    expect_equal(p.count, 3)
+    expect_equal(p.index, 2)
+    expect_equal(p.highlight, 3)
+    expect_equal(ed.cursor(&b), 9)
+    let visible = ed.focus(&b, null, 4, 2, p.highlight)
+    expect_equal(visible.left, 3)
+    expect_equal(visible.x, 1)
+    expect(prompt.key(&p, &b, keys.DOWN))
+    expect_equal(ed.cursor(&b), 13)
+    expect(prompt.key(&p, &b, keys.DOWN))
+    expect_equal(ed.cursor(&b), 0)
+    expect(prompt.key(&p, &b, keys.UP))
+    expect_equal(ed.cursor(&b), 13)
+    type_keys(&p, &b, "z\n")
+    expect(prompt.active(&p) && p.count == 0)
+    expect_equal(ed.cursor(&b), 4)
+    type_keys(&p, &b, "\x08\n")
+    expect(!prompt.active(&p))
+    expect_equal(ed.cursor(&b), 9)
+    type_keys(&p, &b, "\x0e")
+    expect_equal(ed.cursor(&b), 13)
+    type_keys(&p, &b, "\x10")
+    expect_equal(ed.cursor(&b), 9)
+    expect(ed.go_to(&b, "2"))
+    type_keys(&p, &b, "\x06Cat")
+    expect_equal(p.count, 1)
+    type_keys(&p, &b, "\x15cat")
+    expect_equal(ed.focus(&b, null, 2, 1, p.highlight).x, 0)
+    type_keys(&p, &b, "\x1b")
+    expect(!prompt.active(&p) && p.highlight == 0)
+    expect_equal(ed.cursor(&b), 4)
+    let restored = ed.view(&b, 4, 2)
+    expect_equal(restored.top, origin.top)
+    expect_equal(restored.left, origin.left)
+    type_keys(&p, &b, "\x06other\x03\x10")
+    expect_equal(ed.cursor(&b), 0)
+    expect(!ed.dirty(&b) && !ed.undo(&b))
+}
+
+// A blank replacement deletes only on Enter. Replacing every match
+// requires confirmation, and neither N nor Enter changes any source.
+pub fn test_substitute() {
+    var b = zeroed(ed.Buffer)
+    var p = zeroed(prompt.Prompt)
+    expect(ed.open(&b, "x x x", true))
+    type_keys(&p, &b, "\x06x\t\n")
+    expect_equal(ed.text(&b), " x x")
+    expect(ed.undo(&b))
+    type_keys(&p, &b, "\x06\tx\n")
+    expect(prompt.active(&p) && !ed.dirty(&b))
+    type_keys(&p, &b, "\x15word\x14n\x14\n")
+    expect(prompt.active(&p) && !ed.dirty(&b))
+    type_keys(&p, &b, "\t\x0e\t\x14y")
+    expect(!prompt.active(&p))
+    expect_equal(ed.text(&b), "word word word")
+    expect_equal(ed.cursor(&b), 9)
+    expect(ed.undo(&b))
+    expect(!ed.dirty(&b) && !ed.undo(&b))
+    expect(ed.redo(&b))
+    type_keys(&p, &b, "\x0e")
+    expect_equal(p.highlight, 0)
+    type_keys(&p, &b, "\x06word\t\x14\x1b")
+    expect(!prompt.active(&p))
+    expect_equal(ed.text(&b), "word word word")
+    expect(!prompt.key(&p, &b, 27))
+}
+
+// The editable command field follows its own caret on narrow displays.
+// An invalid jump stays open and cannot leak keystrokes into the source.
+pub fn test_prompt() {
+    var b = zeroed(ed.Buffer)
+    var p = zeroed(prompt.Prompt)
+    var status = zeroed([80]u8)
+    expect(ed.open(&b, "zero\none\n", true))
+    type_keys(&p, &b, "\x079999999999\n")
+    expect(prompt.active(&p) && ed.cursor(&b) == 0)
+    expect(prompt.status(&p, status[..]).len > 0)
+    type_keys(&p, &b, "\x152:2\n")
+    expect(!prompt.active(&p))
+    expect_equal(ed.cursor(&b), 6)
+    type_keys(&p, &b, "\x06abcdefgh")
+    let field = prompt.field(&p, 10)
+    expect_equal(field.text, "fgh")
+    expect_equal(field.caret, 9)
+    expect_equal(prompt.field(&p, 20).text, "abcdefgh")
+    expect_equal(prompt.field(&p, 1).caret, 0)
+    expect(prompt.key(&p, &b, keys.HOME))
+    expect_equal(prompt.field(&p, 10).text, "abcd")
+    expect(prompt.key(&p, &b, keys.DELETE))
+    expect_equal(prompt.field(&p, 10).text, "bcde")
+    type_keys(&p, &b, "\x0bone")
+    expect_equal(p.count, 1)
+    expect(prompt.status(&p, status[..]).len < 80)
+    expect_equal(ed.cursor(&b), 5)
+    type_keys(&p, &b, "\x1b")
+    expect_equal(ed.cursor(&b), 6)
+    expect(!ed.dirty(&b))
 }

@@ -1,0 +1,31 @@
+// Build the single span from the first match through the last. No
+// mutation occurs until every replacement fits, so even deleting or
+// expanding thousands of matches can be undone as one ordinary edit.
+fn replace_all(b: *Buffer, q: *search.Query, add: str) -> i64 {
+    let s = text(b)
+    let width = search.pattern(q).len
+    var stage = zeroed([CAPACITY]u8)
+    var first = 0
+    var read = 0
+    var used = 0
+    var count = 0
+    var cursor = -1
+    while read < s.len {
+        let at = search.find(q, s, read)
+        if at < 0 { break }
+        if count == 0 { first = at; read = at }
+        if read < 0 || read > at || at > s.len || used < 0 || used > stage.len ||
+            !copy_into(stage[used..], s[read..at]) { return -1 }
+        used += at - read
+        if used < 0 || used > stage.len || !copy_into(stage[used..], add) { return -1 }
+        used += add.len
+        if at == b.cursor { cursor = first + used }
+        read = at + width
+        count += 1
+    }
+    if cursor < 0 { return 0 }
+    if used < 0 || used > stage.len || !change(b, first, read - first, str(stage[..used]), cursor) {
+        return -1
+    }
+    count
+}

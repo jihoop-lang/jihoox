@@ -3,13 +3,14 @@
 // the transcript and a short preview under the source.
 const GUTTER = 7
 const SERIAL_WIDTH = 72
-const EDIT_KEYS: str = "Ctrl+S save  Ctrl+R run  Tab complete  Ctrl+Z undo  Ctrl+Y redo  Esc close"
-const TEXT_KEYS: str = "Ctrl+S save  Tab insert tab  Ctrl+Z undo  Ctrl+Y redo  Esc close"
+const EDIT_KEYS: str = "Ctrl+S save  ^R run  Tab complete  ^F find  ^G line  ^Z/Y undo/redo  Esc close"
+const TEXT_KEYS: str = "Ctrl+S save  Tab insert tab  ^F find  ^G line  ^Z/Y undo/redo  Esc close"
 
 struct SerialRow {
     number: i64
     bytes: [SERIAL_WIDTH]u8
     size: i64
+    mark: i64, span: i64
 }
 
 struct Panel {
@@ -23,9 +24,12 @@ struct Panel {
     alternate: bool
     modified: bool
     shown: str
-    last: str
+    last: [80]u8
+    last_size: i64
     cache: [22]SerialRow
     scroll: editor.Scroll
+    saved_scroll: editor.Scroll
+    prompt: edit_prompt.Prompt
     feedback: [80]u8
     next: i64
 }
@@ -58,8 +62,11 @@ fn draw_panel(k: *Kernel, w: *Workspace, p: *Panel) {
         p.title = name
     }
     fb.hide(c)
-    let message = if p.message.len > 0 { p.message } else if editor.plain(b) { TEXT_KEYS } else { EDIT_KEYS }
-    fb.field(c, 0, 0, fb.width(c), message, if p.message.len > 0 { fb.VALUE } else { fb.MUTED })
+    var status = zeroed([80]u8)
+    let hint = edit_prompt.status(&p.prompt, status[..])
+    let message = if p.message.len > 0 { p.message } else if hint.len > 0 { hint }
+        else if editor.plain(b) { TEXT_KEYS } else { EDIT_KEYS }
+    fb.field(c, 0, 0, fb.width(c), message, if p.message.len + hint.len > 0 { fb.VALUE } else { fb.MUTED })
     if p.output > 0 {
         fb.field(c, p.rows + 1, 0, fb.width(c), "Output", fb.RUN)
         fb.tail(c, p.output)
@@ -78,7 +85,7 @@ fn serial_title(p: *Panel, name: str, message: str) {
         serial.write("\x1b[?1049h\x1b[2J")
         p.alternate = true
         p.shown = ""
-        p.last = ""
+        p.last_size = -1
         for i in 0..p.cache.len { p.cache[i].number = -1 }
     }
     if p.shown != name {
@@ -90,38 +97,66 @@ fn serial_title(p: *Panel, name: str, message: str) {
         else { serial.write(path) }
         p.shown = name
     }
-    if p.last != message {
+    let n = p.last_size
+    if n < 0 || n > p.last.len || str(p.last[..n]) != message {
         serial.write("\x1b[2;1H\x1b[K")
         serial.write(message)
-        p.last = message
+        p.last_size = if copy_into(p.last[..], message) { message.len } else { -1 }
     }
 }
 
-fn serial_row(p: *Panel, row: i64, n: i64, label: str, text: str) {
+fn serial_row(p: *Panel, row: i64, n: i64, label: str, text: str, mark: i64, span: i64) {
     if row < 0 || row >= p.cache.len { return }
     let prev = &p.cache[row]
     let count = prev.size
-    if n == prev.number && count >= 0 && count <= prev.bytes.len && text == str(prev.bytes[..count]) { return }
+    if n == prev.number && mark == prev.mark && span == prev.span &&
+        count >= 0 && count <= prev.bytes.len && text == str(prev.bytes[..count]) { return }
     locate_serial(row + 2, 0)
     serial.write("\x1b[K")
     for i in 0..GUTTER - 2 - label.len { serial.put(' ') }
     serial.write(label)
     serial.write("  ")
-    serial.write(text)
+    let end = if mark + span > text.len { text.len } else { mark + span }
+    if mark >= 0 && end > mark && end <= text.len {
+        serial.write(text[..mark])
+        serial.write("\x1b[7m")
+        serial.write(text[mark..end])
+        serial.write("\x1b[27m")
+        serial.write(text[end..])
+    } else { serial.write(text) }
     if copy_into(prev.bytes[..], text) {
         prev.number = n
         prev.size = text.len
+        prev.mark = mark
+        prev.span = span
+    }
+}
+
+fn draw_prompt(c: *fb.Console, p: *Panel, com1: bool) {
+    let width = if com1 { GUTTER + SERIAL_WIDTH } else { fb.width(c) }
+    let field = edit_prompt.field(&p.prompt, width)
+    if com1 {
+        p.cache[0].number = -1
+        serial.write("\x1b[3;1H\x1b[K")
+        serial.write(field.label)
+        serial.write(field.text)
+        locate_serial(2, field.caret)
+    } else {
+        fb.field(c, 1, 0, field.label.len, field.label, fb.RUN)
+        fb.field(c, 1, field.label.len, width - field.label.len, field.text, fb.PLAIN)
+        fb.caret(c, field.caret, 1)
     }
 }
 
 fn draw_code(c: *fb.Console, b: *editor.Buffer, p: *Panel, com1: bool) {
     var width = if com1 { SERIAL_WIDTH } else { fb.width(c) - GUTTER }
-    let rows = if com1 { p.cache.len } else { p.rows }
+    let inset = if edit_prompt.active(&p.prompt) { 1 } else { 0 }
+    let rows = (if com1 { p.cache.len } else { p.rows }) - inset
     var storage = zeroed([1024]u8)
     var colors = zeroed([1024]u8)
     if width > storage.len { width = storage.len }
     if width <= 0 || width > storage.len { return }
-    let v = if com1 { editor.view_at(b, &p.scroll, width, rows) } else { editor.view(b, width, rows) }
+    let v = editor.focus(b, if com1 { &p.scroll } else { null }, width, rows, p.prompt.highlight)
     var first = v.first
     let s = editor.text(b)
     let color = !com1 && !editor.plain(b)
@@ -139,17 +174,24 @@ fn draw_code(c: *fb.Console, b: *editor.Buffer, p: *Panel, com1: bool) {
                 syntax.styles(&state, s[old..last], v.left, colors[..])
             }
         }
+        let active = row == v.y
+        let span = if active { p.prompt.highlight } else { 0 }
         if com1 {
-            serial_row(p, row, if label.len == 0 { 0 } else { v.top + row + 1 }, label, text)
+            serial_row(p, row + inset, if label.len == 0 { 0 } else { v.top + row + 1 },
+                label, text, if span > 0 { v.x } else { 0 }, span)
             continue
         }
+        let y = row + 1 + inset
         let start = GUTTER - 2 - label.len
-        let active = row == v.y
-        fb.field(c, row + 1, 0, start, "", fb.PLAIN)
-        fb.field(c, row + 1, start, GUTTER - start, label, if active { fb.OKAY } else { fb.MUTED })
-        fb.colored_field(c, row + 1, GUTTER, fb.width(c) - GUTTER, text, fb.PLAIN, colors[..])
+        fb.field(c, y, 0, start, "", fb.PLAIN)
+        fb.field(c, y, start, GUTTER - start, label, if active { fb.OKAY } else { fb.MUTED })
+        if color || span > 0 {
+            for i in v.x..v.x + span { if i >= 0 && i < colors.len { colors[i] = fb.MATCH } }
+            fb.colored_field(c, y, GUTTER, fb.width(c) - GUTTER, text, fb.PLAIN, colors[..])
+        } else { fb.field(c, y, GUTTER, fb.width(c) - GUTTER, text, fb.PLAIN) }
     }
-    if com1 { locate_serial(v.y + 2, GUTTER + v.x) }
+    if inset > 0 { draw_prompt(c, p, com1) }
+    else if com1 { locate_serial(v.y + 2, GUTTER + v.x) }
     else { fb.caret(c, GUTTER + v.x, 1 + v.y) }
 }
 
@@ -160,6 +202,7 @@ fn open_panel(k: *Kernel, p: *Panel) -> bool {
     if h < 1 && !p.serial { return false }
     p.rows = if h > 0 { h - 1 } else { p.cache.len }
     if p.output > p.rows / 3 { p.output = p.rows / 3 }
+    if p.output > p.rows - 3 { p.output = p.rows - 3 }
     if p.output > 0 { p.rows -= p.output + 1 }
     return true
 }
@@ -217,7 +260,6 @@ fn editor_tab(k: *Kernel, w: *Workspace, p: *Panel) {
     let b = &w.buffer
     let m = &w.matches
     let edit = commands.code(k.disk, p.path, editor.text(b), editor.cursor(b), m)
-    p.last = "" // The feedback buffer is reused for each page.
     if edit.indent {
         if !editor.edit(b, 9, p.rows) { p.message = "Buffer full. Remove text to continue." }
     } else if edit.insert.len != 0 || edit.skip != 0 {
@@ -266,6 +308,12 @@ fn edit_file(k: *Kernel, w: *Workspace, name: str) {
         if p.confirm {
             if ch == 'y' || ch == 'Y' { break }
             p.confirm = false
+            continue
+        }
+        let asking = edit_prompt.active(&p.prompt)
+        if edit_prompt.key(&p.prompt, b, ch) {
+            if !asking { p.saved_scroll = p.scroll }
+            else if ch == 27 || ch == 3 { p.scroll = p.saved_scroll }
             continue
         }
         if ch == 27 || ch == 3 {
