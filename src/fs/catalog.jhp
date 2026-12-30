@@ -1,0 +1,33 @@
+// Borrow the kernel's sorted entries only under the filesystem lock.
+// Validate the entire requested destination before writing even one row.
+fn catalog_page(p: *Process, address: i64, offset: i64, out: i64, capacity: i64) -> i64 {
+    if offset < 0 || capacity < 0 || capacity > catalog.LIMIT { return -22 }
+    if (address & 7) != 0 || !allowed(p, address, size_of(catalog.Query), false) { return -14 }
+    let path = *((address + offset_of(catalog.Query, path)) as *UserView)
+    let prefix = *((address + offset_of(catalog.Query, prefix)) as *UserView)
+    if path.len < 0 || prefix.len < 0 { return -22 }
+    if path.len >= p.path.len || prefix.len > catalog.NAME_MAX { return -36 }
+    if !readable_view(p, path) || !readable_view(p, prefix) ||
+        (capacity > 0 && !allowed(p, out, capacity * size_of(catalog.Row), true)) { return -14 }
+
+    // The output may alias the query or its strings. Snapshot both before
+    // the first copy out. Paths always start at the volume root.
+    var bytes = zeroed([catalog.NAME_MAX]u8)
+    if path.len > 0 { copy_bytes(&p.path[0], path.address as *u8, path.len) }
+    if prefix.len > 0 { copy_bytes(&bytes[0], prefix.address as *u8, prefix.len) }
+    let name = str(p.path[..path.len])
+    for byte in name { if byte == 0 { return -22 } }
+    var entries = zeroed([catalog.LIMIT]Entry)
+    let total = list_prefix(p.volume, name, str(bytes[..prefix.len]), offset, entries[..capacity])
+    if total <= offset { return total }
+    for i in 0..capacity {
+        if i >= total - offset { break }
+        let entry = entries[i]
+        var row = zeroed(catalog.Row)
+        if !copy_into(row.name[..], entry.name) { return -36 }
+        row.length = entry.name.len as u8
+        row.directory = entry.directory as u8
+        copy_bytes((out + i * size_of(catalog.Row)) as *u8, &row as *u8, size_of(catalog.Row))
+    }
+    total
+}

@@ -1,7 +1,3 @@
-// JX64 passes str descriptors. Keep their two words as integers until
-// the complete ranges have been validated and copied into kernel memory.
-struct ReplaceView { address: i64, len: i64 }
-
 fn publish_replace(v: *Volume, name: str, original: str, next: str, exists: bool, check: bool) -> i64 {
     let at = walk(&v.root, name, null)
     if at.error != 0 { return if exists && at.error == -2 { -11 } else { at.error } }
@@ -13,18 +9,14 @@ fn publish_replace(v: *Volume, name: str, original: str, next: str, exists: bool
     if install(v, at, next, mode) { 0 } else { -28 }
 }
 
-fn readable_version(p: *Process, view: ReplaceView) -> bool {
-    view.len == 0 || allowed(p, view.address, view.len, false)
-}
-
 // The kernel lock covers lookup, comparison and publication. JX64 user
 // threads can still modify their own bytes, so fetch each descriptor once
 // before any further access checks. Never dereference a user-provided str.
 fn replace_file(p: *Process, address: i64) -> i64 {
     if (address & 7) != 0 || !allowed(p, address, size_of(cas.Request), false) { return -14 }
-    let path = *((address + offset_of(cas.Request, path)) as *ReplaceView)
-    let original = *((address + offset_of(cas.Request, original)) as *ReplaceView)
-    let next = *((address + offset_of(cas.Request, next)) as *ReplaceView)
+    let path = *((address + offset_of(cas.Request, path)) as *UserView)
+    let original = *((address + offset_of(cas.Request, original)) as *UserView)
+    let next = *((address + offset_of(cas.Request, next)) as *UserView)
     let flags = *((address + offset_of(cas.Request, flags)) as *i64)
     let exists = (flags & cas.EXISTS) != 0
     let check = (flags & cas.CHECK) != 0
@@ -33,14 +25,14 @@ fn replace_file(p: *Process, address: i64) -> i64 {
     return stage_replace(p, path, original, next, exists, check)
 }
 
-fn stage_replace(p: *Process, path: ReplaceView, original: ReplaceView, next: ReplaceView,
+fn stage_replace(p: *Process, path: UserView, original: UserView, next: UserView,
     exists: bool, check: bool) -> i64 {
     if path.len <= 0 || original.len < 0 || next.len < 0 { return -22 }
     if path.len >= p.path.len { return -36 }
     if original.len > cas.LIMIT || next.len > cas.LIMIT { return -27 }
     let n = original.len + next.len
     if !allowed(p, path.address, path.len, false) ||
-        !readable_version(p, original) || !readable_version(p, next) { return -14 }
+        !readable_view(p, original) || !readable_view(p, next) { return -14 }
     copy_bytes(&p.path[0], path.address as *u8, path.len)
     let name = str(p.path[..path.len])
     let status = cas.path_status(name)

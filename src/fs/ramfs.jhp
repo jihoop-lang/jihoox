@@ -6,6 +6,8 @@ import libjihoop.file { FileInfo, OS_REGULAR, OS_DIRECTORY }
 import std.bytes { copy_bytes, copy_into, ascii_digit }
 import libjihoop.jihoox as jx
 import "../api/replace.jhp" as cas
+import "../api/catalog.jhp" as catalog
+pub import "../api/catalog.jhp" { Entry }
 import "../memory/heap.jhp" as heap
 import "../memory/layout.jhp" { PAGE_SIZE }
 import "archive.jhp" as archive
@@ -151,11 +153,20 @@ fn allowed(p: *Process, address: i64, count: i64, write: bool) -> bool {
         p.access != null && p.access(p.context, address, count, write)
 }
 
+// JX64 passes str descriptors. Keep their two words as integers until
+// the complete ranges have been validated and copied into kernel memory.
+struct UserView { address: i64, len: i64 }
+
+fn readable_view(p: *Process, view: UserView) -> bool {
+    view.len == 0 || allowed(p, view.address, view.len, false)
+}
+
 include "paths.jhp"
 include "io.jhp"
 include "metadata.jhp"
 include "work.jhp"
 include "replace.jhp"
+include "catalog.jhp"
 
 // Guest tools expect an empty scratch directory even on a fresh volume.
 pub fn prepare_tmp(v: *Volume) -> bool {
@@ -220,8 +231,6 @@ pub fn program_bytes(p: *Process) -> []u8 { contents(p.exe) }
 
 // Console paths start at the root, just like file(). The caller holds
 // the volume exclusively while composing a listing or publishing a save.
-pub struct Entry { name: str, directory: bool }
-
 // Return the total number of matching names, including entries before
 // offset and beyond the output capacity. Offset is zero-based. The views
 // are borrowed until the next mutation. No guest cursor or heap is used.
@@ -403,6 +412,7 @@ pub fn restore_work(v: *Volume, data: []u8, count: i64) -> bool {
 // wire layouts at the ELF boundary so a JX caller cannot select them.
 pub fn native(p: *Process, nr: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
     if nr == cas.NR { return replace_file(p, a) }
+    if nr == catalog.NR { return catalog_page(p, a, b, c, d) }
     if nr == jx.NR_MEMFD_CREATE { return memfd(p, a, b) }
     if nr == jx.NR_OPENAT { return open(p, a, b, c, d) }
     if nr == jx.NR_MKDIRAT { return mkdir(p, a, b, c) }
