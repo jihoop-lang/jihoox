@@ -1,0 +1,27 @@
+// Two writers read the same version. Only the first save can succeed.
+import libjihoop.platform { os_mkdir, os_remove, os_rmdir }
+import "../../src/client/file.jhp" as file
+
+fn edits(path: str) -> bool {
+    var bytes = zeroed([32]u8)
+    let n = file.read(path, bytes[..])
+    if n < 0 || n > bytes.len { return false }
+    let original = str(bytes[..n])
+    if !file.current(path, true, original) { return false }
+    if file.save(path, true, original, "first") != 0 { return false }
+    if file.save(path, true, original, "second") != -11 { return false }
+    if file.save(path, true, original, original) != -11 { return false }
+    file.read(path, bytes[..]) == 5 && str(bytes[..5]) == "first"
+}
+
+fn main() -> i64 {
+    let dir = "/tmp/jihoox-replace"
+    let path = "/tmp/jihoox-replace/note"
+    if os_mkdir(dir) != 0 { println("Cannot create directory"); return 1 }
+    let made = file.save(str(path), false, "", "start") == 0
+    let ok = made && edits(str(path))
+    let removed = !made || os_remove(path) == 0
+    if os_rmdir(dir) != 0 || !removed || !ok { println("File check failed"); return 1 }
+    println("First save kept, stale edits rejected")
+    0
+}
