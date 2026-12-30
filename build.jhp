@@ -45,3 +45,10 @@ pub fn extract(ctx: *Context) {
     }
     work.extract(ctx, work.IMAGE, args.len == 1)
 }
+
+// Restart the last published studio without cross-compiling or repacking.
+pub fn resume(ctx: *Context) {
+    work.resume(ctx, "out/studio", work.IMAGE)
+    println("Reusing out/studio. Run jihoop build studio to pick up host changes.")
+    run(ctx, media.studio(ctx, "out/studio", work.IMAGE, ctx.args))
+}

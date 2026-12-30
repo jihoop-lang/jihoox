@@ -2,7 +2,7 @@ import std.build { Context, cd, entries, files, jihoop, mkdir, read, set_env, wr
 import std.slice { clone }
 import std.arena { alloc_slice }
 import "../../tools/work.jhp" as work
-import std.text { contains }
+import std.text { contains, replace }
 import std.testing { AnyOutput, expect, expect_equal, expect_command, expect_image, includes }
 import std.vec as vec
 import "../../src/fs/archive.jhp" as archive
@@ -155,4 +155,31 @@ pub fn test_extract(ctx: *Context) {
     replace_file(ctx, work.IMAGE, "keep")
     expect_command(ctx, cmd, 1, AnyOutput, includes("expected a private 8 MiB"))
     expect_equal(read(ctx, work.IMAGE), "keep")
+}
+
+// A restart uses the published pair even after a source edit. Refuse a
+// changed EFI image, another mode, or an absent work disk before launch.
+pub fn test_resume(ctx: *Context) {
+    fixture(ctx)
+    media.prepare(ctx, "out/studio", media.Studio)
+    let path: str = "out/studio/EFI/BOOT/BOOTX64.EFI"
+    let original = read(ctx, path)
+    let fs: str = "out/studio/EFI/BOOT/JIHOOX.FS"
+    let compiled = read(ctx, fs)
+    replace_file(ctx, "src/main.jhp", "edited after publication")
+    jihoop(ctx, ["build", "--offline", "-e", "fn main() { println(\"launched\") }", "-o", "boot-test"])
+    set_env(ctx, "QEMU_SYSTEM_X86_64", "./boot-test")
+    let cmd = [ctx.compiler, "build", "resume", "--offline", "--", "-display", "none"]
+    expect_command(ctx, cmd, 1, AnyOutput, includes("expected a private 8 MiB"))
+    work.prepare(ctx, work.IMAGE)
+    let work_image = read(ctx, work.IMAGE)
+    expect_command(ctx, cmd, 0, includes("launched"), AnyOutput)
+    expect(read(ctx, path) == original && read(ctx, fs) == compiled)
+    jihoop(ctx, ["build", "--offline", "--target", "uefi", "-e", "fn efi_main(image: *u8, system: *u8) -> u64 { 0 }", "-o", "other.efi"])
+    replace_file(ctx, path, read(ctx, "other.efi"))
+    expect_command(ctx, cmd, 1, AnyOutput, includes("expected matching studio boot files"))
+    replace_file(ctx, path, original)
+    replace_file(ctx, fs, replace(ctx.mem, compiled, "/boot/modestudio", "/boot/modeverify"))
+    expect_command(ctx, cmd, 1, AnyOutput, includes("expected matching studio boot files"))
+    expect(read(ctx, work.IMAGE) == work_image)
 }

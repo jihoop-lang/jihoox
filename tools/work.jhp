@@ -1,6 +1,7 @@
 // The working disk is never part of the replaceable boot tree. Create it
 // exclusively and refuse to repurpose unrelated files or links.
-import std.build { Context, write }
+import std.build { Context, read, write }
+import std.testing { expect_image }
 import std.bytes { copy_into }
 import std.slice { clone }
 import std.arena { alloc_slice, alloc }
@@ -89,4 +90,20 @@ pub fn extract(ctx: *Context, name: str, previous: bool) {
     var out = Export { ctx, path: dest }
     if !fs.visit(Export, volume, "/work", &out, emit) { fatal("incomplete workspace export") }
     println("Extracted", state.count, "entries to", dest)
+}
+
+// A fast restart deliberately reuses both published files. Reject a mixed
+// pair or a different boot mode before attaching the writable image.
+pub fn resume(ctx: *Context, esp: str, name: str) {
+    let boot = format(ctx.mem, f"{esp}/EFI/BOOT")
+    let efi = format(ctx.mem, f"{boot}/BOOTX64.EFI")
+    expect_image(efi, "uefi")
+    let data = clone(u8, ctx.mem, read(ctx, format(ctx.mem, f"{boot}/JIHOOX.FS")))
+    let size = 16 * 1024 * 1024
+    let volume = fs.mount(data.data, data.len, alloc(ctx.mem, size), size)
+    if volume == null || str(fs.file(volume, "/boot/mode")) != "studio" ||
+        str(fs.file(volume, "/boot/original.efi")) != read(ctx, efi) || fs.item(volume, "/work").inode != 0 {
+        fatal("expected matching studio boot files. Rebuild with jihoop build studio")
+    }
+    load(ctx, name);
 }
