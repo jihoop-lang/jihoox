@@ -1,6 +1,6 @@
 import std.bytes { copy_into }
-import "../abi/jx.jhp" as jx
-import "../abi/jihoox.jhp" as os
+import libjihoop.jx as jx
+import libjihoop.jihoox as os
 import "elf.jhp" as elf
 import "stack.jhp" as stack
 import "../memory/paging.jhp" as vm

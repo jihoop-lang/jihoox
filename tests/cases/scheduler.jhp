@@ -77,6 +77,23 @@ pub fn test_waits() {
     expect(q.tasks[2].resume == s.Retry)
 }
 
+// Only the matching reply from init resumes a workspace call for validation.
+pub fn test_workspace() {
+    var q = zeroed(s.Queue)
+    let t = &q.tasks[s.FIRST]
+    s.start(t, 3, 12)
+    s.block(t, s.Workspace, 42, 0)
+    s.tick(&q, 100)
+    expect(!s.waits_for_input(t))
+    expect_equal(s.wake(&q, 3, s.Child, 42, 1), 0)
+    expect_equal(s.wake(&q, 2, s.Workspace, 42, 1), 0)
+    expect_equal(s.wake(&q, 3, s.Workspace, 41, 1), 0)
+    expect(t.state == s.Workspace)
+    expect_equal(s.wake(&q, 3, s.Workspace, 42, 1), 1)
+    expect(t.state == s.Ready && t.resume == s.Retry)
+    expect_equal(s.wake(&q, 3, s.Workspace, 42, 1), 0)
+}
+
 // A timed child wait must retry collection exactly at the deadline.
 pub fn test_child_deadline() {
     var q = zeroed(s.Queue)

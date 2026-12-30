@@ -2,11 +2,12 @@ import std.arena { alloc, alloc_one }
 import std.build { Context, cd, mkdir, read, write, jihoop, entries }
 import std.bytes { copy_into }
 import std.slice { clone }
+import std.string { from_c }
 import std.testing { expect, expect_equal, expect_command, exact, fail }
 import libjihoop.file { FileInfo, OS_DIRECTORY, OS_REGULAR }
 import libjihoop.numbers as linux
 import libjihoop.poll { poll_fd, poll_events, POLLIN, POLLOUT, POLLNVAL }
-import "../../src/abi/jihoox.jhp" as jx
+import libjihoop.jihoox as jx
 import "../../src/fs/archive.jhp" as archive
 import "../../src/fs/bounds.jhp" { bounded_end }
 import "../../src/fs/ramfs.jhp" as fs
@@ -567,6 +568,139 @@ pub fn test_paths(ctx: *Context) {
     fs.finish(p)
 }
 
+fn rename(g: *Guest, source: str, dest: str, flags: i64) -> i64 {
+    fs.native(&g.p, jx.NR_RENAMEAT2, -100, path(g, source), -100, put(g, 512, dest), flags)
+}
+
+// First publication, replacement and rollback keep old readers and the working directory alive.
+pub fn test_publish(ctx: *Context) {
+    let g = guest(ctx)
+    let p = &g.p
+    defer fs.finish(p)
+    for name in ["/out", "/out/.stage"] {
+        expect_equal(fs.native(p, jx.NR_MKDIRAT, -100, path(g, name), 0o755, 0, 0), 0)
+    }
+    let out = fs.native(p, jx.NR_OPENAT, -100, path(g, "/out"), 0, 0, 0)
+    let stage = fs.native(p, jx.NR_OPENAT, out, path(g, ".stage"), 0, 0, 0)
+    expect_equal(rename(g, "/examples", "/out/.stage/pkg", 1), 0)
+    let pkg = path(g, "pkg")
+    expect_equal(fs.native(p, jx.NR_RENAMEAT2, stage, pkg, out, pkg, 1), 0)
+    expect_equal(fs.native(p, jx.NR_MKDIRAT, stage, pkg, 0o755, 0, 0), 0)
+    let fresh = fs.native(p, jx.NR_OPENAT, stage, path(g, "pkg/hello.jhp"), 0xc2, 0o600, 0)
+    expect_equal(fs.native(p, jx.NR_WRITE, fresh, path(g, "new"), 3, 0, 0), 3)
+    expect_equal(fs.native(p, jx.NR_CHDIR, path(g, "/out/pkg"), 0, 0, 0, 0), 0)
+    let old = fs.native(p, jx.NR_OPENAT, -100, path(g, "hello.jhp"), 0, 0, 0)
+    expect_equal(fs.native(p, jx.NR_READ, old, g.out, 2, 0, 0), 2)
+    expect_equal(str(g.mem[4096..4098]), "he")
+    expect_equal(rename(g, "/out/.stage/pkg", "/out/pkg", 1), -17)
+    for round in 0..3 {
+        let name = path(g, "pkg")
+        expect_equal(fs.native(p, jx.NR_RENAMEAT2, stage, name, out, name, 2), 0)
+        let rollback = round == 1
+        expect_equal(str(fs.file(g.vol, "/out/pkg/hello.jhp")), if rollback { "hello" } else { "new" })
+        expect_equal(str(fs.file(g.vol, "/out/.stage/pkg/hello.jhp")), if rollback { "new" } else { "hello" })
+        let cwd: str = if rollback { "/out/pkg" } else { "/out/.stage/pkg" }
+        expect_equal(fs.native(p, jx.NR_GETCWD, g.out, 128, 0, 0, 0), cwd.len + 1)
+        expect_equal(str(from_c(g.out as *u8)), cwd)
+        let file = format(ctx.mem, f"{cwd}/hello.jhp")
+        expect_equal(fs.native(p, jx.NR_PATH, old, g.out, 128, 0, 0), file.len)
+        expect_equal(str(from_c(g.out as *u8)), file)
+    }
+    // Cleanup cannot remove an ancestor of a live directory. A detached
+    // regular file, however, remains readable until its last close.
+    expect_equal(fs.native(p, jx.NR_UNLINKAT, out, path(g, ".stage"), 0x200, 0, 0), -16)
+    expect_equal(fs.native(p, jx.NR_CLOSE, stage, 0, 0, 0, 0), 0)
+    expect_equal(fs.native(p, jx.NR_UNLINKAT, out, path(g, ".stage"), 0x200, 0, 0), -39)
+    for name in ["hello.jhp", "빈 파일"] {
+        expect_equal(fs.native(p, jx.NR_UNLINKAT, -100, path(g, name), 0, 0, 0), 0)
+    }
+    expect_equal(fs.native(p, jx.NR_UNLINKAT, out, path(g, ".stage/pkg"), 0x200, 0, 0), -16)
+    expect_equal(fs.native(p, jx.NR_CHDIR, path(g, "/"), 0, 0, 0, 0), 0)
+    expect_equal(fs.native(p, jx.NR_UNLINKAT, out, path(g, ".stage/pkg"), 0x200, 0, 0), 0)
+    expect_equal(fs.native(p, jx.NR_UNLINKAT, out, path(g, ".stage"), 0x200, 0, 0), 0)
+    expect_equal(fs.native(p, jx.NR_PATH, old, g.out, 128, 0, 0), -2)
+    expect_equal(fs.native(p, jx.NR_READ, old, g.out, 16, 0, 0), 3)
+    expect_equal(str(g.mem[4096..4099]), "llo")
+    expect_equal(str(fs.file(g.vol, "/out/pkg/hello.jhp")), "new")
+}
+
+// Exchanging adjacent or separated siblings preserves directory positions across both ABIs.
+pub fn test_exchange(ctx: *Context) {
+    let g = guest(ctx)
+    let p = &g.p
+    defer fs.finish(p)
+    expect_equal(fs.native(p, jx.NR_MKDIRAT, -100, path(g, "work"), 0o700, 0, 0), 0)
+    let dir = fs.native(p, jx.NR_OPENAT, -100, path(g, "work"), 0, 0, 0)
+    for name in ["a", "middle", "z"] {
+        let fd = fs.native(p, jx.NR_OPENAT, dir, path(g, name), 0xc2, 0o600, 0)
+        let count = str(name).len
+        expect_equal(fs.native(p, jx.NR_WRITE, fd, path(g, name), count, 0, 0), count)
+        expect_equal(fs.native(p, jx.NR_CLOSE, fd, 0, 0, 0, 0), 0)
+    }
+    // Entries are in reverse creation order. The cursor has passed z.
+    let row = g.out as *jx.DirectoryEntry
+    expect_equal(fs.native(p, jx.NR_NEXT, dir, g.out, 0, 0, 0), 1)
+    expect_equal(str(row.name[..1]), "z")
+    let inode = row.inode
+    expect_equal(rename(g, "/work/z", "/work/middle", 2), 0)
+    expect_equal(fs.native(p, jx.NR_NEXT, dir, g.out, 0, 0, 0), 1)
+    expect_equal(str(row.name[..6]), "middle")
+    expect_equal(row.inode, inode)
+    expect_equal(str(fs.file(g.vol, "/work/z")), "middle")
+    expect_equal(str(fs.file(g.vol, "/work/middle")), "z")
+    expect_equal(fs.call(p, linux.LINUX_NR_RENAMEAT2, dir, path(g, "middle"), dir, put(g, 256, "z"), 2), 0)
+    expect_equal(rename(g, "/work/a", "/work/z", 2), 0)
+    expect_equal(fs.native(p, jx.NR_NEXT, dir, g.out, 0, 0, 0), 1)
+    expect_equal(str(row.name[..1]), "a")
+    expect_equal(row.inode, inode)
+    expect_equal(fs.native(p, jx.NR_NEXT, dir, g.out, 0, 0, 0), 0)
+    expect_equal(str(fs.file(g.vol, "/work/z")), "a")
+    expect_equal(str(fs.file(g.vol, "/work/middle")), "middle")
+    expect_equal(str(fs.file(g.vol, "/work/a")), "z")
+
+    // Removing the first name shifts the others. Rewind to find the
+    // entry that moved before the saved position during cleanup.
+    expect_equal(fs.native(p, jx.NR_LSEEK, dir, 0, 0, 0, 0), 0)
+    expect_equal(fs.native(p, jx.NR_NEXT, dir, g.out, 0, 0, 0), 1)
+    expect_equal(str(row.name[..1]), "z")
+    expect_equal(fs.native(p, jx.NR_UNLINKAT, dir, path(g, "z"), 0, 0, 0), 0)
+    expect_equal(fs.native(p, jx.NR_NEXT, dir, g.out, 0, 0, 0), 1)
+    expect_equal(str(row.name[..1]), "a")
+    expect_equal(fs.native(p, jx.NR_LSEEK, dir, 0, 0, 0, 0), 0)
+    expect_equal(fs.native(p, jx.NR_NEXT, dir, g.out, 0, 0, 0), 1)
+    expect_equal(str(row.name[..6]), "middle")
+}
+
+// Reject invalid moves without changing either tree, including aliases reached through a directory fd.
+pub fn test_exchange_errors(ctx: *Context) {
+    let g = guest(ctx)
+    let p = &g.p
+    defer fs.finish(p)
+    let dir = fs.native(p, jx.NR_OPENAT, -100, path(g, "/lib/std"), 0, 0, 0)
+    expect_equal(rename(g, "/lib", "/lib/../lib", 2), 0)
+    expect_equal(rename(g, "/lib", "/lib", 1), -17)
+    expect_equal(rename(g, "/lib", "/missing", 2), -2)
+    expect_equal(rename(g, "/missing", "/lib", 2), -2)
+    expect_equal(rename(g, "/lib", "/examples", 3), -22)
+    expect_equal(rename(g, "/lib", "/examples", 0), -21)
+    expect_equal(rename(g, "/lib", "/src/main.jhp", 2), -20)
+    expect_equal(rename(g, "/src/main.jhp", "/lib", 2), -21)
+    expect_equal(rename(g, "/lib", "/lib/std", 2), -22)
+    expect_equal(rename(g, "/lib/std", "/lib", 2), -22)
+    expect_equal(fs.native(p, jx.NR_RENAMEAT2, -100, path(g, "/lib"), dir, put(g, 64, "child"), 1), -22)
+    expect_equal(fs.native(p, jx.NR_RENAMEAT2, -100, path(g, "/lib"), dir, g.out + 4096, 2), -14)
+    for reserved in ["/", "/lib/.", "/lib/std/.."] {
+        expect_equal(rename(g, reserved, "/examples", 2), -16)
+        expect_equal(rename(g, "/examples", reserved, 2), -16)
+    }
+    expect_equal(str(fs.file(g.vol, "/lib/std/io.jhp")), "io")
+    expect_equal(str(fs.file(g.vol, "/src/main.jhp")), "entry")
+    expect_equal(rename(g, "/lib/std", "/examples", 2), 0)
+    expect_equal(str(fs.file(g.vol, "/lib/std/hello.jhp")), "hello")
+    expect_equal(str(fs.file(g.vol, "/examples/io.jhp")), "io")
+    expect(fs.native(p, jx.NR_OPENAT, dir, path(g, "../src/main.jhp"), 0, 0, 0) >= 3)
+}
+
 // Replacement preserves open readers. Unlinked data is recycled at the
 // last close, including implicit closes on repeated program exits.
 pub fn test_lifetime(ctx: *Context) {
@@ -716,4 +850,21 @@ pub fn test_poll(ctx: *Context) {
     expect_equal(fs.poll(&g.p, &fds[0].entry, fds.len, true).ready, 3)
     expect_equal(poll_events(fds[0]), POLLIN)
     expect(!fs.poll(&g.p, &fds[1].entry, 3, false).console)
+}
+// Redirect one stream atomically and keep the shared cursor alive after close.
+pub fn test_redirect(ctx: *Context) {
+    let g = guest(ctx)
+    let p = &g.p
+    defer fs.finish(p)
+    let fd = fs.native(p, jx.NR_OPENAT, -100, path(g, "/examples/hello.jhp"), 0, 0, 0)
+    expect_equal(fd, 3)
+    expect_equal(fs.native(p, jx.NR_REDIRECT, -1, 0, 0, 0, 0), -9)
+    expect(fs.is_console(p, 0))
+    expect_equal(fs.native(p, jx.NR_REDIRECT, fd, 0, 0, 0, 0), 0)
+    expect(!fs.is_console(p, 0))
+    expect_equal(fs.native(p, jx.NR_REDIRECT, fd, fd, 0, 0, 0), fd)
+    expect_equal(fs.native(p, jx.NR_READ, 0, g.out, 1, 0, 0), 1)
+    expect_equal(fs.native(p, jx.NR_LSEEK, fd, 0, 1, 0, 0), 1)
+    expect_equal(fs.native(p, jx.NR_CLOSE, fd, 0, 0, 0, 0), 0)
+    expect_equal(fs.native(p, jx.NR_READ, 0, g.out, 1, 0, 0), 1)
 }

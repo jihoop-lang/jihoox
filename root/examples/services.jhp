@@ -1,0 +1,49 @@
+// The same program can run with a console alone, or with permission
+// to inspect images and start other programs.
+import libjihoop.kernel
+import libjihoop.jihoox as jx
+import libjihoop.platform { os_open, os_close, os_clock_ns }
+
+fn main() -> i64 {
+    let use = kernel.services()
+    // Workspace jobs belong to the prompt, even when this file runs with all services.
+    if syscall(jx.NR_JOBS) != -13 || kernel.named("build").status() != kernel.Missing { return 1 }
+    if !use.console {
+        if !use.files { return 1 }
+        let fd = os_open("/hello")
+        if fd < 0 { return 8 }
+        let same = syscall(jx.NR_REDIRECT, fd, fd)
+        let console = syscall(jx.NR_REDIRECT, fd, 1)
+        os_close(fd);
+        if same != fd || console != -13 { return 9 }
+        return 0
+    }
+    if !use.clock && os_clock_ns(true) != -13 { return 2 }
+    if !use.files {
+        if kernel.inspect("/hello").error != -13 { return 3 }
+        println("Console only")
+        return 0
+    }
+    let info = kernel.inspect("/hello")
+    if info.error != 0 || info.format != "JX64" || info.entry != "main(args: []str)" { return 4 }
+    if use.tasks && !use.threads {
+        // Both images need more services than this process has.
+        let files: [2]*u8 = ["/hello", "/legacy"]
+        for file in files {
+            if file == null { return 5 }
+            let path = str(file)
+            var start = zeroed(jx.Start)
+            start.path = path
+            start.words.program = path
+            start.streams = [0, 1, 2]
+            if syscall(jx.NR_SPAWN, &start) != -13 { return 5 }
+            let fd = os_open(file)
+            if fd < 0 { return 6 }
+            let result = syscall(jx.NR_REPLACE, fd, &start.words)
+            os_close(fd);
+            if result != -13 || kernel.services() != use { return 7 }
+        }
+        println("Inspected JX64 and kept the same grant")
+    } else { println(info) }
+    0
+}

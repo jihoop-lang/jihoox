@@ -14,10 +14,26 @@ fn note(log: *Log, text: str) { styled(log, text, fb.MUTED) }
 fn problem(log: *Log, text: str) { styled(log, text, fb.ERROR) }
 
 fn help(log: *Log) {
-    styled(log, "Jihoop\n", fb.RUN)
-    write(log, "  let x = 6             fn twice(n) = n + n\n")
-    write(log, "  twice(x)              :type x\n")
-    note(log, "  Open brackets continue on the next line.\n")
+    styled(log, "Jihoop in Jihoox / JX64\n", fb.RUN)
+    write(log, "  kernel.inspect(\"/hello\")        Inspect a program\n")
+    write(log, "  kernel.services()               See available services\n")
+    write(log, "  let build = kernel.rebuild()    Start a kernel build\n")
+    write(log, "  build.status()                  Check progress\n")
+    write(log, "  build.wait()                    Collect the result\n")
+    note(log, "  Press Tab after kernel. or build. to explore.\n\n")
+    styled(log, "Run a program\n", fb.RUN)
+    write(log, "  let demo = kernel.run(\"/examples/greet.jhp\")\n")
+    write(log, "  kernel.jobs()    demo.output()    demo.foreground()\n")
+    note(log, "  Use demo.cancel() to stop it before it finishes.\n\n")
+    styled(log, "Test and build a Jihoop project\n", fb.RUN)
+    write(log, "  let checks = kernel.test(\"/examples/project\")\n")
+    write(log, "  checks.wait().code\n")
+    write(log, "  let app = kernel.build(\"/examples/project\")\n")
+    write(log, "  app.wait().code\n")
+    write(log, "  kernel.run(\"/examples/project/out/bin/answer\").wait()\n")
+    note(log, "  Use kernel.launch(\"/hello\", [\"Ada\"]) to pass arguments.\n\n")
+    styled(log, "Declarations\n", fb.RUN)
+    write(log, "  let x = 6    fn twice(n) = n + n    twice(x)    :type x\n")
     write(log, "  :begin  :end  :cancel     Group several lines\n")
     write(log, "  :show   :undo  :reset     Manage declarations\n\n")
     styled(log, "Files in RAM\n", fb.RUN)
@@ -26,7 +42,7 @@ fn help(log: *Log) {
     write(log, "  :edit file.jhp            Open a source file\n")
     write(log, "  :inspect file             Show image format and services\n")
     write(log, "  :run [file]               Run a program or try the demo\n\n")
-    styled(log, "Jobs\n", fb.RUN)
+    styled(log, "Jobs by PID\n", fb.RUN)
     write(log, "  :bg file.jhp  :bg :kernel   Start a background job\n")
     write(log, "  :jobs   :output PID         List jobs or read their output\n")
     write(log, "  :wait PID  :fg PID  :kill PID   Wait, bring forward or stop\n\n")
@@ -58,6 +74,17 @@ fn turn_off(k: *Kernel) {
     problem(log, "The machine did not power off. Your session is still open.\n")
 }
 
+// Read the live table under the kernel lock before every check and Tab.
+// Only the generated source is needed once a user process starts.
+fn job_names(k: *Kernel) -> [JOB_SLOTS]str {
+    var names = zeroed([JOB_SLOTS]str)
+    for i in 0..k.jobs.len {
+        let job = &k.jobs[i]
+        if job.pid > 0 { names[i] = line.text(&job.binding) }
+    }
+    names
+}
+
 fn evaluate(k: *Kernel, s: *session.Session, code: str, loaded: bool) {
     let log = &k.log
     if code.len == 0 { return }
@@ -65,8 +92,10 @@ fn evaluate(k: *Kernel, s: *session.Session, code: str, loaded: bool) {
         note(log, "Keep var in one block. Try { var n = 1; n += 1; n }\n")
         return
     }
-    let source = session.prepare(s, code, loaded)
-    if source.len == 0 { problem(log, "Source is too large.\n"); return }
+    let names = job_names(k)
+    let submission = commands.prepare(k.disk, s, code, loaded, names[..])
+    if submission.error.len > 0 { problem(log, submission.error); return }
+    let source = submission.source
     if s.type_only {
         run_input(k, ["/bin/jihoop", "eval", "--en", "--type", "-"], source);
         return
@@ -111,11 +140,7 @@ fn inspect_image(log: *Log, bytes: []u8) {
     write(log, "entry ")
     hex(log, info.entry)
     write(log, "   ")
-    if info.kind == image.ARGS { write(log, "main(args: []str)") }
-    else if info.kind == image.COUNT { write(log, "main(argc)") }
-    else if info.kind == image.ARGV { write(log, "main(argc, argv)") }
-    else if info.kind == image.CUSTOM { write(log, "_start") }
-    else { write(log, "main()") }
+    write(log, image.signature(info.kind))
     write(log, "\n  services:")
     if info.services == 0 { write(log, " none") }
     var bit = 1
@@ -282,6 +307,7 @@ fn read_input(k: *Kernel, w: *Workspace) -> bool {
         var before = *input
         if ch == 9 {
             for i in 0..k.jobs.len { w.matches.jobs[i] = k.jobs[i].pid }
+            w.matches.live = job_names(k)
             commands.complete(k.disk, &w.state, input, &w.matches)
             if w.matches.count == 0 && w.matches.hint.len == 0 && !w.matches.truncated {
                 terminal.changed(log, &before, input)
@@ -289,15 +315,23 @@ fn read_input(k: *Kernel, w: *Workspace) -> bool {
             }
             terminal.draw(log, input, &w.history, true)
             serial.put(10)
-            if w.matches.hint.len > 0 { styled(log, w.matches.hint, fb.VALUE) }
+            if w.matches.hint.len > 0 {
+                styled(log, w.matches.hint, fb.VALUE)
+                if w.matches.count != 0 || w.matches.truncated { write(log, "\n") }
+            }
+            var used = 0
+            let width = fb.width(&log.console)
             for i in 0..w.matches.count {
                 if i >= w.matches.items.len { break }
                 let item = w.matches.items[i]
+                note(log, repl.choice_gap(&used, item.name.len + (item.directory as i64), width, "\n"))
                 note(log, item.name)
                 if item.directory { note(log, "/") }
-                note(log, "  ")
             }
-            if w.matches.truncated { note(log, "...") }
+            if w.matches.truncated {
+                note(log, repl.choice_gap(&used, 3, width, "\n"))
+                note(log, "...")
+            }
             write(log, "\n")
         } else {
             clear_screen(log)
@@ -321,18 +355,25 @@ fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
     if !checked { problem(log, "Startup check failed. See :log for details.\n") }
     if !usb && !ps2 { problem(log, "No local keyboard detected. Use COM1 for input.\n") }
     styled(log, "Jihoop is ready.   Jihoox / JX64\n", fb.RUN)
-    write(log, "Try  ")
-    styled(log, "let x = 6", fb.VALUE)
-    write(log, "  then  ")
-    styled(log, "x * 7", fb.VALUE)
-    write(log, "  or type  ")
-    styled(log, ":help", fb.RUN)
-    write(log, "  for commands.\n")
-    write(log, "Open a file with  ")
+    styled(log, "  kernel.inspect(\"/hello\").entry", fb.VALUE)
+    note(log, "    See how a program starts\n")
+    styled(log, "  let build = kernel.rebuild()", fb.VALUE)
+    note(log, "      Rebuild Jihoox in the background\n")
+    styled(log, "  build.wait()", fb.VALUE)
+    note(log, "                      Compare it with this kernel\n\n")
+    write(log, "Type ")
+    styled(log, "p", fb.VALUE)
+    write(log, " then press Tab for ")
+    styled(log, "print", fb.VALUE)
+    write(log, ". Try Tab after ")
+    styled(log, "kernel.", fb.VALUE)
+    write(log, " or ")
+    styled(log, "build.", fb.VALUE)
+    write(log, " to explore.\n")
     styled(log, ":edit main.jhp", fb.RUN)
-    write(log, "  or try the demo with  ")
-    styled(log, ":run\n", fb.RUN)
-    note(log, "Tab completes Jihoop names. Ctrl+R searches your history.\n")
+    note(log, "   Open a file     ")
+    styled(log, ":help", fb.RUN)
+    note(log, "   Examples and commands\n")
     note(log, "Files live in RAM until shutdown. ")
     if acpi.available(&k.power) {
         note(log, "Use ")

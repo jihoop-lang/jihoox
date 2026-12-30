@@ -1,0 +1,15 @@
+import std.build { Context, mkdir, write, read, entries }
+import std.testing { expect_equal }
+
+// A test can leave files in its private directory and the shared work directory.
+pub fn test_tree(ctx: *Context) {
+    let dir = format(ctx.mem, f"{ctx.tmp}/nested")
+    mkdir(ctx, format(ctx.mem, f"{dir}/empty"))
+    write(ctx, format(ctx.mem, f"{dir}/one"), "first")
+    write(ctx, format(ctx.mem, f"{dir}/two"), "second")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/.hidden"), "sibling")
+    let shared = format(ctx.mem, f"{ctx.work}/message")
+    write(ctx, shared, "saved for another test")
+    expect_equal(entries(ctx, dir).len, 3)
+    expect_equal(read(ctx, shared), "saved for another test")
+}

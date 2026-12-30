@@ -1,8 +1,8 @@
 import std.bytes { copy_into }
 import std.testing { expect, expect_equal }
 import libjihoop.numbers as linux
-import "../../src/abi/jihoox.jhp" as abi
-import "../../src/abi/jx.jhp" as jx
+import libjihoop.jihoox as abi
+import libjihoop.jx as jx
 import "../../src/memory/regions.jhp" as memory
 import "../../src/process/compat.jhp" as compat
 import "../../src/process/inspect.jhp" { describe }
@@ -176,12 +176,17 @@ pub fn test_gates() {
         abi.NR_GETTID, abi.NR_GETCPU, abi.NR_CPU_COUNT, abi.NR_RESERVE, abi.NR_MPROTECT, abi.NR_MUNMAP] {
         expect_equal(services.required(nr, false, 0), 0)
     }
-    for nr in [abi.NR_READ, abi.NR_WRITE, abi.NR_CLOSE, abi.NR_IOCTL, abi.NR_FSTAT, abi.NR_FCNTL] {
+    for nr in [abi.NR_READ, abi.NR_WRITE, abi.NR_CLOSE, abi.NR_IOCTL, abi.NR_FSTAT, abi.NR_FCNTL, abi.NR_REDIRECT] {
         expect_equal(services.required(nr, false, 0), abi.FILES)
         expect_equal(services.required(nr, true, 0), abi.CONSOLE)
     }
     for nr in [abi.NR_PREAD64, abi.NR_OPENAT, abi.NR_NEXT, abi.NR_PATH, abi.NR_INSPECT] {
         expect_equal(services.required(nr, true, 0), abi.FILES)
+    }
+    for nr in [abi.NR_JOBS, abi.NR_REBUILD, abi.NR_JOB_RUN, abi.NR_JOB_BIND, abi.NR_JOB_NAMED,
+        abi.NR_JOB_STATUS, abi.NR_JOB_OUTPUT, abi.NR_JOB_WAIT, abi.NR_JOB_FOREGROUND,
+        abi.NR_JOB_CANCEL, abi.NR_JOB_BUILD, abi.NR_JOB_TEST] {
+        expect_equal(services.required(nr, false, 0), abi.SERVICES)
     }
     for nr in [abi.NR_SPAWN, abi.NR_REPLACE] {
         let need = services.required(nr, false, 0)

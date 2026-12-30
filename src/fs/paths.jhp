@@ -63,22 +63,43 @@ fn unlink(p: *Process, dirfd: i64, address: i64, flags: i64) -> i64 {
     0
 }
 
-// The compiler publishes a complete file with renameat relative to the
-// output directory. Validate both paths before changing either directory.
+const RENAME_NOREPLACE = 1
+const RENAME_EXCHANGE = 2
+
+// Check the resolved parent chain even when paths use .. or directory handles.
+fn within(dir: *Node, ancestor: *Node) -> bool {
+    var current = dir
+    while current != ancestor {
+        if current.parent == current { return false }
+        current = current.parent
+    }
+    true
+}
+
+// Publish a fresh output or exchange it with the previous version. Check
+// both paths under the filesystem lock before changing either directory.
 fn rename(p: *Process, from: i64, source: i64, to: i64, dest: i64, flags: i64) -> i64 {
-    if flags != 0 && flags != 1 { return -22 } // RENAME_NOREPLACE
+    if flags != 0 && flags != RENAME_NOREPLACE && flags != RENAME_EXCHANGE { return -22 }
     let src = locate(p, from, source)
     if src.error != 0 { return src.error }
     if src.node == null { return -2 }
-    if directory(src.node) { return -21 }
+    if src.leaf.len == 0 { return -16 } // Root, . or ..
+    let tree = directory(src.node)
+    if tree && flags == 0 { return -21 }
     let dst = locate(p, to, dest)
     if dst.error != 0 { return dst.error }
-    if dst.trailing { return -20 }
-    if dst.node != null {
-        if flags == 1 { return -17 }
-        if dst.node == src.node { return 0 }
-        if directory(dst.node) { return -21 }
+    if dst.leaf.len == 0 { return -16 }
+    if dst.trailing && !tree { return -20 }
+    if flags == RENAME_NOREPLACE && dst.node != null { return -17 }
+    if src.node == dst.node { return 0 }
+    if tree && within(dst.dir, src.node) { return -22 }
+    if flags == RENAME_EXCHANGE {
+        if dst.node == null { return -2 }
+        if tree != directory(dst.node) { return if tree { -20 } else { -21 } }
+        if tree && within(src.dir, dst.node) { return -22 }
+        return exchange_nodes(src.node, dst.node)
     }
+    if dst.node != null && directory(dst.node) { return -21 }
     if !set_name(src.node, dst.leaf) { return -36 }
     if dst.node != null { remove(p.volume, dst.node) }
     detach(src.node)

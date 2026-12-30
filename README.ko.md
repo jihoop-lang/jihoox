@@ -2,13 +2,13 @@
 
 [English](README.md) · [작업 공간](docs/ko/workspace.md) · [멀티코어](docs/ko/smp.md) · [부팅](docs/ko/boot.md) · [USB](docs/ko/usb.md) · [커널](docs/ko/kernel.md) · [메모리](docs/ko/memory.md) · [파일](docs/ko/files.md)
 
-Jihoox는 Jihoop으로 만든 실험용 x86-64 커널입니다. 부팅하면 바로
-Jihoop 식을 입력하고 함수를 정의하거나 RAM 디스크에서 프로그램을 편집할 수
-있습니다. `:bg :kernel`로 백그라운드에서 커널을 다시 빌드하는 동안에도
-코드를 입력할 수 있습니다. 빌드가 끝나면 부팅에 사용한 EFI 이미지와
-한 바이트씩 비교합니다.
+Jihoox는 Jihoop으로 만든 실험용 x86-64 운영체제입니다.
+부팅하면 바로 Jihoop 프롬프트에서 [JX64 프로그램](docs/ko/jx.md)을 살펴보고
+`let build = kernel.rebuild()`로 커널을 다시 빌드할 수 있습니다. 빌드하는
+동안에도 코드를 편집하고 실행할 수 있습니다. `build.wait()`를 입력하면
+부팅한 커널과 한 바이트까지 같은지 확인할 수 있습니다.
 
-![QEMU에서 twice를 자동완성하고 CPU 4개에서 스레드 8개를 실행한 뒤 백그라운드 커널 빌드를 비교하는 화면](docs/boot.png)
+![QEMU에서 Jihoop 식을 실행하고 JX64 프로그램을 살펴보는 Jihoox 화면](docs/boot.png)
 
 펌웨어는 EFI 애플리케이션 하나를 실행합니다. `ExitBootServices` 이후에는
 Jihoox가 CPU, 페이지 테이블, 콘솔과 RAM 파일 시스템을 관리합니다.
@@ -19,8 +19,9 @@ Jihoox가 CPU, 페이지 테이블, 콘솔과 RAM 파일 시스템을 관리합�
 ## 워크스페이스에서 부팅하기
 
 x86-64 Linux 호스트에서 `jihoop`과 `jihoox` 저장소를 같은 디렉터리에
-둡니다. 이 버전은 [Jihoop 0.28.0](https://github.com/jihoop-lang/jihoop/tree/v0.28.0)으로
-커널과 게스트 컴파일러를 빌드합니다. 워크스페이스 최상위에서 다음 명령을 실행하세요.
+둡니다. JX64를 지원하는 같은 개발 버전의 컴파일러와 라이브러리를 쓰세요.
+기존 [v0.28.0 소스](https://github.com/jihoop-lang/jihoop/tree/v0.28.0)는
+Jihoox를 대상으로 빌드하면 ELF를 생성합니다. 워크스페이스 최상위에서 실행하세요.
 
 ```sh
 ./jihoop/bootstrap/stage1
@@ -60,28 +61,29 @@ jihoop build boot --offline -O3
 ## 프롬프트에서 작업하기
 
 xHCI에 직접 연결한 USB HID 부트 키보드, PS/2 또는 COM1을 사용할 수 있습니다.
-`jihoox>`에서 다음 코드를 한 줄씩 입력하고 Enter를 누르세요.
+`jihoox>`에서 `p`를 입력하고 **Tab**을 누르면 `print`가 완성됩니다.
+이어서 `(42)`를 쓰고 **Enter**를 누르세요. 다음 코드도 한 줄씩 실행해 보세요.
 
-```text
-:bg :kernel
+```jihoop
+kernel.inspect("/hello").format
+let build = kernel.rebuild()
+build.status()
 fn twice(n) = n + n
+twice(21)
+build.wait().code
 ```
 
-`twi`를 입력하고 **Tab**을 누른 뒤 `(21)`을 쓰고 **Enter**를 누르면
-`42`가 나옵니다. 여는 괄호 바로 뒤에서 **Tab**을 누르면 함수의 매개변수가
-보입니다. **Ctrl+R**로 입력 기록을 검색하고 **오른쪽 방향키**로 제안을
-받아들일 수 있습니다. Tab으로 모듈 멤버, 필드, 명령과 경로도 완성합니다.
-
-`:jobs`로 작업 목록을 확인하세요. `:wait` 뒤에 공백을 넣고 **Tab**을 누르면
-작업 번호가 채워집니다. **Enter**를 누르면 커널 비교 결과와 종료 상태가
-표시됩니다. `:system`은 CPU별 작업 전환 횟수를 보여 줍니다.
-[작업 공간 안내](docs/ko/workspace.md)에 편집과 작업 관리 방법을 정리했습니다.
+첫 줄에서 프로그램 형식 `JX64`를 볼 수 있습니다. `kernel.`이나 `build.` 뒤에서
+**Tab**을 누르면 사용 가능한 이름이, `twice(` 뒤에서 누르면 매개변수가 보입니다.
+마지막 줄은 커널 비교 결과를 출력하고 원본과 같으면 `0`을 반환합니다.
+[작업 공간 안내](docs/ko/workspace.md)에는 Jihoox 안에서 [프로젝트](root/examples/project)를
+테스트하고 빌드하는 방법도 있습니다.
 
 | 프롬프트에서 실행할 명령 | 확인할 내용 |
 | --- | --- |
 | `:run /examples/parallel.jhp` | 작업 스레드 8개가 512바이트를 갱신합니다. CPU 마스크로 어느 CPU에서 실행했는지 확인합니다. |
 | `:run /examples/processes.jhp` | 자식 프로세스에 입력을 전달하고, 다른 자식의 종료 코드 42를 읽고, 제한 시간을 넘긴 자식을 종료합니다. |
-| `:bg /examples/counter.jhp` | `:output PID`로 진행 상황을 보고 `:kill PID`로 중단하거나 `:wait PID`로 완료를 기다립니다. |
+| `let timer = kernel.run("/examples/counter.jhp")` | `timer.output()`으로 진행 상황을 보고 `timer.cancel()`로 중단합니다. |
 | `:run /examples/keys.jhp` | 방향키의 입력 바이트를 확인합니다. **q**를 누르면 줄 입력으로 돌아갑니다. |
 
 `:edit /examples/greet.jhp`로 파일을 열고 **Ctrl+R**을 누르세요.
@@ -100,7 +102,7 @@ jihoop test --offline -O3 elf/image regions/holes input/scancodes
 jihoop test --offline -O3 workspace editor framebuffer acpi
 jihoop test --offline -O3 guest/compiler guest/smp
 jihoop test --offline -O0 guest/headless
-jihoop test --offline -O3 interactive/jobs interactive/disk interactive/usb interactive/usb_serial
+jihoop test --offline -O3 interactive/jobs interactive/project interactive/disk interactive/usb interactive/usb_serial
 ```
 
 게스트 테스트는 QEMU와 OVMF에서 페이지 재사용, 타이머 선점, 스레드,

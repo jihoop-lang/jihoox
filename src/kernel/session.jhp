@@ -2,9 +2,12 @@
 // running compiler and no borrowed user memory between submissions.
 import std.bytes { ascii_space, copy_into }
 import std.repl as repl
+import "bindings.jhp" as bindings
 
 const SOURCE = 65536
-const JOINED = 131592 // Saved source, pending lines, a 512-byte draft and separators.
+// Two full sources plus a 512-byte line, import, eight typed job
+// bindings, a bind call and separators. Only user declarations persist.
+const JOINED = 135168
 
 pub struct Session {
     private declarations: [SOURCE]u8
@@ -67,17 +70,56 @@ pub fn more(s: *Session) -> bool { s.block || repl.more(&s.lines) }
 pub fn commands(s: *Session) -> bool { repl.commands(&s.lines) }
 pub fn scanner(s: *Session) -> repl.Lines { s.lines }
 
-// Reuse the check buffer only between submissions. A Tab request must
-// never turn a draft into a pending declaration or disturb an undo point.
-pub fn preview(s: *Session, line: str) -> str {
-    let used = s.used
-    if s.pending.len > 0 || used < 0 || used > s.draft.len { return "" }
-    repl.preview(s.joined[..], saved(s), str(s.draft[..used]), line)
+fn emit(s: *Session, start: i64, parts: []str) -> i64 {
+    var n = start
+    for part in parts {
+        if n < 0 || n > s.joined.len || !copy_into(s.joined[n..], part) { return -1 }
+        n += part.len
+    }
+    n
 }
 
+// Query the ordinary completion scanner in the user's own scope, before
+// supplying an implicit import or any local jobs.
+pub fn lookup(s: *Session, code: str, name: str) -> str {
+    if s.pending.len != 0 { return "" }
+    let n = repl.prepare(s.joined[..], saved(s), code, false)
+    let end = emit(s, n, ["\n;\n", name])
+    if end < 0 || end > s.joined.len { return "" }
+    str(s.joined[..end])
+}
+
+// Each evaluation is a fresh process. Reconstruct typed handles there
+// from the kernel's live names. No user memory survives a submission.
+fn prefix(s: *Session, scope: *bindings.Scope) -> i64 {
+    var start = 0
+    if scope.kernel { start = emit(s, start, ["import libjihoop.kernel\n"]) }
+    if start < 0 || start > s.joined.len { return -1 }
+    let n = repl.prepare(s.joined[start..], saved(s), "", false)
+    if n < 0 { return -1 }
+    var at = start + n
+    for name in scope.jobs {
+        if name.len == 0 { continue }
+        if !bindings.identifier(name) { return -1 }
+        at = emit(s, at, ["let ", name, ": kernel.Job = kernel.named(\"", name, "\");\n"])
+    }
+    at
+}
+
+// Reuse the check buffer only between submissions. A Tab request must
+// never turn a draft into a pending declaration or disturb an undo point.
+pub fn preview(s: *Session, line: str, scope: *bindings.Scope) -> str {
+    let used = s.used
+    if s.pending.len > 0 || used < 0 || used > s.draft.len { return "" }
+    let end = emit(s, prefix(s, scope), [str(s.draft[..used]), line])
+    if end < 0 || end > s.joined.len { return "" }
+    str(s.joined[..end])
+}
+
+pub fn single(s: *Session) -> bool { !s.block && !s.type_only && !repl.compound(&s.lines) }
+
 pub fn local_var(s: *Session, code: str) -> bool {
-    !s.block && !s.type_only && !repl.compound(&s.lines) && code.len > 3 &&
-        code[..3] == "var" && ascii_space(code[3])
+    single(s) && code.len > 3 && code[..3] == "var" && ascii_space(code[3])
 }
 
 pub fn append(s: *Session, line: str) -> bool {
@@ -100,14 +142,35 @@ pub fn draft(s: *Session) -> str {
 // Combine the old declarations with either a typed submission or a
 // complete file. Only a successful, separate 'repl --check' may commit.
 pub fn prepare(s: *Session, code: str, loaded: bool) -> str {
+    var scope = zeroed(bindings.Scope)
+    scoped(s, code, loaded, &scope)
+}
+
+pub fn scoped(s: *Session, code: str, loaded: bool, scope: *bindings.Scope) -> str {
     s.pending = ""
-    let before = saved(s)
-    let single = !loaded && !s.type_only && !s.block && !repl.compound(&s.lines)
-    let n = repl.prepare(s.joined[..], before, code, single)
-    let at = repl.prefix(before)
-    if at < 0 || at >= n || n > s.joined.len { return "" }
-    s.pending = str(s.joined[at..n])
-    str(s.joined[..n])
+    let at = prefix(s, scope)
+    if at < 0 || at > s.joined.len { return "" }
+    let name = scope.bind
+    let rewrite = !loaded && single(s) && name.len == 0
+    let n = repl.prepare(s.joined[at..], "", code, rewrite)
+    if n <= 0 { return "" }
+    var end = at + n
+    if end < at || end > s.joined.len { return "" }
+    if name.len != 0 {
+        if !bindings.identifier(name) || !single(s) || loaded { return "" }
+        // Terminate a possible final line comment before the bind call.
+        end = emit(s, end, ["\n;\nkernel.bind(\"", name, "\", ", name, ")"])
+    } else if scope.list && single(s) && !loaded {
+        // A Job contains closures. Show the actual job table when one
+        // is entered on its own, leaving :type to the ordinary compiler.
+        end = emit(s, end, ["\n;\nkernel.jobs()"])
+    } else if !s.type_only {
+        var local = false
+        for job in scope.jobs { if job.len > 0 { local = true } }
+        if !local { s.pending = str(s.joined[at..end]) }
+    }
+    if end < 0 || end > s.joined.len { return "" }
+    str(s.joined[..end])
 }
 
 pub fn commit(s: *Session) -> bool {

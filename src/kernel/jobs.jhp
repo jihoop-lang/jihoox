@@ -19,7 +19,7 @@ fn job_info(k: *Kernel) {
 fn job_finished(k: *Kernel, p: *user.Process) {
     for i in 0..k.jobs.len {
         let job = &k.jobs[i]
-        if job.pid != p.pid || !job.rebuild || p.status != 0 { continue }
+        if job.pid != p.pid || job.kind != KernelBuild || p.status != 0 { continue }
         job.compared = identical_kernel(k, BACKGROUND_IMAGE)
         if job.compared == 0 {
             p.status = 1
@@ -28,66 +28,98 @@ fn job_finished(k: *Kernel, p: *user.Process) {
     }
 }
 
-fn start_job(k: *Kernel, path: str) {
+// Preserve each argument, including an empty string. Both code paths use
+// the same launch record. Only source programs need a compiler prefix.
+fn run_job(k: *Kernel, job: *Job, name: str, args: []str) -> *user.Process {
+    var argv = zeroed([jx.LAUNCH_WORDS]str)
+    var start = 1
+    argv[0] = name
+    if !executable(k, name) {
+        argv[0] = "/bin/jihoop"
+        argv[1] = "run"
+        argv[2] = "--offline"
+        argv[3] = name
+        argv[4] = "--"
+        start = 5
+    }
+    let n = start + args.len
+    if n < 0 || n > argv.len { return null }
+    for i, arg in args {
+        let at = start + i
+        if at < 0 || at >= argv.len { return null }
+        argv[at] = arg
+    }
+    launch(k, argv[..n], "", &job.output)
+}
+
+fn start_job(k: *Kernel, kind: Work, path: str, args: []str, announce: bool) -> i64 {
     let log = &k.log
-    if path.len <= 0 { note(log, "Use :bg file.jhp or :bg :kernel\n"); return }
+    if path.len <= 0 { note(log, "Use :bg file.jhp or :bg :kernel\n"); return -22 }
     var job: *Job = null
-    let kernel = path == ":kernel"
     for i in 0..k.jobs.len {
         let slot = &k.jobs[i]
         if slot.pid == 0 {
             if job == null { job = slot }
-        } else if kernel && slot.rebuild {
+        } else if kind == KernelBuild && slot.kind == KernelBuild {
             let other = find_pid(k, slot.pid)
             if other != null && !other.exited {
                 problem(log, "A kernel rebuild is already running.\n")
-                return
+                return -16
             }
         }
     }
-    if job == null { problem(log, "Job list full. Use :wait PID to collect a job.\n"); return }
+    if job == null { problem(log, "Job list full. Use :wait PID to collect a job.\n"); return -11 }
     *job = zeroed(Job)
-    job.rebuild = kernel
+    job.kind = kind
     var p: *user.Process = null
-    if kernel {
+    if kind == KernelBuild {
         let opt = kernel_opt(k)
-        if opt == "" { return }
+        if opt == "" { return -22 }
         line.insert(&job.name, path);
         p = launch(k, kernel_args(opt, BACKGROUND_IMAGE), "", &job.output)
+    } else if kind == ProjectBuild || kind == ProjectTests {
+        if fs.list(k.disk, path, zeroed([var]fs.Entry)) < 0 {
+            problem(log, "Project directory not found.\n")
+            return -2
+        }
+        if path[0] != '/' { line.insert(&job.name, "/"); }
+        if !line.insert(&job.name, path) { return -36 }
+        let op = if kind == ProjectBuild { "build" } else { "test" }
+        p = launch(k, ["/bin/jihoop", "-C", line.text(&job.name), op, "--offline"], "", &job.output)
     } else {
-        if !program_path(k, &job.name, path) { return }
-        let name = line.text(&job.name)
-        if executable(k, name) { p = launch(k, [name], "", &job.output) }
-        else { p = launch(k, program_args(name), "", &job.output) }
+        if !program_path(k, &job.name, path) { return -2 }
+        p = run_job(k, job, line.text(&job.name), args)
     }
-    if p == null { problem(log, "Cannot start job. Check memory and process slots.\n"); return }
+    if p == null { problem(log, "Cannot start job. Check memory and process slots.\n"); return -11 }
     job.pid = p.pid
+    if !announce { return job.pid }
     write(log, "Started PID ")
     number(log, p.pid)
     write(log, "   ")
     write(log, line.text(&job.name))
     write(log, "\n")
+    job.pid
 }
 
-struct JobState { name: str, color: u8 }
+struct JobState { value: jx.JobState, name: str, color: u8 }
 
 fn job_state(k: *Kernel, p: *user.Process) -> JobState {
     if p.exited {
-        if p.status == 0 { return JobState { name: "Done", color: fb.OKAY } }
-        return JobState { name: "Failed", color: fb.ERROR }
+        if p.status == 0 { return JobState { value: jx.Done, name: "Done", color: fb.OKAY } }
+        return JobState { value: jx.Failed, name: "Failed", color: fb.ERROR }
     }
-    if p.stopping { return JobState { name: "Stopping", color: fb.MUTED } }
-    if needs_keyboard(k, p) { return JobState { name: "Input", color: fb.VALUE } }
+    if p.stopping { return JobState { value: jx.Stopping, name: "Stopping", color: fb.MUTED } }
+    if needs_keyboard(k, p) { return JobState { value: jx.Input, name: "Input", color: fb.VALUE } }
     for i in sched.FIRST..COUNT {
         let t = &k.queue.tasks[i]
         if t.state == sched.Ready && process_at(k, t.process).transcript == p.transcript {
-            return JobState { name: "Running", color: fb.RUN }
+            return JobState { value: jx.Running, name: "Running", color: fb.RUN }
         }
     }
-    JobState { name: "Waiting", color: fb.MUTED }
+    JobState { value: jx.Waiting, name: "Waiting", color: fb.MUTED }
 }
 
-fn show_jobs(k: *Kernel) {
+fn show_jobs(k: *Kernel, named: bool) {
     let log = &k.log
     var found = false
     var digits = zeroed(IntBuffer)
@@ -97,6 +129,24 @@ fn show_jobs(k: *Kernel) {
         let job = &k.jobs[i]
         let p = find_pid(k, job.pid)
         if p == null { continue }
+        if named {
+            let label = line.text(&job.binding)
+            if label != "" { styled(log, label, fb.VALUE) }
+            else { write(log, "kernel.job("); number(log, p.pid); write(log, ")") }
+            write(log, " = ")
+            if job.kind == KernelBuild { write(log, "kernel.rebuild()") }
+            else {
+                if job.kind == ProjectBuild { write(log, "build ") }
+                if job.kind == ProjectTests { write(log, "test ") }
+                write(log, line.text(&job.name))
+            }
+            let state = job_state(k, p)
+            write(log, "   ")
+            styled(log, state.name, state.color)
+            write(log, "\n")
+            found = true
+            continue
+        }
         if !found {
             for col in 3..width { write(log, " ") }
             note(log, "PID   State      Last CPU   Program\n")
@@ -111,6 +161,8 @@ fn show_jobs(k: *Kernel) {
         for col in state.name.len..11 { write(log, " ") }
         if p.last_cpu < 0 { write(log, "-") } else { number(log, p.last_cpu) }
         write(log, "          ")
+        let name = line.text(&job.binding)
+        if name != "" { styled(log, name, fb.VALUE); write(log, " = ") }
         write(log, line.text(&job.name))
         if p.exited {
             write(log, "   exit ")
@@ -131,37 +183,51 @@ fn show_output(log: *Log, job: *Job, live: bool) {
     if job.compared > 0 { identical_report(log, job.compared) }
 }
 
-fn control_job(k: *Kernel, job: *Job, action: str) {
+fn control_job(k: *Kernel, job: *Job, operation: i64, result: *jx.JobExit) -> i64 {
     let log = &k.log
     let p = find_pid(k, job.pid)
     if p == null { panic(log, "Missing job process") }
-    if action == ":output" { show_output(log, job, false); return }
-    let foreground = action == ":fg"
-    if action == ":kill" && !p.exited { stop_process(p, 137, 9); collect(k) }
+    if operation == jx.NR_JOB_OUTPUT { show_output(log, job, false); return 0 }
+    let foreground = operation == jx.NR_JOB_FOREGROUND
+    if operation == jx.NR_JOB_CANCEL && !p.exited { stop_process(p, 137, 9); collect(k) }
     if foreground { show_output(log, job, !p.exited) }
     let reported = job.compared != 0
     wait_program(k, p, foreground)
     if !p.exited {
-        if needs_keyboard(k, p) { note(log, "Job needs input. Use :fg PID.\n") }
-        else { note(log, "Stopped waiting. The job is still running.\n") }
-        return
+        if needs_keyboard(k, p) {
+            let name = line.text(&job.binding)
+            if name.len == 0 { note(log, "Job needs input. Use :fg PID.\n") }
+            else { note(log, "Job needs input. Use "); write(log, name); note(log, ".foreground().\n") }
+            return -11
+        }
+        note(log, "Stopped waiting. The job is still running.\n")
+        return -4
     }
     if !foreground { show_output(log, job, false) }
     else if job.compared != 0 && !reported { identical_report(log, job.compared) }
     if log.partial { write(log, "\n") }
-    write(log, "PID ")
-    number(log, p.pid)
-    write(log, " exited with ")
-    number(log, p.status)
-    write(log, "\n")
+    if result != null {
+        *result = jx.JobExit { code: p.status, signal: p.signal, compared: job.compared }
+    } else {
+        write(log, "PID ")
+        number(log, p.pid)
+        write(log, " exited with ")
+        number(log, p.status)
+        write(log, "\n")
+    }
     p.pid = 0
     job.pid = 0
+    job.binding = zeroed(line.Line)
+    0
 }
 
 fn job_command(k: *Kernel, name: str, arg: str) -> bool {
-    if name == ":bg" { start_job(k, arg); return true }
+    if name == ":bg" {
+        start_job(k, if arg == ":kernel" { KernelBuild } else { Program }, arg, zeroed([]str), true);
+        return true
+    }
     if name == ":jobs" {
-        if arg == "" { show_jobs(k) } else { problem(&k.log, "Use :jobs without arguments.\n") }
+        if arg == "" { show_jobs(k, false) } else { problem(&k.log, "Use :jobs without arguments.\n") }
         return true
     }
     if !commands.pid_command(name) { return false }
@@ -169,7 +235,9 @@ fn job_command(k: *Kernel, name: str, arg: str) -> bool {
         let job = &k.jobs[i]
         var buf = zeroed(IntBuffer)
         if job.pid > 0 && arg == format_int_text(&buf, job.pid) {
-            control_job(k, job, name)
+            let op = if name == ":fg" { jx.NR_JOB_FOREGROUND } else if name == ":output" { jx.NR_JOB_OUTPUT }
+            else if name == ":kill" { jx.NR_JOB_CANCEL } else { jx.NR_JOB_WAIT }
+            control_job(k, job, op, null);
             return true
         }
     }

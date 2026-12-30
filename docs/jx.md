@@ -1,6 +1,6 @@
 # JX64 programs
 
-[한국어](ko/jx.md) · [Kernel](kernel.md) · [Memory](memory.md)
+[한국어](ko/jx.md) · [Program startup](launch.md) · [Kernel](kernel.md) · [Memory](memory.md)
 
 JX64 is the native executable format for x86-64 Jihoox. The first 40
 bytes describe the image, its entry point and the services it needs.
@@ -78,7 +78,7 @@ lowercase name at most once, without spaces or empty entries.
 | `0x02` | `files` | File and directory access |
 | `0x04` | `clock` | Clock queries and timed waits |
 | `0x08` | `threads` | Worker threads and synchronization |
-| `0x10` | `tasks` | Child processes and job control |
+| `0x10` | `tasks` | Starting, waiting for and stopping child processes |
 
 The [service checks](../src/process/services.jhp) use the actual stream.
 Writing to standard output needs `console` when it goes to the terminal
@@ -91,6 +91,11 @@ The new image may request a subset of the caller's services. If any
 requested bit is unavailable, the loader rejects the whole request with
 `-13`. The ELF compatibility path requires all five services. These checks
 control access to kernel operations. Run only trusted programs.
+
+The [workspace job operations](../src/kernel/job_service.jhp) require all
+five services and a single-threaded foreground evaluation. A regular
+program can use `std.process` to manage its own children. It cannot take
+over a job from the prompt.
 
 ## Read the launch record
 

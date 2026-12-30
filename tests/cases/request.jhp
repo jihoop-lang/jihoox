@@ -1,6 +1,6 @@
 import std.bytes { copy_into }
 import std.testing { expect, expect_equal }
-import "../../src/abi/jihoox.jhp" as jx
+import libjihoop.jihoox as jx
 import "../../src/process/request.jhp" as request
 import "../../src/process/stack.jhp" as stack
 
@@ -61,6 +61,26 @@ pub fn test_snapshot() {
     }
     var page = zeroed([512]i64)
     expect(stack.native(slice_from(&page as *u8, 4096), spawn.argv, spawn.env, jx.CONSOLE) != 0)
+}
+
+// A workspace request owns a terminated copy before its caller sleeps.
+pub fn test_name() {
+    var caller = zeroed(Caller)
+    init(&caller)
+    let m = memory(&caller)
+    var bytes = zeroed([4]u8)
+    var name: str = ""
+    let at = &caller.start.path as i64
+    expect_equal(request.name(m, at, bytes[..3], &name), -36)
+    expect_equal(request.name(m, at + 1, bytes[..], &name), -14)
+    expect_equal(request.name(m, at, bytes[..], &name), 0)
+    caller.data[1] = 0
+    expect_equal(name, "run")
+    expect_equal(bytes[3], 0 as u8)
+    expect_equal(request.name(m, at, bytes[..], &name), -22)
+    expect_equal(request.name(m, &caller.env[0] as i64, bytes[..], &name), 0)
+    caller = zeroed(Caller)
+    expect_equal(name, "A=1")
 }
 
 // Write one malformed wire word. The kernel must reject it before

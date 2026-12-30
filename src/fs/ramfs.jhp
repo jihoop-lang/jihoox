@@ -4,7 +4,7 @@ import libjihoop.numbers as linux
 import libjihoop.poll { PollEntry, POLLIN, POLLOUT, POLLNVAL }
 import libjihoop.file { FileInfo, OS_REGULAR, OS_DIRECTORY }
 import std.bytes { copy_bytes, copy_into, ascii_digit }
-import "../abi/jihoox.jhp" as jx
+import libjihoop.jihoox as jx
 import "../memory/heap.jhp" as heap
 import "archive.jhp" as archive
 import "bounds.jhp" { bounded_end }
@@ -314,6 +314,7 @@ pub fn native(p: *Process, nr: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i
         return 0
     }
     var h = handle(p, a)
+    if nr == jx.NR_REDIRECT { return redirect(p, h, b) }
     if nr == jx.NR_CLOSE { return close(p, h) }
     if nr == jx.NR_FCNTL { return fcntl(p, h, b, c) }
     if nr == jx.NR_FSTAT {
@@ -400,6 +401,8 @@ pub fn poll(p: *Process, entries: *PollEntry, count: i64, input_ready: bool) -> 
     }
     result
 }
+
+pub fn is_open(p: *Process, fd: i64) -> bool { handle(p, fd) != null }
 
 pub fn is_console(p: *Process, fd: i64) -> bool {
     let h = handle(p, fd)

@@ -1,7 +1,7 @@
 // Snapshot the calling process's request while its pages are active.
 // Untrusted descriptors stay pairs of integers until we have copied their
 // contents into the caller's kernel scratch space.
-import "../abi/jihoox.jhp" as jx
+import libjihoop.jihoox as jx
 import "../fs/archive.jhp" { PATH_MAX }
 import "../fs/bounds.jhp" { bounded_end }
 import "../memory/layout.jhp" { PAGE_SIZE }
@@ -54,6 +54,13 @@ fn text(m: Memory, src: View, bytes: [var]u8, dest: *str, too_long: i64) -> i64 
     bytes[n] = 0
     *dest = str(bytes[..n])
     0
+}
+
+// A single counted name for a workspace request. Never retain a view
+// into a process while init waits for a different program.
+pub fn name(m: Memory, address: i64, bytes: [var]u8, dest: *str) -> i64 {
+    if !readable(m, address, size_of(View), 8) { return -14 }
+    text(m, *(address as *View), bytes, dest, -36)
 }
 
 fn list(m: Memory, src: View, dest: [var]str, bytes: [var]u8, used: *i64) -> i64 {

@@ -2,11 +2,13 @@ import libjihoop.uefi as efi
 import libjihoop.child_types { Exit }
 import libjihoop.poll { PollEntry }
 import libjihoop.clone { THREAD_FLAGS }
-import "../abi/jihoox.jhp" as jx
-import "../abi/jx.jhp" as image
+import libjihoop.jihoox as jx
+import libjihoop.jx as image
 import "../process/inspect.jhp" { describe }
 import "../process/compat.jhp" as compat
 import "../process/services.jhp" as services
+import "../process/request.jhp" as request
+import "bindings.jhp" as bindings
 import "../boot/clock.jhp" as wallclock
 import "../arch/x86_64/smp.jhp" as smp
 import "../arch/x86_64/smp.jhp" { MAX_CPUS }
@@ -53,10 +55,13 @@ struct Report {
     calls: i64, faults: i64, peak: i64, cpus: i64, replaced: bool
 }
 
+type Work = Program | KernelBuild | ProjectBuild | ProjectTests
+
 struct Job {
     pid: i64
     name: line.Line
-    rebuild: bool
+    binding: line.Line
+    kind: Work
     compared: i64
     output: capture.Output
 }
@@ -86,6 +91,7 @@ struct Kernel {
     foreground: i64
     last: Report
     jobs: [JOB_SLOTS]Job
+    pending: JobRequest
 }
 
 fn frame_pages(k: *Kernel, count: i64) -> i64 {
@@ -99,6 +105,7 @@ include "syscalls.jhp"
 include "dispatch.jhp"
 include "init.jhp"
 include "jobs.jhp"
+include "job_service.jhp"
 include "workspace.jhp"
 include "source.jhp"
 

@@ -173,6 +173,19 @@ fn duplicate(v: *Volume, h: *Handle, dest: *Handle, cloexec: bool) -> i64 {
     0
 }
 
+// Acquire the new reference first. The old stream survives any failure.
+fn redirect(p: *Process, source: *Handle, dest: i64) -> i64 {
+    if source == null || dest < 0 || dest >= p.handles.len { return -9 }
+    let previous = &p.handles[dest]
+    if previous == source { return dest }
+    var next = zeroed(Handle)
+    let status = duplicate(p.volume, source, &next, false)
+    if status != 0 { return status }
+    if previous.node != null { close(p, previous); }
+    *previous = next
+    dest
+}
+
 fn fcntl(p: *Process, h: *Handle, command: i64, arg: i64) -> i64 {
     if h == null { return -9 }
     if command == 1 { return ((h.flags & O_CLOEXEC) != 0) as i64 } // F_GETFD

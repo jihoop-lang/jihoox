@@ -9,7 +9,8 @@ supplies the guest compiler, its library and the files under [root](../root/).
 It also carries the [kernel sources](../src/) and a copy of the EFI image
 for a byte-for-byte rebuild check inside Jihoox. Keep both files on the
 same FAT volume. The firmware loads the EFI image. Jihoox loads the
-compiler later as a user process.
+guest compiler as a [JX64](jx.md) user program. The media builder checks
+its format before publishing the boot files.
 
 The [staging step](../tools/stage.jhp) builds in a fresh directory.
 It copies the kernel source and host library there before compiling

@@ -1,7 +1,7 @@
 // Jihoox reuses the lowest available address. Each reader must see the
 // current pages there, even if its CPU cached the previous translation.
 import libjihoop.platform { os_map, os_unmap }
-import libjihoop.numbers { LINUX_NR_MPROTECT }
+import libjihoop.jihoox { NR_MPROTECT }
 import std.atomic { load_acquire, store_release }
 import std.thread as thread
 import std.time { millis }
@@ -35,14 +35,14 @@ fn publish(base: i64, generation: *i64, readers: [var]Reader) -> bool {
         if i > 1 {
             // All readers acknowledged the previous pair. Hide both
             // pages, release them and reserve the same addresses again.
-            if syscall(LINUX_NR_MPROTECT, base, 2 * PAGE, 0) != 0 { return false }
+            if syscall(NR_MPROTECT, base, 2 * PAGE, 0) != 0 { return false }
             os_unmap(data as *u8, 2 * PAGE)
             if os_map(2 * PAGE) != base { return false }
         }
         // Reverse the order of first touches on alternate rounds.
         if i % 2 == 0 { data[PAGE / 8] = -i; data[0] = i }
         else { data[0] = i; data[PAGE / 8] = -i }
-        if syscall(LINUX_NR_MPROTECT, base, 2 * PAGE, 1) != 0 { return false }
+        if syscall(NR_MPROTECT, base, 2 * PAGE, 1) != 0 { return false }
         store_release(generation, i)
         for j in 0..readers.len {
             while load_acquire(&readers[j].seen) != i {

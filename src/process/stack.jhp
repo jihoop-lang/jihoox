@@ -1,7 +1,7 @@
 // Construct one page through its kernel alias. Descriptors in the result
 // refer only to guest virtual addresses in this page.
 import std.bytes { copy_into }
-import "../abi/jihoox.jhp" as jx
+import libjihoop.jihoox as jx
 import "../memory/regions.jhp" { TOP, PAGE }
 
 pub const MAX_WORDS: i64 = jx.LAUNCH_WORDS

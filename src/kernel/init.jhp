@@ -13,11 +13,16 @@ fn run_input(k: *Kernel, argv: []str, source: str) -> i64 {
         write(&k.log, "[fail] Cannot load program\n")
         return -1
     }
+    // Only the interactive evaluation gets a channel to init. A program
+    // it launches has its own lifetime and cannot inherit this channel.
+    p.workspace = source.len > 0 && argv.len >= 2 && argv[1] == "eval"
     wait_program(k, p, true)
     if !p.exited { panic(&k.log, "Unexpected init wakeup") }
     k.last = Report { calls: p.calls, faults: p.faults, peak: p.space.peak, cpus: p.cpus, replaced: p.replaced }
     p.pid = 0
-    if isolated && k.pages.available != before { panic(&k.log, "Process left physical pages allocated") }
+    if isolated && !live_programs(k) && k.pages.available != before {
+        panic(&k.log, "Process left physical pages allocated")
+    }
     p.status
 }
 
@@ -31,6 +36,8 @@ fn compile(k: *Kernel) -> bool {
     write(log, "[run] jihoop build /examples/hello.jhp -o /hello\n")
     let result = run(k, ["/bin/jihoop", "build", "--offline", "-O3", "/examples/hello.jhp", "-o", "/hello"])
     if result != 0 { return false }
+    let hello = describe(fs.file(k.disk, "/hello"))
+    if hello.version != image.VERSION || hello.kind != image.ARGS { return false }
     write(log, "[ok] Compiled inside Jihoox\n")
     write(log, "[run] /hello Jihoox\n")
     if run(k, ["/hello", "Jihoox"]) != 42 { return false }
@@ -42,6 +49,40 @@ fn files(k: *Kernel) -> bool {
     write(&k.log, "[run] jihoop run /examples/files.jhp\n")
     run(k, ["/bin/jihoop", "run", "--offline", "/examples/files.jhp", "--", "/examples/sample.bin"]) == 0 &&
         k.last.replaced
+}
+
+// Build both kinds of image with the guest compiler. A Jihoox build must
+// use JX64 even if an ELF executable with the same CPU would also run.
+fn check_programs(k: *Kernel) -> bool {
+    let compiler = "/bin/jihoop"
+    if describe(fs.file(k.disk, compiler)).version != image.VERSION { return false }
+    if run(k, [compiler, "run", "--offline", "/examples/arguments.jhp", "--", "two words", "", "42"]) != 0 {
+        return false
+    }
+    if run(k, [compiler, "run", "--offline", "/examples/paths.c"]) != 0 { return false }
+    if run(k, [compiler, "build", "--offline", "--target", "x86_64", "-e",
+            "fn main() -> i64 { println(\"Static ELF compatibility\"); 42 }", "-o", "/legacy"]) != 0 ||
+        run(k, ["/legacy"]) != 42 { return false }
+    if run(k, [compiler, "run", "--offline", "--services", "none", "-e",
+            "fn main() -> i64 = 42"]) != 42 { return false }
+    for grant in ["console", "files", "console,files,tasks", "all"] {
+        if run(k, [compiler, "run", "--offline", "--services", grant, "/examples/services.jhp"]) != 0 {
+            return false
+        }
+    }
+    true
+}
+
+// A complete Jihoop project runs in the guest without host programs.
+// The second build publishes a replacement and cleans the previous tree.
+fn check_project(k: *Kernel) -> bool {
+    let compiler = "/bin/jihoop"
+    let dir = "/examples/project"
+    if run(k, [compiler, "-C", dir, "test", "--offline", "cleanup/tree"]) != 0 { return false }
+    for opt in ["-O0", "-O3"] {
+        if run(k, [compiler, "-C", dir, "build", "--offline", opt]) != 0 { return false }
+    }
+    run(k, ["/examples/project/out/bin/answer"]) == 0
 }
 
 // Both :run and :bg resolve paths at the root. A leading slash also
@@ -115,6 +156,8 @@ fn init(k: *Kernel, ps2: bool) -> never {
     } else if log.testing { panic(log, "Guest program failed") }
     else { write(log, "[fail] Guest program failed\n") }
     if log.testing {
+        if !check_programs(k) { panic(log, "Guest executable and services check failed") }
+        if !check_project(k) { panic(log, "Guest project check failed") }
         let polls = k.polls
         if run(k, program_args("/examples/memory.jhp")) != 0 ||
             k.last.faults == 0 || k.polls == polls {

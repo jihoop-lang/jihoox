@@ -1,0 +1,108 @@
+// One interactive evaluator can borrow init's workspace. Init alone owns
+// jobs and transfers the terminal. A syscall hands it copied data, blocks
+// the evaluator and validates the result buffer again on resumption.
+struct JobRequest {
+    owner: i64
+    slot: i64
+    operation: i64
+    token: i64
+    text: line.Line
+    words: request.Words
+    complete: bool
+    status: i64
+    state: jx.JobState
+    exit: jx.JobExit
+}
+
+fn workspace_call(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, retry: bool) -> i64 {
+    if !p.workspace || !p.replaced || k.foreground != p.pid || p.parent != 1 { return -13 }
+    if p.threads != 1 { return -16 }
+    let op = f.rax
+    let q = &k.pending
+    let state = op == jx.NR_JOB_STATUS
+    let finished = op == jx.NR_JOB_WAIT || op == jx.NR_JOB_FOREGROUND || op == jx.NR_JOB_CANCEL
+    let size = if state { size_of(jx.JobState) } else { size_of(jx.JobExit) }
+    if (state || finished) && !paging.access(&p.space, f.rsi, size, true) {
+        if retry && q.owner == p.pid { *q = zeroed(JobRequest) }
+        return -14
+    }
+    if retry {
+        if !q.complete || q.owner != p.pid || q.operation != op { return -4 }
+        let status = q.status
+        if status == 0 {
+            if state { *(f.rsi as *jx.JobState) = q.state }
+            if finished { *(f.rsi as *jx.JobExit) = q.exit }
+        }
+        *q = zeroed(JobRequest)
+        return status
+    }
+    if q.owner != 0 { return -16 }
+    if op == jx.NR_JOB_RUN {
+        let status = request.arguments(user.memory(p), f.rdi, &q.words)
+        if status != 0 { return status }
+        if q.words.env.len != 0 { return -22 }
+    } else if op == jx.NR_JOB_BUILD || op == jx.NR_JOB_TEST || op == jx.NR_JOB_BIND || op == jx.NR_JOB_NAMED {
+        var bytes = zeroed([513]u8)
+        var name: str = ""
+        let arg = if op == jx.NR_JOB_BIND { f.rsi } else { f.rdi }
+        let status = request.name(user.memory(p), arg, bytes[..], &name)
+        if status != 0 { return status }
+        if (op == jx.NR_JOB_BIND || op == jx.NR_JOB_NAMED) && !bindings.identifier(name) { return -22 }
+        if name.len == 0 || !line.insert(&q.text, name) { return -22 }
+    }
+    q.owner = p.pid
+    q.slot = t.process
+    q.operation = op
+    // Keep only a job identifier. A path or an argument record belongs
+    // to the evaluator's address space and has already been copied above.
+    if op == jx.NR_JOB_BIND || state || finished || op == jx.NR_JOB_OUTPUT { q.token = f.rdi }
+    sched.block(t, sched.Workspace, p.pid, 0)
+    k.queue.tasks[sched.INIT].state = sched.Ready
+    0
+}
+
+fn lookup_job(k: *Kernel, name: str) -> i64 {
+    for i in 0..k.jobs.len {
+        let job = &k.jobs[i]
+        if job.pid != 0 && line.text(&job.binding) == name { return job.pid }
+    }
+    -2
+}
+
+fn perform_job(k: *Kernel, q: *JobRequest) -> i64 {
+    let op = q.operation
+    let text = line.text(&q.text)
+    if op == jx.NR_JOBS { show_jobs(k, true); return 0 }
+    if op == jx.NR_REBUILD { return start_job(k, KernelBuild, ":kernel", zeroed([]str), false) }
+    if op == jx.NR_JOB_RUN {
+        let argv = q.words.argv
+        if argv.len < 1 { return -22 }
+        return start_job(k, Program, argv[0], argv[1..], false)
+    }
+    if op == jx.NR_JOB_BUILD || op == jx.NR_JOB_TEST {
+        let kind = if op == jx.NR_JOB_TEST { ProjectTests } else { ProjectBuild }
+        return start_job(k, kind, text, zeroed([]str), false)
+    }
+    if op == jx.NR_JOB_NAMED { return lookup_job(k, text) }
+    for i in 0..k.jobs.len {
+        let job = &k.jobs[i]
+        if job.pid == 0 || job.pid != q.token { continue }
+        let p = find_pid(k, job.pid)
+        if p == null { return -3 }
+        if op == jx.NR_JOB_BIND {
+            if line.text(&job.binding) != "" || lookup_job(k, text) > 0 { return -17 }
+            job.binding = q.text
+            return 0
+        }
+        if op == jx.NR_JOB_STATUS { q.state = job_state(k, p).value; return 0 }
+        return control_job(k, job, op, &q.exit)
+    }
+    -3
+}
+
+fn answer_job(k: *Kernel) -> () {
+    let q = &k.pending
+    q.status = perform_job(k, q)
+    q.complete = true
+    sched.wake(&k.queue, q.slot, sched.Workspace, q.owner, 1);
+}

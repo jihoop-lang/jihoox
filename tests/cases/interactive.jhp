@@ -121,10 +121,9 @@ fn exercise(ctx: *Context, vm: *Session, devices: media.Devices) -> bool {
         }
     }
     if devices == media.UsbSerial { return console(ctx, vm) }
-    // A lone p has multiple candidates. The next letter narrows the
-    // common prefix to print. A literal Tab here would change the program.
+    // Replay the physical keyboard report all the way through evaluation.
     if !keys(ctx, vm, [
-            ["p", "p"], ["tab", "println"], ["r", "r"], ["tab", "int"],
+            ["p", "p"], ["tab", "rint"],
             ["shift-9", "("], ["4", "4"], ["2", "2"], ["shift-0", ")"], ["ret", "\n42\njihoox> "],
             ["6", "6"], ["shift-8", "*"], ["8", "8"],
             ["backspace", "\x08 \x08"], ["7", "7"], ["ret", "\n42\n"],
@@ -170,13 +169,39 @@ fn jobs(ctx: *Context, vm: *Session) -> bool {
     }
     vm.waiting = "background kernel comparison"
     if !contains(vm.log, "[ok] Identical kernel image") { return false }
+    if !serial(ctx, vm, [
+            ["kernel.\t", "\njihoox> kernel."], ["ins\t(\"/he\t\").entry\r", "\nmain(args: []str)\njihoox> "],
+            ["kernel.inspect(\"/hello\").format\r", "\nJX64\njihoox> "],
+            [":type kernel.rebuild()\r", "\nJob\njihoox> "],
+            ["kernel.jobs()\r", "No background jobs.\njihoox> "],
+            ["let build = kernel.reb\t()\r", "Bound build.\njihoox> "],
+            ["build\r", "build = kernel.rebuild()"],
+            [":type bui\t.st\t()\r", "\nJobState\njihoox> "],
+            ["let build = kernel.rebuild()\r", "Name already in use."],
+            ["build.\t", "status  output  wait  foreground  cancel\njihoox> build."],
+            ["wa\t().code\r", "\n0\njihoox> "],
+            ["kernel.named(\"build\").status()\r", "\nMissing\njihoox> "],
+            ["let demo = kernel.ru\t(\"/exa\tgr\t\")\r", "Bound demo.\njihoox> "],
+            ["demo.wait().code\r", "Job needs input. Use demo.foreground().\n-11\njihoox> "],
+            ["{ let state = demo.status(); state == kernel.Input }\r", "\ntrue\njihoox> "],
+            ["demo.output()\r", "Name> \njihoox> "],
+            ["demo.foreground().code\r", "Name> "], ["Jihoo\r", "Welcome to Jihoox, Jihoo\n0\njihoox> "],
+            ["let demo = kernel.run(\"/examples/counter.jhp\")\r", "Bound demo.\njihoox> "],
+            ["demo.cancel().code\r", "\n137\njihoox> "],
+            ["kernel.jobs()\r", "No background jobs.\njihoox> "]
+        ]) { return false }
     let greet = start_job(ctx, vm, "/exa\tgr\t")
     if greet == "" || !serial(ctx, vm, [
+            ["kernel.jobs()\r", format(ctx.mem, f"kernel.job({greet})")],
             [format(ctx.mem, f":wait {greet}\r"), "Job needs input. Use :fg PID."],
+            [format(ctx.mem, f"let greeting = kernel.job({greet})\r"), "Bound greeting.\njihoox> "],
+            [format(ctx.mem, f":wait {greet}\r"), "Job needs input. Use greeting.foreground()."],
+            ["greeting.status()\r", "\nInput\njihoox> "],
             [":jobs\r", format(ctx.mem, f"{greet}   Input")],
             [format(ctx.mem, f":output {greet}\r"), "Name> \njihoox> "],
             ["twice(9)\r", "\n18\njihoox> "],
             [":fg \t\r", "Name> "], ["Jihoo\r", "Welcome to Jihoox, Jihoo"],
+            ["kernel.named(\"greeting\").status()\r", "\nMissing\njihoox> "],
             [format(ctx.mem, f":fg {greet}\r"), "Choose a PID from :jobs."]]) { return false }
     let timer = start_job(ctx, vm, "/examples/counter.jhp")
     if timer == "" || !serial(ctx, vm, [
@@ -195,7 +220,33 @@ fn jobs(ctx: *Context, vm: *Session) -> bool {
     send(ctx, vm, "y\r")
 }
 
-fn boot(ctx: *Context, devices: media.Devices, background: bool) {
+fn project(ctx: *Context, vm: *Session) -> bool {
+    if !await_text(ctx, vm, "jihoox> ") { return false }
+    if !serial(ctx, vm, [
+            ["let checks = kernel.te\t(\"/exa\tpr\t\")\r", "Bound checks.\njihoox> "],
+            ["checks.wait().code\r", "\n0\njihoox> "],
+            ["let app = kernel.bu\t(\"/examples/project\")\r", "Bound app.\njihoox> "],
+            ["app.wait().code\r", "\n0\njihoox> "],
+            ["kernel.inspect(\"/examples/project/out/bin/answer\").format\r", "\nJX64\njihoox> "],
+            ["let answer = kernel.run(\"/examples/project/out/bin/answer\")\r", "Bound answer.\njihoox> "],
+            ["answer.wait().code\r", "The answer is 42\n0\njihoox> "],
+            ["kernel.run(\"/examples/project/out/bin/answer\").wait().code\r", "The answer is 42\n0\njihoox> "],
+            ["let demo = kernel.la\t(\"/examples/arguments.jhp\", [\"two words\", \"\", \"42\"])\r",
+                "Bound demo.\njihoox> "],
+            ["demo.wait().code\r", "Three Jihoox arguments, including an empty one\n0\njihoox> "],
+            ["let hi = kernel.launch(\"/hello\", [\"Ada\"])\r", "Bound hi.\njihoox> "],
+            ["hi.wait().code\r", "Hello from Ada\n6 * 6 + 6 = 42\n42\njihoox> "],
+            ["kernel.test(\"/missing\").wait().code\r", "Project directory not found.\n-2\njihoox> "],
+            ["kernel.jobs()\r", "No background jobs.\njihoox> "],
+            [":shutdown\r", "[y/N] "]]) { return false }
+    vm.waiting = "project tests and build output"
+    contains(vm.log, "PASS  cleanup/tree") && contains(vm.log, "Built out/bin/answer") && send(ctx, vm, "y\r")
+}
+
+type Script = Keyboard | Jobs | Project
+
+fn boot(ctx: *Context, devices: media.Devices, script: Script) {
+    let background = script != Keyboard
     let esp = format(ctx.mem, f"{ctx.tmp}/Boot files")
     let disk = format(ctx.mem, f"{ctx.tmp}/Jihoox volume.img")
     let serial = format(ctx.mem, f"{ctx.tmp}/COM1.log")
@@ -225,7 +276,8 @@ fn boot(ctx: *Context, devices: media.Devices, background: bool) {
     expect_equal(process.start(ctx.mem, &cmd, &vm.child), 0)
     os_close(input.read_fd)
     os_close(cmd.stdout)
-    let passed = if background { jobs(ctx, &vm) } else { exercise(ctx, &vm, devices) }
+    let passed = if script == Project { project(ctx, &vm) }
+    else if script == Jobs { jobs(ctx, &vm) } else { exercise(ctx, &vm, devices) }
     var status = zeroed(process.Exit)
     // Never quit via the monitor on success. Leave reboots enabled so
     // that a reset cannot satisfy the expected exit on ACPI shutdown.
@@ -247,20 +299,25 @@ fn boot(ctx: *Context, devices: media.Devices, background: bool) {
 
 // After a PS/2 edit and a compiler error the normal FAT boot can still rebuild itself.
 pub fn test_disk(ctx: *Context) {
-    boot(ctx, media.Ps2, false)
+    boot(ctx, media.Ps2, Keyboard)
 }
 
 // Boot without i8042 or PIT and keep editing through an xHCI ring wrap before :kernel.
 pub fn test_usb(ctx: *Context) {
-    boot(ctx, media.UsbKeyboard, false)
+    boot(ctx, media.UsbKeyboard, Keyboard)
 }
 
 // Run a continuous session on COM1, edit a file and confirm shutdown without a keyboard.
 pub fn test_usb_serial(ctx: *Context) {
-    boot(ctx, media.UsbSerial, false)
+    boot(ctx, media.UsbSerial, Keyboard)
 }
 
 // Complete source during a background rebuild, attach stdin, stop a sleeper and restore raw input.
 pub fn test_jobs(ctx: *Context) {
-    boot(ctx, media.Ps2, true)
+    boot(ctx, media.Ps2, Jobs)
+}
+
+// Test a project, build it and run the JX64 output using Jihoop expressions.
+pub fn test_project(ctx: *Context) {
+    boot(ctx, media.Ps2, Project)
 }

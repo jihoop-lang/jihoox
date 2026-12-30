@@ -5,6 +5,8 @@ import std.repl as repl
 import "session.jhp" { left, trim }
 import "session.jhp" as session
 import "line.jhp" as line
+import "bindings.jhp" as bindings
+pub import "bindings.jhp" { JOB_SLOTS }
 import "../fs/ramfs.jhp" as fs
 
 pub struct Command { name: str, arg: str }
@@ -35,14 +37,13 @@ fn takes_argument(name: str) -> bool {
     file_arg(name) || name == ":type" || name == ":bg" || pid_command(name)
 }
 
-pub const JOB_SLOTS = 8
-
 pub struct Matches {
     items: [128]fs.Entry
     count: i64
     hint: str
     truncated: bool
     jobs: [JOB_SLOTS]i64
+    live: [JOB_SLOTS]str
     private labels: [JOB_SLOTS]IntBuffer
 }
 
@@ -86,10 +87,10 @@ fn candidates(disk: *fs.Volume, m: *Matches, text: str) -> str {
         m.count = 1
         return arg
     }
-    paths(disk, m, arg)
+    paths(disk, m, arg, false, cmd.name == ":ls")
 }
 
-fn paths(disk: *fs.Volume, m: *Matches, arg: str) -> str {
+fn paths(disk: *fs.Volume, m: *Matches, arg: str, quoted: bool, directory: bool) -> str {
     var path: str = "/"
     var base = arg
     for i, ch in arg {
@@ -99,6 +100,8 @@ fn paths(disk: *fs.Volume, m: *Matches, arg: str) -> str {
     if n < 0 || n > m.items.len { return "" }
     for i in 0..n {
         let entry = m.items[i]
+        if directory && !entry.directory { continue }
+        if !repl.printable(entry.name) || (quoted && !bindings.path_text(entry.name)) { continue }
         let at = m.count
         if at >= 0 && at < m.items.len && starts(entry.name, base) {
             m.items[at] = entry
@@ -110,12 +113,9 @@ fn paths(disk: *fs.Volume, m: *Matches, arg: str) -> str {
 
 // Insert the longest common prefix. If nothing can be added, leave the
 // candidates for the caller to display without committing a history entry.
-fn complete_command(disk: *fs.Volume, l: *line.Line, m: *Matches) {
-    let input = line.text(l)
-    let code = left(input)
-    if l.cursor != input.len { return }
-    let prefix = candidates(disk, m, input)
+fn extend(l: *line.Line, m: *Matches, prefix: str) {
     if m.count <= 0 { return }
+    let code = left(line.text(l))
     var suffix = m.items[0].name
     for i in 1..m.count {
         if i >= m.items.len { return }
@@ -170,8 +170,13 @@ fn library(disk: *fs.Volume, m: *Matches, root: str, names: [var]str) -> i64 {
 // consumes every borrowed string before the next wait for keyboard input.
 pub fn code(disk: *fs.Volume, path: str, source: str, cursor: i64, m: *Matches) -> repl.Completion {
     var names = zeroed([128]str)
-    let result = repl.complete(source, cursor, names[..], "jihoox",
-        fn name => module_text(disk, path, name), fn(root, dest) => library(disk, m, root, dest))
+    let result = if path == "" {
+        repl.complete_prompt(source, cursor, names[..], "jihoox",
+            fn name => module_text(disk, path, name), fn(root, dest) => library(disk, m, root, dest))
+    } else {
+        repl.complete(source, cursor, names[..], "jihoox",
+            fn name => module_text(disk, path, name), fn(root, dest) => library(disk, m, root, dest))
+    }
     m.hint = result.hint
     m.truncated = result.truncated
     m.count = 0
@@ -187,6 +192,62 @@ pub fn code(disk: *fs.Volume, path: str, source: str, cursor: i64, m: *Matches) 
     edit
 }
 
+// Look up a user declaration, including named imports. An incomplete
+// lookup cannot justify introducing another binding of that name.
+fn declared(disk: *fs.Volume, s: *session.Session, addition: str, name: str) -> bool {
+    if session.saved(s).len == 0 && addition.len == 0 { return false }
+    let source = session.lookup(s, addition, name)
+    if source.len == 0 { return true }
+    var names = zeroed([128]str)
+    let result = repl.complete(source, source.len, names[..], "jihoox",
+        fn file => module_text(disk, "", file), fn(root, dest) => -1)
+    for found in result.names { if found == name { return true } }
+    result.truncated
+}
+
+fn kernel_available(disk: *fs.Volume, s: *session.Session) -> bool {
+    !declared(disk, s, "", "kernel") || bindings.imported(session.saved(s))
+}
+
+pub struct Submission { source: str, error: str }
+
+fn reject(message: str) -> Submission { Submission { source: "", error: message } }
+
+// Check exactly the source that eval will receive. Keep the implicit
+// module out of the way of user declarations, including a user "kernel".
+pub fn prepare(disk: *fs.Volume, s: *session.Session, text: str, loaded: bool, live: []str) -> Submission {
+    var scope = zeroed(bindings.Scope)
+    scope.kernel = kernel_available(disk, s)
+    let single = !loaded && session.single(s)
+    if scope.kernel && single {
+        scope.bind = bindings.starter(text)
+        scope.list = bindings.unbound(text)
+    }
+    let name = scope.bind
+    let conflict: str = "Name already in use. Choose another job or declaration name.\n"
+    if name.len > 0 {
+        if !bindings.identifier(name) { return reject("Choose a Jihoop job name of up to 64 ASCII bytes.\n") }
+        if declared(disk, s, "", name) { return reject(conflict) }
+    }
+    let global = loaded || (!s.type_only && name.len == 0 && bindings.declaration(text, single))
+    if global && scope.kernel && declared(disk, s, text, "kernel") { scope.kernel = false }
+    for i, job in live {
+        if job.len == 0 || i >= scope.jobs.len || !bindings.identifier(job) { continue }
+        if name == job { return reject(conflict) }
+        if !global && (!scope.kernel || !bindings.mentions(text, job)) { continue }
+        if declared(disk, s, "", job) { continue }
+        if global {
+            if declared(disk, s, text, job) { return reject(conflict) }
+        } else {
+            scope.jobs[i] = job
+            if single && trim(text) == job { scope.list = true }
+        }
+    }
+    let source = session.scoped(s, text, loaded, &scope)
+    if source.len == 0 { return reject("Source is too large.\n") }
+    Submission { source, error: "" }
+}
+
 pub fn complete(disk: *fs.Volume, s: *session.Session, l: *line.Line, m: *Matches) {
     m.count = 0
     m.hint = ""
@@ -195,11 +256,35 @@ pub fn complete(disk: *fs.Volume, s: *session.Session, l: *line.Line, m: *Matche
     let start = left(input)
     var part = input
     if start.len != 0 && start[0] == ':' && session.commands(s) {
-        if start.len < 6 || !starts(start, ":type ") { complete_command(disk, l, m); return }
+        if start.len < 6 || !starts(start, ":type ") {
+            if l.cursor == input.len { extend(l, m, candidates(disk, m, input)) }
+            return
+        }
         part = start[6..]
     }
-    let source = session.preview(s, part)
+    var scope = zeroed(bindings.Scope)
+    scope.kernel = kernel_available(disk, s)
+    let draft = if session.editing(s) { session.draft(s) } else { part }
+    if scope.kernel && !bindings.declaration(draft, false) {
+        for i, name in m.live {
+            if bindings.identifier(name) && !declared(disk, s, "", name) { scope.jobs[i] = name }
+        }
+    }
+    let source = session.preview(s, part, &scope)
     let cursor = source.len - input.len + l.cursor
+    complete_source(disk, l, m, source, cursor, scope.kernel)
+}
+
+fn complete_source(disk: *fs.Volume, l: *line.Line, m: *Matches, source: str, cursor: i64, kernel: bool) {
+    if cursor < 0 || cursor > source.len { return }
+    if kernel && (cursor == source.len || source[cursor] == 34) {
+        let path = bindings.path_context(source[..cursor])
+        let at = path.start
+        if at >= 0 && at <= cursor {
+            extend(l, m, paths(disk, m, source[at..cursor], true, path.directory))
+            return
+        }
+    }
     let edit = code(disk, "", source, cursor, m)
     if edit.indent {
         let spaces: str = "    "

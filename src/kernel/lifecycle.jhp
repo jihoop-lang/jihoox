@@ -102,7 +102,7 @@ fn needs_keyboard(k: *Kernel, p: *user.Process) -> bool {
 
 // Init is the sole owner of the prompt. Only a foreground job can consume
 // keys. A detached job waiting for input must leave :fg reachable.
-fn wait_program(k: *Kernel, p: *user.Process, foreground: bool) {
+fn wait_program(k: *Kernel, p: *user.Process, foreground: bool) -> () {
     k.waiting = p.pid
     if foreground {
         k.foreground = p.pid
@@ -110,10 +110,16 @@ fn wait_program(k: *Kernel, p: *user.Process, foreground: bool) {
         wake_readers(k)
     }
     while !p.exited {
+        if k.pending.owner == p.pid && !k.pending.complete {
+            answer_job(k)
+            k.waiting = p.pid
+            k.foreground = p.pid
+        }
         if !foreground && (k.waiting == 0 || needs_keyboard(k, p)) { break }
         k.queue.tasks[sched.INIT].state = sched.Child
         cpu.schedule()
     }
+    if k.pending.owner == p.pid { k.pending = zeroed(JobRequest) }
     k.foreground = 0
     k.waiting = 0
 }

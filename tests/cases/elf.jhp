@@ -9,7 +9,7 @@ import "../../src/memory/regions.jhp" as memory
 fn fixture(ctx: *Context) -> [var]u8 {
     let file = format(ctx.mem, f"{ctx.tmp}/hello")
     jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "x86_64",
-            "root/examples/hello.jhp", "-o", file])
+            "root/examples/greet.jhp", "-o", file])
     clone(u8, ctx.mem, read(ctx, file))
 }
 

@@ -1,0 +1,7 @@
+import std.build { Context, publish }
+
+// A second build replaces the whole bin directory in one operation.
+pub fn build(ctx: *Context) {
+    publish(ctx, "out", ["bin"], [ctx.compiler, "stage.jhp", ctx.opt])
+    println("Built out/bin/answer")
+}

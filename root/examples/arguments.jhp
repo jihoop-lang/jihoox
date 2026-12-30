@@ -1,0 +1,14 @@
+// The program name lives in Launch.program. The first word after the
+// program is args[0], even if it contains spaces or is empty.
+fn main(args: []str) -> i64 {
+    if args.len == 0 {
+        println("No Jihoox arguments")
+        return 0
+    }
+    if args.len != 3 || args[0] != "two words" || args[1] != "" || args[2] != "42" {
+        println("Expected the three words \"two words\", \"\" and \"42\"")
+        return 1
+    }
+    println("Three Jihoox arguments, including an empty one")
+    0
+}

@@ -1,0 +1,16 @@
+import std.build { context, executable, fresh_directory }
+import std.arena { release }
+import std.io { fatal }
+
+fn main(argc: i64, argv: **u8) {
+    let ctx = context(argc, argv)
+    defer release(ctx.mem)
+    let args = ctx.args
+    if args.len != 2 || (args[0] != "-O0" && args[0] != "-O3") || !fresh_directory(ctx, "out", args[1]) {
+        fatal("expected the build optimization level and a fresh output directory")
+    }
+    let dir = args[1]
+    ctx.opt = args[0]
+    ctx.offline = true
+    executable(ctx, "main.jhp", format(ctx.mem, f"{dir}/bin/answer"))
+}

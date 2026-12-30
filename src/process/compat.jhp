@@ -2,7 +2,7 @@
 // loader selects this translation. Unknown numbers are passed to fs.call
 // in their original form, never interpreted as native operations.
 import libjihoop.numbers as linux
-import "../abi/jihoox.jhp" as jx
+import libjihoop.jihoox as jx
 
 pub fn operation(nr: i64) -> i64 {
     if nr == linux.LINUX_NR_EXIT_GROUP { return jx.NR_EXIT_GROUP }

@@ -76,13 +76,23 @@ operations on regular files return `-25`.
 | --- | --- |
 | `openat`, `close`, `read`, `pread64`, `write`, `lseek` | Separate positions for each open. Reads at an explicit offset leave the position unchanged. Writes after a seek fill any gap with zeros. |
 | `mkdirat`, `chdir`, `getcwd`, `next`, `unlinkat` | Resolve relative paths from the working directory or a directory descriptor. Only empty, unused directories can be removed. |
-| `renameat`, `renameat2` | Move regular files. The only optional flag is `RENAME_NOREPLACE`. |
+| `renameat`, `renameat2` | Move regular files. `RENAME_NOREPLACE` (1) installs a file or directory at an unused name. `RENAME_EXCHANGE` (2) swaps two existing files or two existing directories. |
 | `fstat`, `newfstatat`, `fchmod`, `faccessat` | Report mode, inode and size. Timestamps are zero. Executable checks use the execute bits. |
 | `path`, `inspect` | Get the canonical name or a copy of executable metadata from an open file. |
 | `memfd_create` | Anonymous files, optionally with `MFD_CLOEXEC`. No sealing or shared file mappings. |
 | `fcntl` | Duplicate with `F_DUPFD` or `F_DUPFD_CLOEXEC`, read and change the close-on-exec bit, or read status flags. |
 | `poll` | Check up to 64 descriptors for input and output or sleep with a timeout. A negative slot is ignored. |
 | `ioctl` | The console accepts `TCGETS`, `TCSETS` and `TIOCGWINSZ`. Without a framebuffer the reported size is 80 columns by 24 rows. |
+
+[Publication](../tests/cases/fs.jhp) can exchange a staged directory with
+the live one, then repeat the exchange to roll back. JX and ELF use the
+same operation. The kernel rejects moves into a directory's own subtree
+and exchanges between ancestors and descendants. Open handles and the
+working directory follow their original nodes. An exchange preserves
+directory listing positions. After removing entries, rewind before
+listing again because a saved position can skip a remaining name.
+Cleanup can remove a directory only after its children and open references
+are gone. An open file stays readable after its name is removed.
 
 Init gives a new program three console descriptors. A child started by
 `std.process` receives the requested stdin, stdout and stderr. Duplicates

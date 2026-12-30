@@ -13,7 +13,21 @@ fn fixture(ctx: *Context) {
     for file in ["project.jhp", "build.jhp"] { write(ctx, format(ctx.mem, f"{project}/{file}"), read(ctx, file)) }
     for dir in ["src", "tools", "root"] { pack.snapshot(ctx, str(dir), format(ctx.mem, f"{project}/{dir}")) }
     cd(ctx, project)
+    let guest = format(ctx.mem, f"{project}/test-guest")
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "-e", "fn main() {}", "-o", guest])
+    set_env(ctx, "JIHOOX_COMPILER", guest)
+}
+
+// The host compiler is an ELF. A supplied guest must be a native JX64 image.
+pub fn test_target(ctx: *Context) {
+    fixture(ctx)
+    jihoop(ctx, ["build", "--offline", ctx.opt])
+    let file: str = "out/esp/EFI/BOOT/JIHOOX.FS"
+    let before = read(ctx, file)
     set_env(ctx, "JIHOOX_COMPILER", ctx.compiler)
+    expect_command(ctx, [ctx.compiler, "build", "--offline", ctx.opt],
+        1, AnyOutput, includes("invalid Jihoox JX64 image"))
+    expect(read(ctx, file) == before)
 }
 
 // A rejected archive must leave the last working EFI and filesystem together.

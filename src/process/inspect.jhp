@@ -1,5 +1,5 @@
-import "../abi/jihoox.jhp" { ImageInfo, SERVICES }
-import "../abi/jx.jhp" as jx
+import libjihoop.jihoox { ImageInfo, SERVICES }
+import libjihoop.jx as jx
 import "elf.jhp" as elf
 
 // :inspect and compiled programs see the same description. Parsing a

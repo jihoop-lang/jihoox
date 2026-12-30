@@ -2,12 +2,13 @@
 
 [한국어](README.ko.md) · [Workspace](docs/workspace.md) · [Multicore](docs/smp.md) · [Boot](docs/boot.md) · [USB](docs/usb.md) · [Kernel](docs/kernel.md) · [Memory](docs/memory.md) · [Files](docs/files.md)
 
-Jihoox is an experimental x86-64 kernel written in Jihoop. Boot into a
-Jihoop prompt, define functions and edit programs on the RAM disk. Run
-`:bg :kernel` to rebuild the kernel in the background while you work.
-Jihoox compares every byte with the original EFI image.
+Jihoox is an experimental x86-64 operating system written in Jihoop.
+Boot into a Jihoop prompt, inspect a [JX64 program](docs/jx.md) and
+start a kernel rebuild with `let build = kernel.rebuild()`. You can edit
+and run code while it builds. Use `build.wait()` to see whether every
+byte matches the kernel you booted.
 
-![Jihoox in QEMU completing twice, running eight workers on four CPUs and comparing a background kernel build](docs/boot.png)
+![Jihoox in QEMU running Jihoop expressions and inspecting a JX64 program](docs/boot.png)
 
 The firmware starts a single EFI application. After `ExitBootServices`,
 Jihoox manages the CPUs, page tables, console and RAM filesystem. It runs
@@ -18,8 +19,9 @@ and the guest compiler all build with Jihoop.
 ## Boot from the workspace
 
 Use an x86-64 Linux host with adjacent `jihoop` and `jihoox` checkouts.
-This version uses [Jihoop 0.28.0](https://github.com/jihoop-lang/jihoop/tree/v0.28.0)
-to build the kernel and guest compiler. From the workspace root, run
+Use the matching development compiler and library with JX64 support.
+The older [v0.28.0 source](https://github.com/jihoop-lang/jihoop/tree/v0.28.0)
+emits ELF for this target. From the workspace root, run
 
 ```sh
 ./jihoop/bootstrap/stage1
@@ -59,28 +61,29 @@ then leaves the console open. The build writes only to `out/`.
 ## Work at the prompt
 
 Use a directly attached USB HID boot keyboard on xHCI, PS/2 or COM1.
-Type these lines at `jihoox>`, pressing Enter after each one.
+At `jihoox>`, type `p` and press **Tab** to get `print`. Add `(42)` and
+press **Enter**. Then try these lines one at a time.
 
-```text
-:bg :kernel
+```jihoop
+kernel.inspect("/hello").format
+let build = kernel.rebuild()
+build.status()
 fn twice(n) = n + n
+twice(21)
+build.wait().code
 ```
 
-Type `twi`, press **Tab**, then type `(21)` and press **Enter** to see
-`42`. Press **Tab** just after `(` to see the signature. Use **Ctrl+R**
-to search history and **Right** to accept a suggestion. Tab also completes
-module members, fields, commands and paths.
-
-Run `:jobs`. Type `:wait` followed by a space and **Tab** to fill in
-the job's PID. Press **Enter** to see the kernel comparison and exit
-status. `:system` shows a switch count for each CPU. See the
-[workspace guide](docs/workspace.md) for job control and editing.
+The format is `JX64`. Press **Tab** after `kernel.` or `build.` for the
+available names, or after `twice(` to see the signature. The last line
+prints the comparison and returns `0` for a matching kernel. The
+[workspace guide](docs/workspace.md) also shows how to test and build a
+[project](root/examples/project) without leaving Jihoox.
 
 | Try at the prompt | What to look for |
 | --- | --- |
 | `:run /examples/parallel.jhp` | Eight workers update 512 bytes. The CPU mask shows where they ran. |
 | `:run /examples/processes.jhp` | A child receives input, another returns 42 and a timed child is stopped. |
-| `:bg /examples/counter.jhp` | Read progress with `:output PID`, then use `:kill PID` or `:wait PID`. |
+| `let timer = kernel.run("/examples/counter.jhp")` | Read progress with `timer.output()` and stop it with `timer.cancel()`. |
 | `:run /examples/keys.jhp` | Inspect raw navigation keys. Press **q** to restore line input. |
 
 Open `:edit /examples/greet.jhp` and press **Ctrl+R**. Enter your name at
@@ -98,7 +101,7 @@ jihoop test --offline -O3 elf/image regions/holes input/scancodes
 jihoop test --offline -O3 workspace editor framebuffer acpi
 jihoop test --offline -O3 guest/compiler guest/smp
 jihoop test --offline -O0 guest/headless
-jihoop test --offline -O3 interactive/jobs interactive/disk interactive/usb interactive/usb_serial
+jihoop test --offline -O3 interactive/jobs interactive/project interactive/disk interactive/usb interactive/usb_serial
 ```
 
 The guest tests require QEMU and OVMF. They exercise page reuse, timer

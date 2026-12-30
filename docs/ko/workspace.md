@@ -6,6 +6,28 @@
 콜론으로 시작하는 줄은 작업 공간 명령입니다.
 
 ```text
+jihoox> :type kernel.inspect("/hello")
+Program
+jihoox> kernel.inspect("/hello").format
+JX64
+jihoox> kernel.inspect("/hello").entry
+main(args: []str)
+```
+
+부팅 검사 때 빌드한 `/hello`를 실행 전에 살펴보세요.
+`kernel.inspect("/hello").services`는 이 프로그램이 요청한 서비스를,
+`kernel.services()`는 현재 쓸 수 있는 서비스를 보여 줍니다.
+`:type`을 쓰면 컴파일러가 식을 실행하지 않고 타입을 알려 줍니다.
+
+프롬프트가 `import libjihoop.kernel`을 자동으로 추가합니다. 직접 선언한
+`kernel`이 있으면 그 선언을 우선합니다. 프로그램 파일에서는
+[services.jhp](../../root/examples/services.jhp)처럼 import를 직접 적으세요.
+프로그램 정보를 읽으려면 `files` 서비스가 필요합니다. 결과를 `info`에
+담았다면 다른 필드를 읽기 전에 `info.error == 0`인지 확인하세요.
+
+## 선언 보관하기
+
+```text
 jihoox> let x = 6
 Defined.
 jihoox> x * 7
@@ -18,12 +40,20 @@ jihoox> :type x
 i64
 ```
 
-단독으로 쓴 `let`은 상수로 저장됩니다. 검사에 통과한 함수, import 등도 같은
+단독으로 쓴 `let`은 보통 상수로 저장됩니다.
+아래에서 다루는 [작업 이름](#백그라운드에서-작업-실행하기)은 작업 목록에
+남습니다. 검사에 통과한 함수, import 등도 같은
 세션에서 계속 쓸 수 있습니다. 식은 입력할 때마다 새 프로세스에서 실행합니다.
 값을 바꾸며 계산하려면 `{ var n = 1; n += 1; n }`처럼 한 블록에 넣으세요.
 입력한 코드에 오류가 있어도 기존 선언은 남습니다. 위쪽 방향키로 불러와 고쳐 보세요.
 
 ## 코드 자동 완성
+
+처음 프롬프트를 열고 `p`를 입력한 뒤 **Tab**을 누르면 `print`가 완성됩니다.
+`path`처럼 `p`로 시작하는 다른 이름도 정의했다면 Tab을 눌러 후보를 확인하세요.
+`kernel.` 다음에 **Tab**을 누르면 모듈에서 공개한 이름이 보입니다.
+`kernel.inspect("/he`나 `kernel.run("/exa`처럼 따옴표 안에 경로를 쓰다가
+Tab을 누르면 경로도 완성할 수 있습니다.
 
 `twice`를 정의한 상태에서 `twi`를 쓰고 **Tab**을 누르면 `twice`가 완성됩니다.
 `(`를 붙이고 **Tab**을 한 번 더 누르면 `twice(n)`이 보입니다. 이어서 `21)`을
@@ -75,10 +105,68 @@ fn main() {
 
 ## 백그라운드에서 작업 실행하기
 
-`:bg /examples/greet.jhp`를 입력한 뒤에도 프롬프트를 계속 쓸 수 있습니다.
-`:jobs`로 프로세스 번호를 확인하세요. 상태가 `Input`이면 `:fg PID`에서
-`PID` 대신 그 번호를 넣고 실행한 다음 이름을 입력하세요. 백그라운드 작업은
-키보드를 쓸 차례를 기다리므로 작성 중인 명령을 읽어 가지 않습니다.
+커널을 다시 빌드하는 동안에도 같은 프롬프트에서 다른 코드를 실행할 수 있습니다.
+
+```text
+jihoox> :type kernel.rebuild()
+Job
+jihoox> let build = kernel.rebuild()
+Bound build.
+jihoox> :type build.status()
+JobState
+```
+
+`build.` 뒤에서 **Tab**을 눌러 어떤 호출을 할 수 있는지 살펴보세요.
+`build.status()`로 진행 상태를, `build.output()`으로 지금까지의 출력을
+확인합니다. `build.wait()`를 호출하면 작업이 끝날 때까지 기다린 뒤
+`JobExit` 타입의 결과를 받습니다.
+`code`는 종료 코드, `signal`은 종료 신호입니다. 빌드한 커널이 원본과
+일치하면 `compared`에 비교한 바이트 수가 들어갑니다. 결과를 받기 전에는
+`{ let state = build.status(); state == kernel.Done }`처럼 블록 안에서도
+작업 상태를 쓸 수 있습니다.
+
+입력을 받는 프로그램도 실행해 보세요.
+`let demo = kernel.run("/examples/greet.jhp")`를 입력하고 상태가
+`Input`이면 `demo.foreground()`를 실행한 뒤 이름을 입력하세요.
+백그라운드 작업은 키보드를 쓸 차례를 기다립니다. 이때 `demo.wait()`를
+호출하면 `code`가 `-11`인 결과를 받고 작업은 그대로 남습니다. 작업을
+멈추고 결과를 받으려면 `demo.cancel()`을 쓰세요. 어떤 호출을 쓰든
+종료한 작업의 결과를 받으면 이름을 다시 쓸 수 있습니다.
+이후 `kernel.named("demo").status()`의 결과는 `Missing`입니다.
+
+[예제 프로젝트](../../root/examples/project)를 테스트하고 빌드해 보세요.
+한 줄씩 실행하면 테스트와 빌드는 각각 `0`을 반환하고 프로그램 형식은
+`JX64`로 나옵니다. 마지막 줄을 실행하면 `The answer is 42`가 출력되고
+종료 코드 `0`이 보입니다.
+
+```jihoop
+let checks = kernel.test("/examples/project")
+checks.wait().code
+let app = kernel.build("/examples/project")
+app.wait().code
+kernel.inspect("/examples/project/out/bin/answer").format
+kernel.run("/examples/project/out/bin/answer").wait().code
+```
+
+`kernel.test`와 `kernel.build`는 프로젝트 디렉터리에서 게스트 컴파일러를
+오프라인으로 실행합니다. 인수를 넘길 때는
+`kernel.launch("/hello", ["Ada"]).wait().code`를 입력해 보세요.
+Ada에게 인사하고 종료 코드 `42`를 반환합니다. 빈 문자열이나 공백이 든
+이름도 그대로 인수 한 개로 전달합니다.
+
+단독 `let`으로 이름을 붙이면 작업을 한 번만 시작합니다.
+이름은 아직 쓰지 않은 64바이트 이하의
+ASCII 식별자로 정하세요. 프롬프트는 식을 실행할 때마다 새 프로세스에서
+이름으로 작업을 다시 찾습니다. `:show`와 `:save`에는 직접 쓴 선언만
+들어갑니다. `:undo`와 `:reset`을 실행해도 작업은 계속됩니다.
+이 작업 목록은 프롬프트에서 실행하는 식으로 관리합니다.
+별도 프로그램에서는 `std.process`로 자식 프로세스를 관리할 수 있습니다.
+
+`kernel.jobs()`로 이름과 상태를 볼 수 있습니다. `build`만 입력하거나 이름을 붙이지
+않고 작업을 시작해도 목록이 보입니다. 이름이 없는 작업에는 화면에 나온
+`kernel.job(…)` 식을 쓰세요. 예를 들어 `kernel.job(23)`이 보이면
+`let work = kernel.job(23)`으로 이름을 붙일 수 있습니다. 아래 명령을 쓰면
+같은 작업을 프로세스 번호(PID)로 관리할 수 있습니다.
 
 `:wait`, `:fg`, `:output`, `:kill` 다음에 공백을 넣고 **Tab**을 누르면
 목록에 있는 PID를 완성합니다. `:wait` 중에 **Ctrl+C**를 누르면 작업을 계속
@@ -97,7 +185,7 @@ fn main() {
 | `:kill PID` | 작업을 중단하고 종료 상태를 확인합니다. |
 
 목록에는 작업 8개까지 두고 백그라운드 출력은 작업별로 최대 16 KiB까지
-보관합니다. 종료한 작업도 `:wait`, `:fg`, `:kill`로 결과를 받을 때까지 자리를
+보관합니다. 종료한 작업도 이름이나 PID로 결과를 받을 때까지 자리를
 차지합니다. `:system`으로 사용 중인 CPU 수와 각 CPU의 작업 전환 횟수를 볼 수 있습니다.
 
 ## 명령
@@ -114,7 +202,8 @@ fn main() {
 | `:load 경로` | 파일의 선언을 검사해 추가합니다. `main`이 있는 프로그램은 `:run`으로 실행하세요. |
 | `:ls [디렉터리]`, `:cat 경로` | 최대 128개 항목을 나열하거나 64 KiB까지 텍스트 파일을 읽습니다. 경로는 게스트 루트 기준이며 이름 안의 공백을 따옴표로 감싸지 않습니다. |
 | `:edit 경로.jhp` | 소스 파일을 열거나 만듭니다. |
-| `:run [경로]` | 별도 프로그램으로 실행합니다. 생략하면 `/examples/greet.jhp`를 실행합니다. |
+| `:inspect 경로` | 실행 파일의 형식과 요청한 서비스를 확인합니다. |
+| `:run [경로]` | 소스 파일이나 실행 파일을 실행합니다. 생략하면 `/examples/greet.jhp`를 실행합니다. |
 | `:clear`, `:log`, `:system` | 화면을 지우거나 부팅 기록을 다시 보거나 키보드·메모리·ACPI 상태를 확인합니다. |
 | `:version`, `:hello`, `:files` | 컴파일러 버전 확인, 인사 예제 빌드, 바이너리 파일 입출력 검사를 실행합니다. |
 | `:kernel` | 게스트의 현재 소스로 커널을 다시 빌드해 원본 EFI 이미지와 비교합니다. |

@@ -49,8 +49,8 @@ can also advertise a keyboard interface. Check the device ID if a
 keyboard appears online but keystrokes are missing.
 
 **Check code completion.** On a fresh prompt, type `p` and press Tab.
-The candidates include `print` and `println`. Type `r` and press Tab again
-to complete `print`. Finish with `(42)` and Enter. If a Tab after `p` adds
+Expect `print`. Finish with `(42)` and Enter. If you defined another
+name such as `path`, use `pr` and Tab. If a Tab after `p` adds
 only spaces, run `:version` to check the compiler. Look for `Jihoox / JX64`
 on the startup screen and compare **both** boot files with the same build.
 An older kernel may indent every line of code even when `:ru` completes.

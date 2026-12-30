@@ -6,6 +6,27 @@ The `jihoox>` prompt accepts Jihoop source. Type each line and press
 Enter. A colon starts a workspace command.
 
 ```text
+jihoox> :type kernel.inspect("/hello")
+Program
+jihoox> kernel.inspect("/hello").format
+JX64
+jihoox> kernel.inspect("/hello").entry
+main(args: []str)
+```
+
+The boot check builds `/hello`. Inspect it without running it. Try
+`kernel.inspect("/hello").services` to see which services the program
+requests, or `kernel.services()` to see the current grants. The compiler
+answers `:type` without executing the expression.
+
+The prompt supplies `import libjihoop.kernel`. A declaration of your own
+named `kernel` takes precedence. In a program, write the import explicitly
+as in [services.jhp](../root/examples/services.jhp). Inspection needs
+the `files` service. Check `info.error == 0` before using other fields.
+
+## Keep declarations
+
+```text
 jihoox> let x = 6
 Defined.
 jihoox> x * 7
@@ -18,13 +39,20 @@ jihoox> :type x
 i64
 ```
 
-A standalone `let` is saved as a constant. Functions, imports and other
+A standalone `let` usually becomes a constant. The [job bindings](#run-jobs-in-the-background)
+below live in the job table. Functions, imports and other
 checked declarations stay available in this session. Each expression
 runs in a fresh process. For local changes use a block such as
 `{ var n = 1; n += 1; n }`. Failed submissions leave earlier definitions
 intact. Press Up to recall a line and correct it.
 
 ## Complete code
+
+At a fresh prompt, type `p` and press **Tab** to get `print`. If you
+define another name starting with `p`, such as `path`, Tab offers the
+matches so you can choose. Try `kernel.` and **Tab** to list the module's
+public names. Inside `kernel.inspect("/he` or `kernel.run("/exa`, Tab
+completes the path in the string.
 
 With `twice` still defined, type `twi` and press **Tab** to fill in
 `twice`. Add `(` and press **Tab** again to see `twice(n)`. Finish with
@@ -77,10 +105,63 @@ host checkout and [rebuild the volume](../README.md#boot-from-the-workspace).
 
 ## Run jobs in the background
 
-Enter `:bg /examples/greet.jhp` and keep using the prompt. Run `:jobs`
-to find the process ID. When its state is `Input`, use `:fg PID` with
-that number and type your name. A background job waits for its own turn
-at the keyboard. It cannot consume the command you are typing.
+Start a kernel rebuild, then use the same prompt while it runs.
+
+```text
+jihoox> :type kernel.rebuild()
+Job
+jihoox> let build = kernel.rebuild()
+Bound build.
+jihoox> :type build.status()
+JobState
+```
+
+Press **Tab** after `build.` to explore the handle. Run `build.status()`
+to check progress, `build.output()` to read captured output, then
+`build.wait()` to collect the result. Its `JobExit` contains `code`,
+`signal` and the byte count `compared` for a matching kernel image.
+You can also compose calls in a block such as
+`{ let state = build.status(); state == kernel.Done }` before collecting.
+
+For a program that reads input, try
+`let demo = kernel.run("/examples/greet.jhp")`. At `Input`, use
+`demo.foreground()` and enter your name. A background job waits for its
+turn at the keyboard. Calling `demo.wait()` while it needs input returns
+code `-11` and keeps the job available. Use `demo.cancel()` to stop and
+collect it. All three operations release the name when they collect a job.
+After collection `kernel.named("demo").status()` reports `Missing`.
+
+Try the [sample project](../root/examples/project). Enter each line
+at the prompt. The test and build each return `0`, the program format
+is `JX64`, and the last line prints `The answer is 42` followed by `0`.
+
+```jihoop
+let checks = kernel.test("/examples/project")
+checks.wait().code
+let app = kernel.build("/examples/project")
+app.wait().code
+kernel.inspect("/examples/project/out/bin/answer").format
+kernel.run("/examples/project/out/bin/answer").wait().code
+```
+
+`kernel.test` and `kernel.build` run the guest compiler offline in the
+project directory. To pass arguments to a program, try
+`kernel.launch("/hello", ["Ada"]).wait().code`. The greeting names Ada
+and the exit code is `42`. Each item stays one argument, even an empty
+string or a name containing spaces.
+
+A standalone `let` binding for a job starts it once. Choose an unused ASCII
+identifier of up to 64 bytes. The prompt looks up the handle again in
+each fresh process. `:show` and `:save` contain only your declarations.
+`:undo` and `:reset` leave jobs running. Workspace job control is available
+to interactive expressions. Separate programs can use `std.process` for
+their own children.
+
+Use `kernel.jobs()` to see names and states. Entering just `build` or
+starting a job without a binding also shows the table. Use the displayed
+`kernel.job(…)` expression for an unnamed job. For example, if the table
+shows `kernel.job(23)`, enter `let work = kernel.job(23)` to give it a
+name. The commands below operate on the same jobs by process ID (PID).
 
 After `:wait `, `:fg `, `:output ` or `:kill `, press **Tab** to complete
 a PID from the job list. **Ctrl+C** during `:wait` returns to the prompt
@@ -98,8 +179,8 @@ input, **Ctrl+C** stops the program. A raw reader receives the byte 3.
 | `:kill PID` | Stop the job and collect its exit status. |
 
 Each of the eight job slots keeps up to 16 KiB of output while detached.
-A finished job keeps its slot until you collect it with `:wait`, `:fg`
-or `:kill`. Use `:system` to see how many CPUs are online and how often
+A finished job keeps its slot until you collect it by name or PID.
+Use `:system` to see how many CPUs are online and how often
 each has switched tasks.
 
 ## Commands
@@ -116,7 +197,8 @@ each has switched tasks.
 | `:load path` | Check and add declarations from a file. Use `:run` for programs with `main`. |
 | `:ls [directory]`, `:cat path` | List up to 128 entries or read a text file up to 64 KiB. Paths start at the guest root. Spaces inside a name need no quotes. |
 | `:edit path.jhp` | Open or create a source file. |
-| `:run [path]` | Run the file as a separate program. The default is `/examples/greet.jhp`. |
+| `:inspect path` | Show an executable's format and requested services. |
+| `:run [path]` | Launch a source file or executable. The default is `/examples/greet.jhp`. |
 | `:clear`, `:log`, `:system` | Clear the display, replay boot output, or inspect keyboard, memory and ACPI status. |
 | `:version`, `:hello`, `:files` | Print the compiler version, build the hello example, or exercise binary file I/O. |
 | `:kernel` | Rebuild from the guest's current source and compare with the original EFI image. |

@@ -1,4 +1,4 @@
-import "../abi/jihoox.jhp" as jx
+import libjihoop.jihoox as jx
 
 pub fn includes(grant: i64, required: i64) -> bool {
     (grant & required) == required
@@ -28,6 +28,8 @@ pub fn required(nr: i64, console: bool, timeout: i64) -> i64 {
     }
     // Poll checks the table of requested streams separately.
     if nr == jx.NR_POLL { return if timeout > 0 { jx.CLOCK } else { 0 } }
+    if nr == jx.NR_REDIRECT { return stream(console) }
+    if nr >= jx.NR_JOBS && nr <= jx.NR_JOB_TEST { return jx.SERVICES }
     if nr == jx.NR_READ || nr == jx.NR_WRITE || nr == jx.NR_CLOSE || nr == jx.NR_IOCTL ||
         nr == jx.NR_FSTAT || nr == jx.NR_FCNTL { return stream(console) }
     if nr >= jx.NR_PREAD64 && nr <= jx.NR_INSPECT { return jx.FILES }

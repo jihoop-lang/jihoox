@@ -41,12 +41,45 @@ fn create(v: *Volume, dir: *Node, name: str, mode: i64) -> *Node {
     n
 }
 
-fn detach(n: *Node) {
+fn node_link(n: *Node) -> **Node {
     var link = &n.parent.first
     while *link != n { link = &(*link).next }
+    link
+}
+
+fn detach(n: *Node) {
+    let link = node_link(n)
     *link = n.next
     n.next = null
     n.parent = null
+}
+
+// Both entries stay in their original directory slots. Open handles
+// keep the same node, including its children, contents and reference count.
+fn exchange_nodes(a: *Node, b: *Node) -> i64 {
+    if a.name != b.name {
+        let left = a.name.len
+        let right = b.name.len
+        if left < 1 || left > b.storage.len || right < 1 || right > a.storage.len { return -36 }
+        let storage = a.storage
+        a.storage = b.storage
+        b.storage = storage
+        a.name = str(a.storage[..right])
+        b.name = str(b.storage[..left])
+    }
+    // For adjacent siblings one incoming link is a next field. Update
+    // both incoming links before exchanging the resulting next fields.
+    let first = node_link(a)
+    let second = node_link(b)
+    *first = b
+    *second = a
+    let next = a.next
+    a.next = b.next
+    b.next = next
+    let parent = a.parent
+    a.parent = b.parent
+    b.parent = parent
+    0
 }
 
 fn truncate(v: *Volume, n: *Node) {

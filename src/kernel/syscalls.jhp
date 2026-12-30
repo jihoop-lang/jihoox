@@ -190,10 +190,14 @@ fn service(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, core: i
         let need = services.required(nr, fs.is_console(&p.files, f.rdi), f.rdx)
         if need < 0 { return -38 }
         if !services.includes(p.services, need) { return -13 }
+        // Replacing a live destination also closes its previous stream.
+        if nr == jx.NR_REDIRECT && fs.is_open(&p.files, f.rsi) &&
+            !services.includes(p.services, services.stream(fs.is_console(&p.files, f.rsi))) { return -13 }
     }
     if nr == jx.NR_EXIT_GROUP { stop_process(p, f.rdi & 255, 0); return 0 }
     if nr == jx.NR_EXIT { exit_thread(k, p, t, f.rdi); return 0 }
     if nr == jx.NR_GETTID { return t.tid }
+    if nr >= jx.NR_JOBS && nr <= jx.NR_JOB_TEST { return workspace_call(k, p, t, f, retry) }
     if nr == jx.NR_INSPECT {
         if !paging.access(&p.space, f.rsi, size_of(jx.ImageInfo), true) { return -14 }
         let info = describe(fs.readable_file(&p.files, f.rdi))

@@ -1,6 +1,6 @@
 // A process owns an address space and file table shared by all of its
 // threads. Only the loader can select its ABI and grant services.
-import "../abi/jihoox.jhp" as jx
+import libjihoop.jihoox as jx
 import libjihoop.termios as term
 import "../arch/x86_64/cpu.jhp" as cpu
 import "../arch/x86_64/trap.jhp" as trap
@@ -21,6 +21,7 @@ pub struct Process {
     pid: i64
     legacy: bool
     services: i64
+    workspace: bool
     parent: i64
     group: i64
     threads: i64
@@ -133,7 +134,7 @@ pub fn reap(p: *Process) {
     if !vm.destroy(&p.space) { panic(p.log, "Invalid process page ownership") }
 }
 
-fn memory(p: *Process) -> request.Memory {
+pub fn memory(p: *Process) -> request.Memory {
     request.Memory { context: p as *u8, access: allowed }
 }
 
@@ -193,6 +194,7 @@ fn replace(p: *Process, f: *trap.Frame) -> i64 {
     p.space = next
     p.legacy = start.legacy
     p.services = start.services
+    p.workspace = p.workspace && !p.replaced && !p.legacy
     p.replaced = true
     trap.new_frame(f as i64 + size_of(trap.Frame), start.pc, start.sp, true);
     0
