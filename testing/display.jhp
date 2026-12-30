@@ -1,0 +1,38 @@
+// Two independent surfaces backed by a small RAM page allocator.
+import std.testing { expect, expect_equal }
+import libjihoop.uefi as efi
+import "../src/boot/info.jhp" { BootInfo, Screen }
+import "../src/drivers/framebuffer.jhp" as fb
+import "../src/memory/physical.jhp" as phys
+
+pub const RAM = 20 * phys.PAGE_SIZE
+pub const PIXELS = 360 * 160
+
+pub fn pages_at(base: i64) -> phys.Allocator {
+    var desc = zeroed(efi.MemoryDescriptor)
+    desc.kind = efi.CONVENTIONAL_MEMORY
+    desc.physical_start = base as u64
+    desc.pages = (RAM / phys.PAGE_SIZE) as u64
+    var info = zeroed(BootInfo)
+    info.version = 1
+    info.map = &desc as *u8
+    info.stride = size_of(efi.MemoryDescriptor) as u64
+    info.bytes = info.stride
+    var pages = zeroed(phys.Allocator)
+    expect(phys.init_range(&pages, &info, base, base + RAM))
+    pages
+}
+
+pub fn start(c: *fb.Console, pixels: *u32, pages: *phys.Allocator) {
+    var info = zeroed(BootInfo)
+    info.screen = Screen { base: pixels, width: 360, height: 160, stride: 360, size: (PIXELS * 4) as u64, bgr: true }
+    fb.start(c, &info, pages)
+    fb.title(c, "Workspace", "Ready")
+    fb.write(c, "recorded\noutput\n")
+}
+
+pub fn same(actual: *u32, reference: *u32) {
+    for i in 0..PIXELS {
+        if actual[i] != reference[i] { return expect_equal(actual[i], reference[i]) }
+    }
+}

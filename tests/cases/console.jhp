@@ -1,0 +1,228 @@
+import std.testing { expect, expect_equal }
+import std.bytes { copy_into }
+import std.arena { arena, release, alloc_array }
+import libjihoop.platform { os_map, os_unmap }
+import libjihoop.jihoox as jx
+import "../../src/api/console.jhp" as api
+import "../../src/drivers/framebuffer.jhp" as fb
+import "../../src/kernel/console.jhp" as console
+import "../../src/process/request.jhp" { Memory }
+import "../../src/process/services.jhp" as services
+import "../../src/ui/line.jhp" as line
+import "../../testing/display.jhp" { RAM, PIXELS, pages_at, start, same }
+
+const PID = 51
+struct Fixture {
+    packet: api.Packet
+    session: console.Session
+    screen: fb.Console
+    partial: bool
+    bytes: [4096]u8
+    sent: i64
+}
+
+fn access(context: *u8, address: i64, n: i64, write: bool) -> bool {
+    let base = context as i64
+    !write && n > 0 && address >= base && address <= base + size_of(api.Packet) - n
+}
+
+fn write(context: *u8, text: str) {
+    let f = context as *Fixture
+    let n = f.sent
+    if n < 0 || n > f.bytes.len || !copy_into(f.bytes[n..], text) { return expect(false) }
+    f.sent += text.len
+}
+
+fn styled(context: *u8, text: str, style: u8) {
+    let f = context as *Fixture
+    write(context, text)
+    fb.styled(&f.screen, text, style)
+    f.partial = text.len > 0 && text[text.len - 1] != 10
+}
+
+fn output(f: *Fixture) -> console.Output {
+    console.Output {
+        console: &f.screen, partial: &f.partial, context: f as *u8,
+        write: write, styled: styled
+    }
+}
+
+fn memory(f: *Fixture) -> Memory {
+    Memory { context: &f.packet as *u8, access: access }
+}
+
+fn call(f: *Fixture, op: i64, a: i64, b: i64) -> i64 {
+    console.call(&f.session, output(f), PID, memory(f), op, a, b, fb.RUN as i64)
+}
+
+fn send(f: *Fixture, op: i64, n: i64) -> i64 {
+    call(f, op, &f.packet as i64, size_of(api.Header) + n)
+}
+
+fn received(f: *Fixture, expected: str) {
+    let n = f.sent
+    if n < 0 || n > f.bytes.len { return expect(false) }
+    expect_equal(str(f.bytes[..n]), expected)
+    f.sent = 0
+}
+
+// Move across the intervening columns only. A shared prefix cannot end
+// on the first or second byte of a Korean syllable.
+pub fn test_echo() {
+    var f = zeroed(Fixture)
+    let out = output(&f)
+    console.changed(out, "a한b", 4, "a한b", 1)
+    received(&f, "\x08\x08")
+    console.changed(out, "a한b", 1, "a한b", 4)
+    received(&f, "한")
+    console.changed(out, "가", 3, "각", 3)
+    received(&f, "\x08\x08각")
+    console.changed(out, "a한b", 4, "ab", 1)
+    received(&f, "\x08\x08b  \x08\x08\x08")
+    console.changed(out, "a", 1, "ab", 2)
+    received(&f, "b")
+    console.changed(out, "ab", 2, "ab", 2)
+    received(&f, "")
+}
+
+// Reject bad pointers, invalid lengths, partial characters, styles and
+// cursors before sending even one byte to COM1.
+pub fn test_validation() {
+    var f = zeroed(Fixture)
+    let p = &f.packet
+    let address = p as i64
+    expect_equal(api.LINE, line.WIDTH)
+    expect_equal(services.required(api.NR_CONSOLE, false, 0), jx.CONSOLE)
+    expect_equal(call(&f, api.DRAFT, address, size_of(api.Header) - 1), -22)
+    expect_equal(call(&f, api.DRAFT, address, size_of(api.Packet) + 1), -22)
+    for at in [0, address + 1, address + 8, 0x7ffffffffffffff8] {
+        expect_equal(call(&f, api.FINISH, at, size_of(api.Packet)), -14)
+    }
+    let h = api.Header { cursor: 3, length: 3, styles: 2, hint: 0, previous: 0 }
+    expect(copy_into(p.data[..], "한"))
+    for n in [-2, 0x7fffffffffffffff] {
+        p.header = h
+        p.header.length = n
+        expect_equal(send(&f, api.DRAFT, 5), -22)
+        p.header = h
+        p.header.styles = n
+        expect_equal(send(&f, api.DRAFT, 5), -22)
+        p.header = h
+        p.header.hint = n
+        expect_equal(send(&f, api.DRAFT, 5), -22)
+        p.header = h
+        p.header.previous = n
+        expect_equal(send(&f, api.DRAFT, 5), -22)
+        p.header = h
+        p.header.cursor = n
+        expect_equal(send(&f, api.DRAFT, 5), -22)
+        expect_equal(call(&f, api.PAGE, n, 0), -22)
+        expect_equal(console.call(&f.session, output(&f), PID, memory(&f), api.STYLED, address, 1, n), -22)
+    }
+    p.header = h
+    expect_equal(send(&f, api.CHANGED, 5), -22)
+    expect_equal(send(&f, api.FINISH, 5), -22)
+    expect_equal(send(&f, api.DRAFT, 4), -22)
+    p.header.cursor = 1
+    expect_equal(send(&f, api.DRAFT, 5), -22)
+    p.header = h
+    p.data[4] = 8
+    expect_equal(send(&f, api.DRAFT, 5), -22)
+    p.data[4] = 0
+    p.data[5] = 27
+    expect_equal(send(&f, api.DRAFT, 6), -22)
+    expect_equal(f.session.owner, 0)
+    received(&f, "")
+}
+
+// A complete packet may fill all four regions. Invalid sizes leave the
+// previous draft intact. Another process cannot change or release it.
+pub fn test_limits() {
+    var f = zeroed(Fixture)
+    let p = &f.packet
+    let address = &p.data[0] as i64
+    expect_equal(call(&f, api.STYLED, address, -1), -22)
+    expect_equal(call(&f, api.STYLED, address, api.LIMIT + 1), -22)
+    expect_equal(call(&f, api.STYLED, address + 1, api.LIMIT), -14)
+    expect_equal(call(&f, api.STYLED, 0, 0), 0)
+    for i in 0..p.data.len { p.data[i] = 'a' }
+    expect_equal(call(&f, api.STYLED, address, api.LIMIT), 0)
+    received(&f, str(p.data[..]))
+    expect_equal(call(&f, api.PARTIAL, 0, 0), 1)
+    for i in api.LINE..2 * api.LINE { p.data[i] = fb.MATCH }
+    p.header = api.Header { cursor: api.LINE, length: api.LINE, styles: api.LINE, hint: api.LINE, previous: api.LINE }
+    expect_equal(send(&f, api.DRAFT, api.LIMIT), 0)
+    expect_equal(f.session.owner, PID)
+    p.header.hint += 1
+    expect_equal(send(&f, api.DRAFT, api.LIMIT), -22)
+    p.header.hint -= 2
+    expect_equal(send(&f, api.DRAFT, api.LIMIT), -22)
+    expect_equal(console.call(&f.session, output(&f), PID + 1, memory(&f), api.CLEAR, 0, 0, 0), -13)
+    console.release(&f.session, output(&f), PID + 1)
+    expect_equal(f.session.owner, PID)
+    received(&f, "")
+    expect_equal(call(&f, api.CLEAR, 0, 0), 0)
+    expect_equal(call(&f, api.PARTIAL, 0, 0), 0)
+    expect_equal(f.session.owner, 0)
+    received(&f, "\x1b[2J\x1b[H")
+}
+
+// Compare a styled prompt, a suggestion, scrollback, submission and
+// interrupted input against the direct driver, including every pixel.
+pub fn test_draft() {
+    let base = os_map(RAM)
+    defer os_unmap(base as *u8, RAM)
+    var pages = pages_at(base)
+    let mem = arena()
+    defer release(mem)
+    let actual = alloc_array(u32, mem, PIXELS)
+    let reference = alloc_array(u32, mem, PIXELS)
+    var f = zeroed(Fixture)
+    var c = zeroed(fb.Console)
+    start(&f.screen, actual, &pages)
+    start(&c, reference, &pages)
+    for i in 0..12 {
+        fb.write(&c, "line\n")
+        fb.write(&f.screen, "line\n")
+    }
+    expect_equal(call(&f, api.WIDTH, 0, 0), fb.width(&c))
+    let p = &f.packet
+    expect(copy_into(p.data[..], "guest> "))
+    expect_equal(call(&f, api.STYLED, &p.data[0] as i64, 7), 0)
+    fb.styled(&c, "guest> ", fb.RUN)
+    expect_equal(call(&f, api.PARTIAL, 0, 0), 1)
+    received(&f, "guest> ")
+    p.header = api.Header { cursor: 4, length: 4, styles: 3, hint: 3, previous: 0 }
+    let styles = [fb.RUN, fb.MATCH, fb.VALUE]
+    expect(copy_into(p.data[..], "a한"))
+    expect(copy_into(p.data[4..], styles[..]))
+    expect(copy_into(p.data[7..], "글"))
+    expect_equal(send(&f, api.DRAFT, 10), 0)
+    received(&f, "a한")
+    fb.colored_draft(&c, "a한", 4, styles[..], "글")
+    same(actual, reference)
+    expect_equal(call(&f, api.PAGE, 1, 0), 1)
+    expect(fb.page(&c, true))
+    same(actual, reference)
+    expect_equal(call(&f, api.RESUME, 0, 0), 0)
+    fb.resume(&c)
+    p.header.previous = -1
+    p.header.hint = 0
+    expect_equal(send(&f, api.FINISH, 7), 0)
+    fb.colored_finish(&c, "a한", styles[..])
+    same(actual, reference)
+    expect_equal(f.session.owner, 0)
+    expect_equal(call(&f, api.PARTIAL, 0, 0), 0)
+    received(&f, "\n")
+
+    p.header.hint = 3
+    expect_equal(send(&f, api.DRAFT, 10), 0)
+    expect_equal(call(&f, api.PAGE, 1, 0), 1)
+    f.packet = zeroed(api.Packet)
+    console.release(&f.session, output(&f), PID)
+    console.release(&f.session, output(&f), PID)
+    fb.finish(&c, "")
+    same(actual, reference)
+    expect_equal(f.session.owner, 0)
+    received(&f, "\n")
+}

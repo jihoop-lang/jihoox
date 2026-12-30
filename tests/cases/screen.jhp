@@ -1,14 +1,12 @@
 import std.testing { expect, expect_equal }
 import std.bytes { copy_into }
 import std.arena { arena, release, alloc_array }
-import libjihoop.uefi as efi
 import libjihoop.jihoox as jx
 import libjihoop.platform { os_map, os_unmap }
 import "../../src/api/screen.jhp" as api
-import "../../src/boot/info.jhp" { BootInfo, Screen }
 import "../../src/drivers/framebuffer.jhp" as fb
 import "../../src/kernel/screen.jhp" as panel
-import "../../src/memory/physical.jhp" as phys
+import "../../testing/display.jhp" { RAM, PIXELS, pages_at, start, same }
 import "../../src/process/request.jhp" { Memory }
 import "../../src/process/services.jhp" as services
 
@@ -140,38 +138,6 @@ pub fn test_packet() {
     expect_equal(call(&f, api.TITLE, address, size + 6), -22)
     expect_equal(call(&f, -1, address, size), -22)
     expect_equal(received(&f), "")
-}
-
-const RAM = 20 * phys.PAGE_SIZE
-const PIXELS = 360 * 160
-
-fn pages_at(base: i64) -> phys.Allocator {
-    var desc = zeroed(efi.MemoryDescriptor)
-    desc.kind = efi.CONVENTIONAL_MEMORY
-    desc.physical_start = base as u64
-    desc.pages = (RAM / phys.PAGE_SIZE) as u64
-    var info = zeroed(BootInfo)
-    info.version = 1
-    info.map = &desc as *u8
-    info.stride = size_of(efi.MemoryDescriptor) as u64
-    info.bytes = info.stride
-    var pages = zeroed(phys.Allocator)
-    expect(phys.init_range(&pages, &info, base, base + RAM))
-    pages
-}
-
-fn start(c: *fb.Console, pixels: *u32, pages: *phys.Allocator) {
-    var info = zeroed(BootInfo)
-    info.screen = Screen { base: pixels, width: 360, height: 160, stride: 360, size: (PIXELS * 4) as u64, bgr: true }
-    fb.start(c, &info, pages)
-    fb.title(c, "Workspace", "Ready")
-    fb.write(c, "recorded\noutput\n")
-}
-
-fn same(actual: *u32, reference: *u32) {
-    for i in 0..PIXELS {
-        if actual[i] != reference[i] { return expect_equal(actual[i], reference[i]) }
-    }
 }
 
 // Compare every pixel against the native driver, including a two-color
