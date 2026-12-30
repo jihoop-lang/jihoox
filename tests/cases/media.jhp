@@ -183,3 +183,51 @@ pub fn test_resume(ctx: *Context) {
     expect_command(ctx, cmd, 1, AnyOutput, includes("expected matching studio boot files"))
     expect(read(ctx, work.IMAGE) == work_image)
 }
+
+// Only the requested visible project files appear in /inbox. Keep the
+// QEMU options and workspace image independent of host paths and edits.
+pub fn test_inbox(ctx: *Context) {
+    fixture(ctx)
+    mkdir(ctx, "my project/src")
+    mkdir(ctx, "my project/src/out")
+    mkdir(ctx, "my project/.git")
+    write(ctx, "my project/src/인사.jhp", "program\0data")
+    write(ctx, "my project/src/out/old", "build")
+    write(ctx, "my project/.git/config", "private")
+    write(ctx, "my project/.env", "local")
+    write(ctx, "my project/project.jhp", "manifest")
+    jihoop(ctx, ["build", "--offline", "-e", `import std.string { from_c }
+fn main(argc: i64, argv: **u8) -> i64 {
+    for i in 1..argc {
+        let arg = str(from_c(argv[i]))
+        if arg == "--inbox" || arg == "my project" { return 1 }
+    }
+    if argc < 3 || str(from_c(argv[argc - 2])) != "-display" ||
+        str(from_c(argv[argc - 1])) != "none" { return 1 }
+    println("launched")
+    0
+}`, "-o", "boot-test"])
+    set_env(ctx, "QEMU_SYSTEM_X86_64", "./boot-test")
+    let cmd = [ctx.compiler, "build", "studio", "--offline", ctx.opt, "--", "--inbox", "my project", "-display", "none"]
+    expect_command(ctx, cmd, 0, includes("launched"), AnyOutput)
+    let efi = read(ctx, "out/studio/EFI/BOOT/BOOTX64.EFI")
+    let files = volume(ctx, "out/studio", efi, "studio")
+    var seen = 0
+    for file in files {
+        if !contains(file.name, "/inbox/") { continue }
+        if file.name == "/inbox/src/인사.jhp" { expect_equal(file.contents, "program\0data") }
+        else {
+            expect_equal(file.name, "/inbox/project.jhp")
+            expect_equal(file.contents, "manifest")
+        }
+        seen += 1
+    }
+    expect_equal(seen, 2)
+    let saved = read(ctx, work.IMAGE)
+    let prior = read(ctx, "out/studio/EFI/BOOT/JIHOOX.FS")
+    write(ctx, "root/inbox", "occupied")
+    expect_command(ctx, cmd, 1, AnyOutput, includes("requires /inbox to be free"))
+    expect_command(ctx, cmd[..7], 1, AnyOutput, includes("followed by a directory"))
+    expect(read(ctx, "out/studio/EFI/BOOT/JIHOOX.FS") == prior)
+    expect(read(ctx, work.IMAGE) == saved)
+}

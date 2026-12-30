@@ -31,10 +31,16 @@ pub fn image(ctx: *Context) {
 
 // Boot with an independent workspace image. Only :sync changes its contents.
 pub fn studio(ctx: *Context) {
-    publish(ctx, "out", ["studio"], [ctx.compiler, "tools/stage.jhp", "studio", ctx.opt])
+    var extra = ctx.args
+    if extra.len > 0 && extra[0] == "--inbox" {
+        if extra.len < 2 || extra[1] == "" { fatal("use --inbox followed by a directory") }
+        publish(ctx, "out", ["studio"], [ctx.compiler, "tools/stage.jhp", "studio", ctx.opt, extra[1]])
+        extra = extra[2..]
+        println("Project available at /inbox. Copy it to /work to save edits.")
+    } else { publish(ctx, "out", ["studio"], [ctx.compiler, "tools/stage.jhp", "studio", ctx.opt]) }
     work.prepare(ctx, work.IMAGE)
     println("Use :sync to save /work to out/work.img")
-    run(ctx, media.studio(ctx, "out/studio", work.IMAGE, ctx.args))
+    run(ctx, media.studio(ctx, "out/studio", work.IMAGE, extra))
 }
 
 // Recover a saved workspace into a fresh directory without launching QEMU.

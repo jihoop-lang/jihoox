@@ -35,6 +35,10 @@ fn compiler_image(ctx: *Context, esp: str) -> str {
 }
 
 pub fn prepare(ctx: *Context, esp: str, mode: Mode) {
+    prepare_from(ctx, esp, mode, "")
+}
+
+pub fn prepare_from(ctx: *Context, esp: str, mode: Mode, inbox: str) {
     let compiler = compiler_image(ctx, esp)
     expect_image(compiler, "x86_64-jihoox")
     // Host edits during a build must not pair an EFI image with newer
@@ -52,7 +56,7 @@ pub fn prepare(ctx: *Context, esp: str, mode: Mode) {
     set_env(&host, "JIHOOP_LIB", lib)
     executable(&host, format(ctx.mem, f"{inputs}/{entry}"), file)
     pack.image(ctx, format(ctx.mem, f"{dir}/JIHOOX.FS"), pack.Inputs {
-            compiler, lib: option(ctx, "JIHOOX_LIB", lib), root: "root", source, efi: file, mode
+            compiler, lib: option(ctx, "JIHOOX_LIB", lib), root: "root", source, efi: file, mode, inbox
         })
 }
 

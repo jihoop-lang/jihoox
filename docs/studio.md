@@ -37,6 +37,39 @@ Confirm with `y` and Enter. Run the same build command again, then try
 The expression prints `42`. `:load` checks the source before adding it to
 the session. Nothing in the saved tree runs automatically.
 
+## Bring a host project into Jihoox
+
+Point `--inbox` at a directory you want to share. Place it before the
+QEMU options. This example uses the project's own small test application.
+
+```sh
+jihoop build studio --offline -O3 -- --inbox root/examples/project -display none
+```
+
+The files arrive in `/inbox` on the boot volume. Copy them to an unused
+name in `/work` and run the complete project in the guest.
+
+```text
+:cp /inbox -> /work/answer
+:check /work/answer
+:test /work/answer
+:build /work/answer
+:run /work/answer/out/bin/answer
+:sync
+```
+
+The program prints `The answer is 42`. Run `resume` after shutting down
+and try the same `:run` line. [Extract the result](#export-to-the-host)
+to get the source files and build output back.
+
+Only regular files are packed. Names beginning with a dot, directories
+named `out`, links and empty directories are skipped. Dependencies from
+`.jihoop` are therefore absent. Choose a self-contained, trusted project.
+Allow up to 4,096 visible entries and 128 directory levels. The entire
+boot archive, including the toolchain and project, must fit in 16 MiB.
+Keep `root/inbox` free for the import. Files are copied at build time,
+so guest changes cannot modify the host project.
+
 ## What gets saved
 
 - **Ctrl+S** in the editor writes to RAM. Return to the prompt with Esc

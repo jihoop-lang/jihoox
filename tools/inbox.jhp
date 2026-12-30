@@ -1,0 +1,48 @@
+// Explicitly selected project inputs become regular files in the read-only
+// studio boot archive. No host directory or writable share reaches QEMU.
+import std.build { Context, entries }
+import std.string { to_c }
+import std.vec as vec
+import std.io { fatal }
+import libjihoop.platform { os_file_info, OS_REGULAR, OS_DIRECTORY }
+import "../src/fs/archive.jhp" as archive
+import "../src/fs/snapshot.jhp" as snap
+
+pub struct File { source: str, guest: str }
+struct Plan { files: *vec.Vec(File), bytes: i64, count: i64 }
+
+fn collect(ctx: *Context, plan: *Plan, host: str, guest: str, depth: i64) {
+    if depth > 128 { fatal("inbox directory nesting exceeds 128 levels") }
+    for name in entries(ctx, host) {
+        if name.len <= 0 || name[0] == '.' { continue }
+        let path = format(ctx.mem, f"{host}/{name}")
+        let info = os_file_info(to_c(ctx.mem, path), false)
+        if info.status != 0 { fatal("cannot inspect a studio inbox entry") }
+        if info.kind != OS_DIRECTORY && info.kind != OS_REGULAR { continue }
+        if info.kind == OS_DIRECTORY && name == "out" { continue }
+        let target = format(ctx.mem, f"{guest}/{name}")
+        if !archive.canonical(target) { fatal("invalid path in studio inbox") }
+        plan.count += 1
+        if plan.count > snap.MAX_ENTRIES { fatal("studio inbox exceeds 4096 entries") }
+        if info.kind == OS_DIRECTORY {
+            collect(ctx, plan, path, target, depth + 1)
+        } else {
+            if info.size < 0 || info.size > archive.MAX_IMAGE - plan.bytes {
+                fatal("studio inbox exceeds the boot archive capacity")
+            }
+            plan.bytes += info.size
+            vec.push(plan.files, File { source: path, guest: target })
+        }
+    }
+}
+
+pub fn files(ctx: *Context, dir: str) -> []File {
+    if dir == "" { return zeroed([]File) }
+    let info = os_file_info(to_c(ctx.mem, dir), false)
+    if info.status != 0 || info.kind != OS_DIRECTORY { fatal("expected a studio inbox directory") }
+    var plan = Plan { files: vec.new(File, ctx.mem), bytes: 0, count: 0 }
+    collect(ctx, &plan, dir, "/inbox", 0)
+    let result = vec.view(plan.files)
+    if result.len == 0 { fatal("no visible regular files in the studio inbox") }
+    result
+}

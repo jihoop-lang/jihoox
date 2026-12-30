@@ -15,7 +15,7 @@ import "../../src/fs/ramfs.jhp" as fs
 import "../../tools/pack.jhp" as pack
 
 fn inputs(lib: str, root: str) -> pack.Inputs {
-    pack.Inputs { compiler: "kit/compiler", lib, root, source: "src", efi: "kernel", mode: pack.Interactive }
+    pack.Inputs { compiler: "kit/compiler", lib, root, source: "src", efi: "kernel", mode: pack.Interactive, inbox: "" }
 }
 
 // Use real task paths including a space. The mock executable and source

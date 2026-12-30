@@ -7,6 +7,7 @@ import std.path as path
 import std.string { append, from_c, to_c, view }
 import std.text { starts_with }
 import std.io { fatal }
+import "inbox.jhp" as inbox
 import "../src/fs/archive.jhp" as archive
 
 fn word(out: *Buffer, value: i64) {
@@ -48,7 +49,7 @@ pub fn snapshot(ctx: *Context, source: str, dest: str) {
 }
 
 pub struct Inputs {
-    compiler: str, lib: str, root: str, source: str, efi: str, mode: Mode
+    compiler: str, lib: str, root: str, source: str, efi: str, mode: Mode, inbox: str
 }
 
 fn name(mode: Mode) -> str {
@@ -63,13 +64,15 @@ fn name(mode: Mode) -> str {
 // Include a read-only starting copy of the host image for the guest's
 // byte comparison. The guest compiler writes to a separate file.
 pub fn image(ctx: *Context, dest: str, inputs: Inputs) {
+    if inputs.inbox != "" && inputs.mode != Studio { fatal("only studio can import an inbox") }
+    let project = inbox.files(ctx, inputs.inbox)
     let library = files(ctx, inputs.lib)
     let extra = files(ctx, inputs.root)
     let kernel = files(ctx, inputs.source)
     let out = buffer(ctx.mem)
     word(out, archive.MAGIC)
     word(out, archive.VERSION)
-    word(out, 4 + library.len + extra.len + kernel.len)
+    word(out, 4 + library.len + extra.len + kernel.len + project.len)
     entry(out, "/bin/jihoop", read(ctx, inputs.compiler))
     entry(out, "/boot/original.efi", read(ctx, inputs.efi))
     entry(out, "/boot/opt", ctx.opt)
@@ -84,6 +87,9 @@ pub fn image(ctx: *Context, dest: str, inputs: Inputs) {
     }
     for src in extra {
         let path = relative(inputs.root, src)
+        if project.len > 0 && (path == "inbox" || starts_with(path, "inbox/")) {
+            fatal("the imported project requires /inbox to be free")
+        }
         if inputs.mode == Studio && (path == "work" || starts_with(path, "work/")) {
             fatal("the studio target reserves /work for the workspace image")
         }
@@ -94,5 +100,6 @@ pub fn image(ctx: *Context, dest: str, inputs: Inputs) {
         }
         entry(out, format(ctx.mem, f"/{path}"), read(ctx, src))
     }
+    for file in project { entry(out, file.guest, read(ctx, file.source)) }
     replace_file(ctx, dest, str(view(out)))
 }

@@ -343,6 +343,10 @@ fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
     note(log, "      Search files    ")
     styled(log, ":open 1", fb.RUN)
     note(log, "   Edit the first match\n")
+    if mounted && fs.item(k.disk, "/inbox").directory {
+        styled(log, ":cp /inbox -> /work/demo", fb.RUN)
+        note(log, "   Copy the imported project before editing\n")
+    }
     if mounted {
         if k.storage.state.recovered { styled(log, "Recovered a valid workspace snapshot.\n", fb.VALUE) }
         styled(log, ":sync", fb.RUN)

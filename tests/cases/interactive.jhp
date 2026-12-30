@@ -1,7 +1,7 @@
 // Keyboard tests send keys through the monitor. The keyboardless test
 // talks to COM1 directly. All assertions read the guest's COM1 output.
 import libjihoop.platform { Pipe, os_pipe, os_write_pipe, os_close, os_millis, os_create_mode }
-import std.task { Context, command, read, replace_file }
+import std.build { Context, cd, command, mkdir, read, replace_file }
 import std.slice { clone }
 import "../../tools/work.jhp" as work
 import std.string { to_c, view }
@@ -318,6 +318,10 @@ fn persistence(ctx: *Context, vm: *Session, script: Script) -> bool {
         if !serial(ctx, vm, [
                 [":disk\r", "/work matches disk   generation 1"],
                 [":mkdir /work/src\r", "Directory created."],
+                [":cp /inbox -> /work/예제\r", "Copied."],
+                [":check /work/예제\r", "Check passed."],
+                [":test /work/예제\r", "PASS  cleanup/tree"],
+                [":build /work/예제\r", "Build complete."],
                 [":cp /bin/jihoop -> /work/compiler\r", "Copied."],
                 [":cp /hello -> /work/answer\r", "Copied."],
                 ["let x = 42\r", "Defined."],
@@ -330,6 +334,7 @@ fn persistence(ctx: *Context, vm: *Session, script: Script) -> bool {
         if !serial(ctx, vm, [
                 [":disk\r", "/work matches disk   generation 2"],
                 [":stat /work/unsaved\r", "Path not found."],
+                [":run /work/예제/out/bin/answer\r", "The answer is 42\njihoox> "],
                 [":run /work/answer\r", "Exit status 42"],
                 [":inspect /work/compiler\r", "JX64 v1"],
                 [":load /work/src/my notes.jhp\r", "Declarations loaded."],
@@ -448,11 +453,20 @@ pub fn test_files(ctx: *Context) {
 pub fn test_studio(ctx: *Context) {
     let esp = format(ctx.mem, f"{ctx.tmp}/Studio boot")
     let disk = format(ctx.mem, f"{ctx.tmp}/Workspace, test.img")
-    media.prepare(ctx, esp, media.Studio)
+    media.prepare_from(ctx, esp, media.Studio, "root/examples/project")
     work.prepare(ctx, disk)
     run_session(ctx, media.Ps2, Save, esp, disk, format(ctx.mem, f"{ctx.tmp}/save.log"))
     work.prepare(ctx, disk)
     run_session(ctx, media.Ps2, Restore, esp, disk, format(ctx.mem, f"{ctx.tmp}/restore.log"))
+    let original = read(ctx, "root/examples/project/main.jhp")
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "out")
+    work.extract(ctx, disk, false)
+    work.extract(ctx, disk, true)
+    expect_equal(read(ctx, "out/work-3/예제/main.jhp"), original)
+    expect(read(ctx, "out/work-3/new") == read(ctx, "out/work-2/answer"))
+    expect(read(ctx, "out/work-3/예제/out/bin/answer").len > 0)
+    cd(ctx, ctx.root)
     let data = clone(u8, ctx.mem, read(ctx, disk))
     if data.len != 8388608 { fail("incorrect workspace size") }
     data[4096] = 0xff
