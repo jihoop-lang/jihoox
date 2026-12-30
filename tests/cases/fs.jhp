@@ -841,6 +841,36 @@ pub fn test_exchange(ctx: *Context) {
     expect_equal(str(row.name[..6]), "middle")
 }
 
+// Exchange every pair of sibling slots, then unlink the head, tail and interior entries.
+pub fn test_exchange_slots(ctx: *Context) {
+    let g = guest(ctx)
+    let v = g.vol
+    defer fs.finish(&g.p)
+    expect(fs.prepare_tmp(v))
+    let dir = open(g, "tmp", linux.LINUX_O_DIRECTORY)
+    let row = g.out as *jx.DirectoryEntry
+    let paths = ["/tmp/a", "/tmp/b", "/tmp/c", "/tmp/d"]
+    for a in paths {
+        for b in paths {
+            if str(a) == b { continue }
+            for file in paths { expect(fs.save(v, file, file, false)) }
+            expect_equal(rename(g, a, b, 2), 0)
+            expect_equal(str(fs.file(v, a)), str(b))
+            expect_equal(str(fs.file(v, b)), str(a))
+            expect_equal(fs.native(&g.p, jx.NR_LSEEK, dir, 0, 0, 0, 0), 0)
+            for name in ["d", "c", "b", "a"] {
+                expect_equal(fs.native(&g.p, jx.NR_NEXT, dir, g.out, 0, 0, 0), 1)
+                expect_equal(str(row.name[..1]), str(name))
+            }
+            for file in ["/tmp/b", "/tmp/d", "/tmp/a", "/tmp/c"] {
+                expect_equal(fs.discard(v, file, fs.item(v, file).inode), 0)
+            }
+            expect_equal(fs.native(&g.p, jx.NR_LSEEK, dir, 0, 0, 0, 0), 0)
+            expect_equal(fs.native(&g.p, jx.NR_NEXT, dir, g.out, 0, 0, 0), 0)
+        }
+    }
+}
+
 // Reject invalid moves without changing either tree, including aliases reached through a directory fd.
 pub fn test_exchange_errors(ctx: *Context) {
     let g = guest(ctx)

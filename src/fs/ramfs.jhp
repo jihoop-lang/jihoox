@@ -18,6 +18,7 @@ struct Node {
     first: *Node
     revision: i64
     names: *Node // root of this directory's own index
+    slot: **Node
     next: *Node
     // Links and subtree metadata in the parent directory's index.
     left: *Node
@@ -30,9 +31,9 @@ struct Node {
     data: *u8
     len: i64
     capacity: i64
-    anonymous: bool
     name: str
     storage: [archive.NAME_MAX]u8
+    anonymous: bool
 }
 
 pub struct Volume {

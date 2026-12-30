@@ -9,10 +9,17 @@ fn set_name(n: *Node, name: str) -> bool {
     true
 }
 
+// A named node remembers the pointer that reaches it, either parent.first
+// or a sibling's next. Update both sides whenever a list edge changes.
+fn link(slot: **Node, n: *Node) {
+    *slot = n
+    if n != null { n.slot = slot }
+}
+
 fn attach(n: *Node, dir: *Node) {
     n.parent = dir
-    n.next = dir.first
-    dir.first = n
+    link(&n.next, dir.first)
+    link(&dir.first, n)
     index_name(n)
 }
 
@@ -38,16 +45,10 @@ fn create(v: *Volume, dir: *Node, name: str, mode: i64) -> *Node {
     n
 }
 
-fn node_link(n: *Node) -> **Node {
-    var link = &n.parent.first
-    while *link != n { link = &(*link).next }
-    link
-}
-
 fn detach(n: *Node) {
     unindex_name(n)
-    let link = node_link(n)
-    *link = n.next
+    link(n.slot, n.next)
+    n.slot = null
     n.next = null
     n.parent = null
 }
@@ -69,13 +70,13 @@ fn exchange_nodes(a: *Node, b: *Node) -> i64 {
     }
     // For adjacent siblings one incoming link is a next field. Update
     // both incoming links before exchanging the resulting next fields.
-    let first = node_link(a)
-    let second = node_link(b)
-    *first = b
-    *second = a
+    let first = a.slot
+    let second = b.slot
+    link(first, b)
+    link(second, a)
     let next = a.next
-    a.next = b.next
-    b.next = next
+    link(&a.next, b.next)
+    link(&b.next, next)
     let parent = a.parent
     a.parent = b.parent
     b.parent = parent
