@@ -1,0 +1,34 @@
+import std.testing { expect, expect_equal }
+import "../../src/text.jhp" as cells
+
+// Display only printable ASCII, modern syllables and compatibility jamo.
+pub fn test_repertoire() {
+    expect(cells.printable("가A힣 ㄱㅣ지훕"))
+    expect(cells.printable(""))
+    for invalid in ["\x1b", "\t", "\n", "\x7f", "안\x80", "\xed\x95", "\xed\xa0\x80", "€", "ᄀ", "힤"] {
+        expect(!cells.printable(invalid))
+    }
+    expect_equal(cells.width("a한글 b"), 7)
+    expect_equal(cells.width("€ㄱz"), 4)
+}
+
+// Cursor steps and clipping never expose an individual continuation byte.
+pub fn test_offsets() {
+    let text: str = "A한글!"
+    expect_equal(cells.previous(text, 0), 0)
+    expect_equal(cells.next(text, 8), 8)
+    var at = 0
+    for end in [1, 4, 7, 8] {
+        expect(cells.boundary(text, at))
+        expect_equal(cells.next(text, at), end)
+        expect_equal(cells.previous(text, end), at)
+        at = end
+    }
+    for i in [-1, 2, 3, 5, 6, 9] { expect(!cells.boundary(text, i)) }
+    expect_equal(cells.prefix(text, 2), "A")
+    expect_equal(cells.suffix(text, 2), "!")
+    expect_equal(cells.prefix(text, 3), "A한")
+    expect_equal(cells.suffix(text, 3), "글!")
+    expect_equal(cells.prefix(text, 12), text)
+    expect_equal(cells.suffix(text, 0), "")
+}

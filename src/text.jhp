@@ -1,0 +1,85 @@
+// Byte offsets are the common currency of the filesystem, compiler and
+// source buffers. The console has a narrower repertoire than UTF-8. All
+// supported non-ASCII glyphs occupy two columns and encode in three bytes.
+import std.utf8 as utf8
+
+pub fn hangul(code: i64) -> bool {
+    (code >= 0xac00 && code <= 0xd7a3) || (code >= 0x3131 && code <= 0x3163)
+}
+
+pub fn printable(text: str) -> bool {
+    var at = 0
+    while at >= 0 && at < text.len {
+        let ch = text[at]
+        if ch >= 32 && ch <= 126 { at += 1; continue }
+        let scalar = utf8.decode_at(text, at)
+        if !scalar.valid || !hangul(scalar.code) { return false }
+        at += scalar.width
+    }
+    true
+}
+
+// Navigation on validated text. The ends are both legal caret positions.
+pub fn boundary(text: str, at: i64) -> bool {
+    at >= 0 && at <= text.len && (at == text.len || (text[at] & 0xc0) != 0x80)
+}
+
+pub fn previous(text: str, at: i64) -> i64 {
+    if at <= 0 { return 0 }
+    if at > text.len { return text.len }
+    var i = at - 1
+    while i > 0 && i < text.len && (text[i] & 0xc0) == 0x80 { i -= 1 }
+    i
+}
+
+pub fn next(text: str, at: i64) -> i64 {
+    if at < 0 { return 0 }
+    if at >= text.len { return text.len }
+    var i = at + 1
+    while i >= 0 && i < text.len && (text[i] & 0xc0) == 0x80 { i += 1 }
+    i
+}
+
+// Tabs are expanded by the source view. Count unsupported scalars as
+// one replacement glyph, so a filename from a program can be clipped.
+fn cells(text: str, at: i64) -> i64 {
+    if at >= 0 && at < text.len && text[at] >= 128 && hangul(utf8.decode_at(text, at).code) { return 2 }
+    1
+}
+
+pub fn width(text: str) -> i64 {
+    var n = 0
+    var i = 0
+    while i >= 0 && i < text.len {
+        if text[i] < 128 { i += 1; n += 1; continue }
+        let scalar = utf8.decode_at(text, i)
+        n += if hangul(scalar.code) { 2 } else { 1 }
+        i += scalar.width
+    }
+    n
+}
+
+pub fn prefix(text: str, columns: i64) -> str {
+    var room = columns
+    var i = 0
+    while room > 0 && i >= 0 && i < text.len {
+        room -= cells(text, i)
+        if room < 0 { break }
+        i = next(text, i)
+    }
+    if i < 0 || i > text.len { return "" }
+    text[..i]
+}
+
+pub fn suffix(text: str, columns: i64) -> str {
+    var room = columns
+    var i = text.len
+    while room > 0 && i > 0 {
+        let start = previous(text, i)
+        room -= cells(text, start)
+        if room < 0 { break }
+        i = start
+    }
+    if i < 0 || i > text.len { return "" }
+    text[i..]
+}

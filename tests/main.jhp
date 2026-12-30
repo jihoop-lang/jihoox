@@ -23,3 +23,4 @@ pub import "cases/xhci.jhp" as xhci
 pub import "cases/media.jhp" as media
 pub import "cases/snapshot.jhp" as snapshot
 pub import "cases/invocation.jhp" as invocation
+pub import "cases/text.jhp" as text

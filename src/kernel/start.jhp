@@ -28,6 +28,7 @@ import "../arch/x86_64/cpu.jhp" as cpu
 import "../arch/x86_64/pic.jhp" as pic
 import "../arch/x86_64/trap.jhp" as trap
 import "../fs/ramfs.jhp" as fs
+import "../text.jhp" as cells
 import "../fs/snapshot.jhp" as snapshot
 import "../drivers/virtio_blk.jhp" as block
 import "../memory/paging.jhp" as paging
