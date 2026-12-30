@@ -1,12 +1,11 @@
-// The owner supplies an exclusive, directly mapped span of pages. Headers
-// stay in address order so release can validate a pointer and merge both
-// neighbors without ever interpreting caller data as a block header.
+// The owner supplies an exclusive, directly mapped span of pages. A bit
+// marks each live block header. Free checks it before reading any links,
+// so an interior pointer can never make caller bytes into a header.
 import "words.jhp" { clear }
 
-struct Block { next: *Block, live: bool }
+struct Block { previous: *Block, next: *Block }
 
 pub struct Heap {
-    private first: *Block
     private hint: *Block
     private limit: i64
     available: i64
@@ -14,24 +13,58 @@ pub struct Heap {
 
 const ALIGN: i64 = 16
 const HEADER: i64 = (size_of(Block) + ALIGN - 1) & -ALIGN
-const PREFIX: i64 = (size_of(Heap) + ALIGN - 1) & -ALIGN
+
+// One bit per aligned position in the entire span, including the prefix.
+// The map follows Heap, rounded up to whole words and then an aligned edge.
+fn prefix(span: i64) -> i64 {
+    let words = (span / ALIGN + 63) / 64
+    (size_of(Heap) + words * size_of(i64) + ALIGN - 1) & -ALIGN
+}
+
+fn first(heap: *Heap) -> *Block {
+    let base = heap as i64
+    (base + prefix(heap.limit - base)) as *Block
+}
+
+fn starts(heap: *Heap) -> *i64 { ((heap as i64) + size_of(Heap)) as *i64 }
+
+fn live(heap: *Heap, block: *Block) -> bool {
+    let slot = ((block as i64) - (heap as i64)) / ALIGN
+    (starts(heap)[slot >> 6] & (1 << (slot & 63))) != 0
+}
+
+// Allocation and release each change a bit only after testing its old state.
+fn toggle(heap: *Heap, block: *Block) {
+    let slot = ((block as i64) - (heap as i64)) / ALIGN
+    let map = starts(heap)
+    map[slot >> 6] = map[slot >> 6] ^ (1 << (slot & 63))
+}
+
+fn link(block: *Block, next: *Block) {
+    block.next = next
+    if next != null { next.previous = block }
+}
 
 // Initialize in place, dropping any unaligned bytes at the edges. Available
-// counts free payload bytes, excluding headers and alignment padding.
+// counts free payload bytes, excluding headers, the map and alignment padding.
 pub fn init(area: *u8, bytes: i64) -> *Heap {
     let base = area as i64
-    if base <= 0 || bytes < PREFIX + HEADER + ALIGN || bytes > 9223372036854775807 - base { return null }
+    if base <= 0 || bytes < HEADER + ALIGN || bytes > 9223372036854775807 - base { return null }
     let start = (base + ALIGN - 1) & -ALIGN
     let limit = (base + bytes) & -ALIGN
-    if limit - start < PREFIX + HEADER + ALIGN { return null }
+    let size = prefix(limit - start)
+    if limit - start < size + HEADER + ALIGN { return null }
     let heap = start as *Heap
-    let first = (start + PREFIX) as *Block
-    first.next = null
-    first.live = false
-    heap.first = first
-    heap.hint = first
+    let map = starts(heap)
+    let words = (size - size_of(Heap)) / size_of(i64)
+    if map == null || words <= 0 || words > bytes / size_of(i64) { return null }
+    clear(slice_from(map, words))
+    let block = (start + size) as *Block
+    block.previous = null
+    block.next = null
+    heap.hint = block
     heap.limit = limit
-    heap.available = limit - start - PREFIX - HEADER
+    heap.available = limit - start - size - HEADER
     heap
 }
 
@@ -47,25 +80,24 @@ pub fn alloc(heap: *Heap, bytes: i64) -> *u8 {
     if need <= 0 { return null }
     var block = heap.hint
     while true {
-        if !block.live {
+        if !live(heap, block) {
             let size = payload(heap, block)
             if size >= need {
                 let addr = (block as i64) + HEADER
                 if addr == 0 { return null }
                 if size - need >= HEADER + ALIGN {
                     let tail = (addr + need) as *Block
-                    tail.next = block.next
-                    tail.live = false
-                    block.next = tail
+                    link(tail, block.next)
+                    link(block, tail)
                     heap.available -= need + HEADER
                 } else { heap.available -= size }
-                block.live = true
-                heap.hint = if block.next == null { heap.first } else { block.next }
+                toggle(heap, block)
+                heap.hint = if block.next == null { first(heap) } else { block.next }
                 clear(slice_from(addr as *i64, need / 8))
                 return addr as *u8
             }
         }
-        block = if block.next == null { heap.first } else { block.next }
+        block = if block.next == null { first(heap) } else { block.next }
         if block == heap.hint { return null }
     }
 }
@@ -73,22 +105,20 @@ pub fn alloc(heap: *Heap, bytes: i64) -> *u8 {
 // Return false without modifying the heap for an interior, foreign or
 // already released pointer. The caller serializes access to this heap.
 pub fn free(heap: *Heap, ptr: *u8) -> bool {
-    if heap == null || ptr == null || ((ptr as i64) & (ALIGN - 1)) != 0 { return false }
-    var prev: *Block = null
-    var block = heap.first
-    while block != null && (block as i64) + HEADER < ptr as i64 {
-        prev = block
-        block = block.next
-    }
-    if block == null || (block as i64) + HEADER != ptr as i64 || !block.live { return false }
+    let address = ptr as i64
+    if heap == null || (address & (ALIGN - 1)) != 0 { return false }
+    if address < (first(heap) as i64) + HEADER || address >= heap.limit { return false }
+    var block = (address - HEADER) as *Block
+    if !live(heap, block) { return false }
     heap.available += payload(heap, block)
-    block.live = false
-    if block.next != null && !block.next.live {
-        block.next = block.next.next
+    toggle(heap, block)
+    let prev = block.previous
+    if block.next != null && !live(heap, block.next) {
+        link(block, block.next.next)
         heap.available += HEADER
     }
-    if prev != null && !prev.live {
-        prev.next = block.next
+    if prev != null && !live(heap, prev) {
+        link(prev, block.next)
         heap.available += HEADER
         block = prev
     }

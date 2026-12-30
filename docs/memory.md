@@ -44,12 +44,18 @@ its caller's exclusive span. It aligns the edges inward. Each successful
 `heap.alloc(h, bytes)` gives a zeroed payload aligned to 16 bytes. An
 empty request, an invalid size or exhaustion returns null.
 
-Blocks stay in address order. `heap.free(h, p)` accepts the start of a live
-payload and merges adjacent holes. It rejects interior and foreign pointers
-and repeated releases of a free block. A stale pointer cannot be distinguished
-from a new allocation at the same address. `h.available` counts free payload
-bytes, excluding headers. Returning a block to this heap keeps its backing
-frames reserved for the heap.
+Each 16-byte header links to its neighbors in address order. A separate
+bitmap marks live headers, using one bit per 16-byte position. It takes
+128 KiB of the RAM filesystem's 16 MiB heap. `heap.free(h, p)` checks the
+address, alignment and bit before reading a header. It can then merge
+both adjacent holes in constant time. Allocation still searches for a
+large enough hole starting from the previous hint.
+
+The [heap tests](../tests/cases/heap.jhp) cover interior and foreign
+pointers, repeated releases, fragmentation and reuse across bitmap words.
+A stale pointer cannot be distinguished from a new allocation at the same
+address. `h.available` counts free payload bytes, excluding headers and
+the bitmap. Returning a block keeps its backing frames reserved for the heap.
 
 Both allocators require serialized access and a single owner. Moving an
 allocator into kernel storage retires the old handle. Keep its backing

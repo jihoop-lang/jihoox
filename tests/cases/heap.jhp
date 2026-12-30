@@ -88,3 +88,96 @@ pub fn test_errors() {
     expect(!heap.free(left, live))
     expect_equal(left.available, capacity)
 }
+
+// Exercise the smallest span and both sides of several bitmap word boundaries.
+pub fn test_bitmap() {
+    var raw = zeroed([8256]u8)
+    let base = ((&raw[0]) as i64 + 31) & -16
+    expect(heap.init(base as *u8, 63) == null)
+    for span in [64, 80, 1008, 1024, 1040, 2032, 2048, 2064, 8192] {
+        for i in 0..raw.len { raw[i] = 0xff }
+        let h = heap.init(base as *u8, span)
+        expect(h != null)
+        let capacity = h.available
+        let p = heap.alloc(h, capacity)
+        expect(p != null && h.available == 0)
+        for i in 0..capacity { p[i] = 0xff }
+        // Even aligned positions within the prefix or the live payload
+        // must be rejected before following a caller-supplied pointer.
+        for i in 0..(span / 16 + 1) {
+            let candidate = (base + i * 16) as *u8
+            if candidate != p { expect(!heap.free(h, candidate)) }
+        }
+        expect_equal(h.available, 0)
+        expect(heap.free(h, p))
+        expect_equal(h.available, capacity)
+        expect_equal(*((base - 1) as *u8), 0xffu8)
+        expect_equal(*((base + span) as *u8), 0xffu8)
+    }
+}
+
+// A three-slot stride reaches every bit. Random-order frees must coalesce
+// the entire arena without leaving a live mark inside a reused block.
+pub fn test_reclaim() {
+    var raw = zeroed([32768]u8)
+    let h = heap.init(&raw[0], raw.len)
+    let capacity = h.available
+    var blocks = zeroed([512]*u8)
+    for i in 0..blocks.len {
+        let p = heap.alloc(h, 32)
+        expect(p != null)
+        for j in 0..32 { p[j] = (i + j) as u8 }
+        blocks[i] = p
+    }
+    for step in 0..blocks.len {
+        let i = (step * 173) % blocks.len
+        let p = blocks[i]
+        for j in 0..32 { expect_equal(p[j], (i + j) as u8) }
+        expect(!heap.free(h, p + 16))
+        expect(heap.free(h, p))
+        expect(!heap.free(h, p))
+    }
+    expect_equal(h.available, capacity)
+    let all = heap.alloc(h, capacity)
+    expect(all == blocks[0])
+    for p in blocks {
+        if p != all { expect(!heap.free(h, p)) }
+    }
+    for i in 0..capacity { expect_equal(all[i], 0u8) }
+    expect(heap.free(h, all))
+    expect_equal(h.available, capacity)
+}
+
+// Interleave variable sizes and holes, then verify the surviving payloads and final capacity.
+pub fn test_fragments() {
+    var raw = zeroed([8192]u8)
+    let h = heap.init(&raw[0], raw.len)
+    let capacity = h.available
+    var live = zeroed([64]*u8)
+    var sizes = zeroed([64]i64)
+    for step in 0..4096 {
+        let i = ((step * 53) ^ (step >> 2)) & 63
+        let before = h.available
+        if live[i] != null {
+            for j in 0..sizes[i] { expect_equal(live[i][j], (i + 1) as u8) }
+            expect(heap.free(h, live[i]))
+            live[i] = null
+        } else {
+            let size = 1 + (step * 71) % 512
+            let p = heap.alloc(h, size)
+            if p == null { expect_equal(h.available, before); continue }
+            for j in 0..size {
+                expect_equal(p[j], 0u8)
+                p[j] = (i + 1) as u8
+            }
+            live[i] = p
+            sizes[i] = size
+        }
+    }
+    for i, p in live {
+        if p == null { continue }
+        for j in 0..sizes[i] { expect_equal(p[j], (i + 1) as u8) }
+        expect(heap.free(h, p))
+    }
+    expect_equal(h.available, capacity)
+}
