@@ -1,0 +1,15 @@
+// Private contract between init and the boot shell. An image started with
+// :run cannot inherit this channel. RDI selects one of the calls below.
+pub const NR_SHELL = 0x4a580052
+pub const JOBS = 1      // RSI points to a writable Snapshot
+pub const COMMAND = 2   // RSI, RDX give a command line and its byte count
+pub const CHECK = 3     // following calls take expanded Jihoop source bytes
+pub const EVAL = 4
+pub const TYPE = 5
+
+// A session accepts two 64 KiB sources plus one line, the import, eight
+// typed job bindings, a bind call and separators.
+pub const JOINED = 135168
+pub const SLOTS = 8
+pub struct Job { pid: i64, size: i64, name: [64]u8 }
+pub struct Snapshot { jobs: [SLOTS]Job }
