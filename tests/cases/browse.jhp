@@ -3,9 +3,9 @@ import std.build { Context }
 import std.slice { clone }
 import std.testing { expect, expect_equal }
 import "../../src/fs/ramfs.jhp" as fs
-import "../../src/kernel/commands.jhp" as commands
+import "../../src/client/commands.jhp" as commands
 import "../../src/kernel/browse.jhp" as browse
-import "../../src/kernel/session.jhp" as session
+import "../../src/ui/session.jhp" as session
 import "../../src/ui/line.jhp" as line
 
 fn fixture(ctx: *Context) -> *fs.Volume {
@@ -85,7 +85,8 @@ pub fn test_prefix(ctx: *Context) {
             [":edit two words/x119", ":edit two words/x119"], [":cat two words/x", ":cat two words/x"]] {
         var l = zeroed(line.Line)
         expect(line.insert(&l, step[0]))
-        commands.complete(disk, state, &l, &matches)
+        commands.complete_with(ctx.mem, "/lib/", state, &l, &matches,
+            fn(path, prefix, offset, out) => fs.list_prefix(disk, path, prefix, offset, out))
         expect_equal(line.text(&l), step[1])
         if step[0] == ":edit two words/x119" { expect_equal(matches.count, 10) }
     }
@@ -138,7 +139,8 @@ pub fn test_hangul(ctx: *Context) {
         ["kernel.run(\"/한글", "kernel.run(\"/한글.txt"]] {
         var l = zeroed(line.Line)
         expect(line.insert(&l, step[0]))
-        commands.complete(disk, state, &l, &matches)
+        commands.complete_with(ctx.mem, "/lib/", state, &l, &matches,
+            fn(path, prefix, offset, out) => fs.list_prefix(disk, path, prefix, offset, out))
         expect_equal(line.text(&l), step[1])
     }
 }

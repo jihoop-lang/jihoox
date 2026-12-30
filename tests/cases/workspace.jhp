@@ -6,9 +6,9 @@ import "../../src/fs/ramfs.jhp" as fs
 import "../../tools/media.jhp" { toolchain_lib }
 import "../../src/drivers/keys.jhp" as keys
 import "../../src/ui/line.jhp" as line
-import "../../src/kernel/session.jhp" as session
-import "../../src/kernel/commands.jhp" as cmd
-import "../../src/kernel/bindings.jhp" as bindings
+import "../../src/ui/session.jhp" as session
+import "../../src/client/commands.jhp" as cmd
+import "../../src/ui/bindings.jhp" as bindings
 
 // Insert into a recalled expression, then delete on either side of the caret.
 pub fn test_edit() {
@@ -37,7 +37,7 @@ pub fn test_edit() {
 }
 
 // Keep path spaces, complete only unambiguous names and default shutdown to cancellation.
-pub fn test_commands() {
+pub fn test_commands(ctx: *Context) {
     let parsed = cmd.parse("   :run  /two words.jhp  ")
     expect_equal(parsed.name, ":run")
     expect_equal(parsed.arg, "/two words.jhp")
@@ -47,57 +47,57 @@ pub fn test_commands() {
     var s = zeroed(session.Session)
     var l = zeroed(line.Line)
     expect(line.insert(&l, ":sh"))
-    cmd.complete(null, &s, &l, &matches)
+    cmd.complete(ctx.mem, &s, &l, &matches)
     expect_equal(matches.count, 2)
     expect_equal(line.text(&l), ":sh")
     line.edit(&l, 'u')
-    cmd.complete(null, &s, &l, &matches)
+    cmd.complete(ctx.mem, &s, &l, &matches)
     expect_equal(line.text(&l), ":shutdown")
     expect_equal(matches.count, 0)
     l = zeroed(line.Line)
     expect(line.insert(&l, ":r"))
-    cmd.complete(null, &s, &l, &matches)
+    cmd.complete(ctx.mem, &s, &l, &matches)
     expect_equal(matches.count, 3)
     line.edit(&l, 'u')
-    cmd.complete(null, &s, &l, &matches)
+    cmd.complete(ctx.mem, &s, &l, &matches)
     expect_equal(line.text(&l), ":run ")
     l = zeroed(line.Line)
     expect(line.insert(&l, ":ins"))
-    cmd.complete(null, &s, &l, &matches)
+    cmd.complete(ctx.mem, &s, &l, &matches)
     expect_equal(line.text(&l), ":inspect ")
     expect(cmd.file_arg(":inspect"))
     l = zeroed(line.Line)
     expect(line.insert(&l, "  "))
-    cmd.complete(null, &s, &l, &matches)
+    cmd.complete(ctx.mem, &s, &l, &matches)
     expect_equal(line.text(&l), "    ")
 }
 
 // Complete only job PIDs still available for collection, including a common prefix.
-pub fn test_pids() {
+pub fn test_pids(ctx: *Context) {
     var matches = zeroed(cmd.Matches)
     var s = zeroed(session.Session)
     matches.jobs[0] = 132
     matches.jobs[cmd.JOB_SLOTS - 1] = 137
     var l = zeroed(line.Line)
     expect(line.insert(&l, ":wait "))
-    cmd.complete(null, &s, &l, &matches)
+    cmd.complete(ctx.mem, &s, &l, &matches)
     expect_equal(line.text(&l), ":wait 13")
-    cmd.complete(null, &s, &l, &matches)
+    cmd.complete(ctx.mem, &s, &l, &matches)
     expect_equal(matches.count, 2)
     expect_equal(matches.items[0].name, "132")
     expect_equal(matches.items[1].name, "137")
     matches.jobs[0] = 0
-    cmd.complete(null, &s, &l, &matches)
+    cmd.complete(ctx.mem, &s, &l, &matches)
     expect_equal(line.text(&l), ":wait 137")
     for example in [[":fg ", ":fg 137"], [":output ", ":output 137"], [":kill ", ":kill 137"]] {
         l = zeroed(line.Line)
         expect(line.insert(&l, example[0]))
-        cmd.complete(null, &s, &l, &matches)
+        cmd.complete(ctx.mem, &s, &l, &matches)
         expect_equal(line.text(&l), example[1])
     }
     l = zeroed(line.Line)
     expect(line.insert(&l, ":kill 9"))
-    cmd.complete(null, &s, &l, &matches)
+    cmd.complete(ctx.mem, &s, &l, &matches)
     expect_equal(line.text(&l), ":kill 9")
     expect_equal(matches.count, 0)
 }
@@ -212,12 +212,12 @@ pub fn test_continuation() {
 
 // Complete a checked name in expressions and :type without committing
 // the draft. A failed submission, undo or reset cannot add stale names.
-pub fn test_complete() {
+pub fn test_complete(ctx: *Context) {
     var s = zeroed(session.Session)
     var matches = zeroed(cmd.Matches)
     var typed = zeroed(line.Line)
     expect(line.insert(&typed, "p"))
-    cmd.complete(null, &s, &typed, &matches)
+    cmd.complete(ctx.mem, &s, &typed, &matches)
     expect_equal(line.text(&typed), "print")
     expect_equal(typed.cursor, 5)
     expect(session.prepare(&s, "fn twice(n) = n + n", false).len > 0)
@@ -225,51 +225,51 @@ pub fn test_complete() {
     var l = zeroed(line.Line)
     expect(line.insert(&l, "twi(21)"))
     l.cursor = 3
-    cmd.complete(null, &s, &l, &matches)
+    cmd.complete(ctx.mem, &s, &l, &matches)
     expect_equal(line.text(&l), "twice(21)")
     expect_equal(l.cursor, 5)
     expect(!session.commit(&s))
     l.cursor += 1
-    cmd.complete(null, &s, &l, &matches)
+    cmd.complete(ctx.mem, &s, &l, &matches)
     expect_equal(matches.hint, "twice(n)")
     expect_equal(line.text(&l), "twice(21)")
     l = zeroed(line.Line)
     expect(line.insert(&l, ":type twi"))
-    cmd.complete(null, &s, &l, &matches)
+    cmd.complete(ctx.mem, &s, &l, &matches)
     expect_equal(line.text(&l), ":type twice")
     expect(session.prepare(&s, "fn twirl(n) = missing", false).len > 0)
     session.cancel(&s)
     l = zeroed(line.Line)
     expect(line.insert(&l, "twi"))
-    cmd.complete(null, &s, &l, &matches)
+    cmd.complete(ctx.mem, &s, &l, &matches)
     expect_equal(line.text(&l), "twice")
     expect(session.undo(&s))
     l = zeroed(line.Line)
     expect(line.insert(&l, "twi"))
-    cmd.complete(null, &s, &l, &matches)
+    cmd.complete(ctx.mem, &s, &l, &matches)
     expect_equal(line.text(&l), "twi")
     expect(session.prepare(&s, "const twin = 2\nconst twice = 4", true).len > 0)
     expect(session.commit(&s))
-    cmd.complete(null, &s, &l, &matches)
+    cmd.complete(ctx.mem, &s, &l, &matches)
     expect_equal(matches.count, 2)
     session.reset(&s)
-    cmd.complete(null, &s, &l, &matches)
+    cmd.complete(ctx.mem, &s, &l, &matches)
     expect_equal(matches.count, 0)
 }
 
 // Match pending function arguments and leave text inside comments alone.
-pub fn test_complete_block() {
+pub fn test_complete_block(ctx: *Context) {
     var s = zeroed(session.Session)
     var m = zeroed(cmd.Matches)
     var l = zeroed(line.Line)
     expect(session.append(&s, "fn f(chosen: i64) {"))
     expect(line.insert(&l, "    cho"))
-    cmd.complete(null, &s, &l, &m)
+    cmd.complete(ctx.mem, &s, &l, &m)
     expect_equal(line.text(&l), "    chosen")
     expect(session.append(&s, "/*"))
     l = zeroed(line.Line)
     expect(line.insert(&l, ":shu"))
-    cmd.complete(null, &s, &l, &m)
+    cmd.complete(ctx.mem, &s, &l, &m)
     expect_equal(line.text(&l), ":shu    ")
     expect_equal(m.count, 0)
     expect(session.append(&s, "*/"))
@@ -278,46 +278,46 @@ pub fn test_complete_block() {
 }
 
 // Complete background commands without losing the space before their argument.
-pub fn test_job_commands() {
+pub fn test_job_commands(ctx: *Context) {
     var s = zeroed(session.Session)
     var m = zeroed(cmd.Matches)
     var l = zeroed(line.Line)
     for ch in [':', 'b', 'g', 9, ':', 'k', 9] {
-        if ch == 9 { cmd.complete(null, &s, &l, &m) } else { line.edit(&l, ch) }
+        if ch == 9 { cmd.complete(ctx.mem, &s, &l, &m) } else { line.edit(&l, ch) }
     }
     expect_equal(line.text(&l), ":bg :kernel")
     for name in [":wait", ":fg", ":output", ":kill"] {
         l = zeroed(line.Line)
         expect(line.insert(&l, name))
-        cmd.complete(null, &s, &l, &m)
+        cmd.complete(ctx.mem, &s, &l, &m)
         let text = line.text(&l)
         expect_equal(text.len, name.len + 1)
         if text.len > 0 { expect_equal(text[text.len - 1], ' ') }
     }
 }
 
-fn submit(s: *session.Session, code: str, live: []str) -> cmd.Submission {
+fn submit(ctx: *Context, s: *session.Session, code: str, live: []str) -> cmd.Submission {
     session.cancel(s)
     expect(session.append(s, code))
-    cmd.prepare(null, s, session.draft(s), false, live)
+    cmd.prepare(ctx.mem, s, session.draft(s), false, live)
 }
 
 // The compiler sees an ordinary let and bind once. Later submissions look up the live job.
-pub fn test_job_source() {
+pub fn test_job_source(ctx: *Context) {
     var s = zeroed(session.Session)
     let live = ["build", "demo"]
-    let first = submit(&s, "let x = 6 // saved", live)
+    let first = submit(ctx, &s, "let x = 6 // saved", live)
     expect_equal(first.source, "import libjihoop.kernel\nconst x = 6 // saved")
     expect(session.commit(&s))
-    let launch = submit(&s, "let task = kernel.run(path(x)) // launch", live)
+    let launch = submit(ctx, &s, "let task = kernel.run(path(x)) // launch", live)
     expect_equal(launch.source, "import libjihoop.kernel\nconst x = 6 // saved\n;\nlet task = kernel.run(path(x)) // launch\n;\nkernel.bind(\"task\", task)")
     expect(!session.commit(&s))
-    let status = submit(&s, "{ let state = build.status(); state }", live)
+    let status = submit(ctx, &s, "{ let state = build.status(); state }", live)
     expect_equal(status.source, "import libjihoop.kernel\nconst x = 6 // saved\n;\nlet build: kernel.Job = kernel.named(\"build\");\n{ let state = build.status(); state }")
     expect(!session.commit(&s))
-    let literal = submit(&s, "\"build.wait()\" // demo", live)
+    let literal = submit(ctx, &s, "\"build.wait()\" // demo", live)
     expect_equal(literal.source, "import libjihoop.kernel\nconst x = 6 // saved\n;\n\"build.wait()\" // demo")
-    let function = submit(&s, "fn test(build: i64) = build * x", live)
+    let function = submit(ctx, &s, "fn test(build: i64) = build * x", live)
     expect_equal(function.source, "import libjihoop.kernel\nconst x = 6 // saved\n;\nfn test(build: i64) = build * x")
     expect(session.commit(&s))
     expect_equal(session.saved(&s), "const x = 6 // saved\nfn test(build: i64) = build * x\n")
@@ -325,62 +325,62 @@ pub fn test_job_source() {
     expect_equal(session.saved(&s), "const x = 6 // saved\n")
     session.cancel(&s)
     s.type_only = true
-    let query = cmd.prepare(null, &s, "demo.wait()", false, live)
+    let query = cmd.prepare(ctx.mem, &s, "demo.wait()", false, live)
     expect_equal(query.source, "import libjihoop.kernel\nconst x = 6 // saved\n;\nlet demo: kernel.Job = kernel.named(\"demo\");\ndemo.wait()")
     expect(!session.commit(&s))
 }
 
 // A live name cannot hide a user declaration. Collection frees the name and drops its completion.
-pub fn test_job_scope() {
+pub fn test_job_scope(ctx: *Context) {
     var s = zeroed(session.Session)
     let live = ["build"]
     let free = [""]
-    expect_equal(submit(&s, "let build = kernel.rebuild()", live).source, "")
-    expect_equal(submit(&s, "let build = 7", live).source, "")
-    expect_equal(submit(&s, "fn build() = 2", live).source, "")
-    expect_equal(submit(&s, "import std.time as build", live).source, "")
-    expect_equal(submit(&s, "let kernel = kernel.rebuild()", live).source, "")
-    expect_equal(submit(&s, "let build = 7", free).error, "")
+    expect_equal(submit(ctx, &s, "let build = kernel.rebuild()", live).source, "")
+    expect_equal(submit(ctx, &s, "let build = 7", live).source, "")
+    expect_equal(submit(ctx, &s, "fn build() = 2", live).source, "")
+    expect_equal(submit(ctx, &s, "import std.time as build", live).source, "")
+    expect_equal(submit(ctx, &s, "let kernel = kernel.rebuild()", live).source, "")
+    expect_equal(submit(ctx, &s, "let build = 7", free).error, "")
     expect(session.commit(&s))
-    expect_equal(submit(&s, "let build = kernel.rebuild()", free).source, "")
-    expect_equal(submit(&s, "let kernel = 6", free).source, "const build = 7\n;\nconst kernel = 6")
+    expect_equal(submit(ctx, &s, "let build = kernel.rebuild()", free).source, "")
+    expect_equal(submit(ctx, &s, "let kernel = 6", free).source, "const build = 7\n;\nconst kernel = 6")
     expect(session.commit(&s))
-    expect_equal(submit(&s, "kernel + build", free).source, "const build = 7\nconst kernel = 6\n;\nkernel + build")
-    expect_equal(submit(&s, "let xx = kernel.run(4)", free).source, "const build = 7\nconst kernel = 6\n;\nconst xx = kernel.run(4)")
+    expect_equal(submit(ctx, &s, "kernel + build", free).source, "const build = 7\nconst kernel = 6\n;\nkernel + build")
+    expect_equal(submit(ctx, &s, "let xx = kernel.run(4)", free).source, "const build = 7\nconst kernel = 6\n;\nconst xx = kernel.run(4)")
     session.cancel(&s)
     expect(session.undo(&s) && session.undo(&s))
-    expect_equal(submit(&s, "build.status()", free).source, "import libjihoop.kernel\nbuild.status()")
-    let created = submit(&s, "let build = kernel.rebuild()", free)
+    expect_equal(submit(ctx, &s, "build.status()", free).source, "import libjihoop.kernel\nbuild.status()")
+    let created = submit(ctx, &s, "let build = kernel.rebuild()", free)
     expect_equal(created.source, "import libjihoop.kernel\nlet build = kernel.rebuild()\n;\nkernel.bind(\"build\", build)")
 }
 
 // Standalone handles show the job table, while :type sees the unmodified expression.
-pub fn test_job_display() {
+pub fn test_job_display(ctx: *Context) {
     var s = zeroed(session.Session)
     let live = ["build"]
-    let bare = submit(&s, "kernel.run(path) // start", live)
+    let bare = submit(ctx, &s, "kernel.run(path) // start", live)
     expect_equal(bare.source, "import libjihoop.kernel\nkernel.run(path) // start\n;\nkernel.jobs()")
     expect(!session.commit(&s))
-    expect_equal(submit(&s, "build", live).source,
+    expect_equal(submit(ctx, &s, "build", live).source,
         "import libjihoop.kernel\nlet build: kernel.Job = kernel.named(\"build\");\nbuild\n;\nkernel.jobs()")
     session.cancel(&s)
     s.type_only = true
-    expect_equal(cmd.prepare(null, &s, "kernel.rebuild()", false, live).source,
+    expect_equal(cmd.prepare(ctx.mem, &s, "kernel.rebuild()", false, live).source,
         "import libjihoop.kernel\nkernel.rebuild()")
-    expect_equal(submit(&s, "import libjihoop.kernel", live).source, "import libjihoop.kernel")
+    expect_equal(submit(ctx, &s, "import libjihoop.kernel", live).source, "import libjihoop.kernel")
     expect(session.commit(&s))
-    expect_equal(submit(&s, "let other = kernel.rebuild()", live).error, "")
+    expect_equal(submit(ctx, &s, "let other = kernel.rebuild()", live).error, "")
     expect(!session.commit(&s))
     expect_equal(session.saved(&s), "import libjihoop.kernel\n")
     session.reset(&s)
-    expect_equal(submit(&s, "let x = 7", live).error, "")
+    expect_equal(submit(ctx, &s, "let x = 7", live).error, "")
     expect(session.commit(&s))
     // An explicit kernel.bind call elsewhere cannot hide an existing declaration.
-    expect_equal(submit(&s, "x", ["x"]).source, "import libjihoop.kernel\nconst x = 7\n;\nx")
+    expect_equal(submit(ctx, &s, "x", ["x"]).source, "import libjihoop.kernel\nconst x = 7\n;\nx")
 }
 
 // Only complete, standalone factory calls bind names. Never splice untrusted text into source.
-pub fn test_job_identifiers() {
+pub fn test_job_identifiers(ctx: *Context) {
     let full: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_1234567890_"
     expect_equal(full.len, 64)
     expect(bindings.identifier(full))
@@ -403,8 +403,8 @@ pub fn test_job_identifiers() {
         expect_equal(bindings.starter(text), "")
     }
     var s = zeroed(session.Session)
-    expect_equal(submit(&s, "let fn = kernel.rebuild()", [""]).source, "")
-    let invalid = submit(&s, "p", ["x); bad()", "p\nq"])
+    expect_equal(submit(ctx, &s, "let fn = kernel.rebuild()", [""]).source, "")
+    let invalid = submit(ctx, &s, "p", ["x); bad()", "p\nq"])
     expect_equal(invalid.source, "import libjihoop.kernel\np")
 }
 
@@ -418,14 +418,20 @@ pub fn test_job_types(ctx: *Context) {
         "kernel.inspect(\"/hello\").services.files", "build.status() == kernel.Done",
         "{ let state: kernel.JobState = build.status(); state }", "build.wait().code",
         "build.foreground().signal", "build.cancel().code", "build.output()", "build", "kernel.run(\"/hello\")"] {
-        let input = submit(&s, code, live)
+        let input = submit(ctx, &s, code, live)
         expect_equal(input.error, "")
         expect_command(ctx, [ctx.compiler, "check", "--offline", "--target", "jihoox", "-e", input.source],
             0, exact(""), exact(""))
     }
-    let bad = submit(&s, "let demo = kernel.run(8)", live)
+    let bad = submit(ctx, &s, "let demo = kernel.run(8)", live)
     expect_command(ctx, [ctx.compiler, "check", "--offline", "--en", "--target", "jihoox", "-e", bad.source],
         1, exact(""), includes("expected str, found i64"))
+}
+
+fn tab(ctx: *Context, disk: *fs.Volume, s: *session.Session, l: *line.Line, m: *cmd.Matches) {
+    let library = toolchain_lib(ctx)
+    cmd.complete_with(ctx.mem, format(ctx.mem, f"{library}/"), s, l, m,
+        fn(path, prefix, offset, out) => fs.list_prefix(disk, path, prefix, offset, out))
 }
 
 // Complete against the target-specific module from the current toolchain.
@@ -453,22 +459,22 @@ pub fn test_job_completion(ctx: *Context) {
         [":type kernel.inspect(\"/libr", ":type kernel.inspect(\"/library.jhp"]] {
         var l = zeroed(line.Line)
         expect(line.insert(&l, example[0]))
-        cmd.complete(disk, &s, &l, &m)
+        tab(ctx, disk, &s, &l, &m)
         expect_equal(line.text(&l), example[1])
     }
     var l = zeroed(line.Line)
     expect(line.insert(&l, "build."))
-    cmd.complete(disk, &s, &l, &m)
+    tab(ctx, disk, &s, &l, &m)
     expect_equal(m.count, 5)
     for i in 0..5 { expect(m.items[i].name != "token") }
     l = zeroed(line.Line)
     expect(line.insert(&l, "kernel.inspect("))
-    cmd.complete(disk, &s, &l, &m)
+    tab(ctx, disk, &s, &l, &m)
     expect_equal(m.hint, "inspect(path: str) -> Program")
     m.live[0] = ""
     l = zeroed(line.Line)
     expect(line.insert(&l, "build.st"))
-    cmd.complete(disk, &s, &l, &m)
+    tab(ctx, disk, &s, &l, &m)
     expect_equal(line.text(&l), "build.st")
     expect_equal(m.count, 0)
     expect_equal(session.saved(&s), "")
@@ -551,7 +557,7 @@ pub fn test_destinations(ctx: *Context) {
             [":cp program -> ", ":cp program -> project/"], [":mkdir pr", ":mkdir project/"]] {
         var l = zeroed(line.Line)
         expect(line.insert(&l, step[0]))
-        cmd.complete(disk, &s, &l, &matches)
+        tab(ctx, disk, &s, &l, &matches)
         expect_equal(line.text(&l), step[1])
     }
 }

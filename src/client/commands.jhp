@@ -1,0 +1,272 @@
+// Shell policy belongs to the caller of the catalog and filesystem APIs.
+// Resolve all names for one submission or Tab in one scratch arena.
+import std.bytes { IntBuffer, format_int_text }
+import std.arena { Arena, alloc_one }
+import std.repl as repl
+import std.slice { clone }
+import "../ui/session.jhp" as session
+import "../ui/line.jhp" as line
+import "../ui/bindings.jhp" as bindings
+pub import "../ui/bindings.jhp" { JOB_SLOTS }
+pub import "../ui/command.jhp" *
+import "../text.jhp" as cells
+import "completion.jhp" as completion
+import "catalog.jhp" as catalog
+import "catalog.jhp" { Entry, LIMIT }
+
+fn takes_argument(name: str) -> bool {
+    file_arg(name) || name == ":type" || name == ":bg" || pid_command(name)
+}
+
+pub struct Matches {
+    items: [128]Entry
+    count: i64
+    hint: str
+    truncated: bool
+    jobs: [JOB_SLOTS]i64
+    live: [JOB_SLOTS]str
+    private labels: [JOB_SLOTS]IntBuffer
+}
+
+fn starts(text: str, prefix: str) -> bool {
+    prefix.len <= text.len && text[..prefix.len] == prefix
+}
+
+fn choices(m: *Matches, input: str, names: []str) {
+    for name in names {
+        let i = m.count
+        if i >= 0 && i < m.items.len && starts(name, input) {
+            m.items[i] = Entry { name, directory: false }
+            m.count += 1
+        }
+    }
+}
+
+fn command_names(m: *Matches, input: str) {
+    choices(m, input, [":begin", ":bg", ":build", ":cancel", ":cat", ":check", ":clear", ":cp",
+        ":disk", ":edit", ":end", ":fg", ":files", ":find", ":grep", ":hello", ":help", ":inspect",
+        ":jobs", ":kernel", ":kill", ":load", ":log", ":ls", ":mkdir", ":more", ":mv", ":open",
+        ":output", ":reset", ":rm", ":run", ":save", ":show", ":shutdown", ":stat", ":sync",
+        ":system", ":test", ":type", ":undo", ":version", ":wait"])
+}
+
+fn candidates(mem: *Arena, m: *Matches, text: str,
+    comptime list: fn(str, str, i64, [var]Entry) -> i64) -> str {
+    let input = left(text)
+    let cmd = parse(input)
+    m.count = 0
+    if cmd.name.len == input.len {
+        command_names(m, input)
+        return input
+    }
+    let arg = cmd.arg
+    if cmd.name == ":help" {
+        choices(m, arg, ["code", "editor", "files", "jobs", "ko", "projects"])
+        return arg
+    }
+    if pid_command(cmd.name) {
+        for i, pid in m.jobs {
+            if pid <= 0 { continue }
+            let label = format_int_text(&m.labels[i], pid)
+            let at = m.count
+            if at >= 0 && at < m.items.len && starts(label, arg) {
+                m.items[at] = Entry { name: label, directory: false }
+                m.count += 1
+            }
+        }
+        return arg
+    }
+    if !file_arg(cmd.name) && cmd.name != ":bg" { return "" }
+    if cmd.name == ":bg" && arg.len > 0 && arg[0] == ':' && starts(":kernel", arg) {
+        m.items[0] = Entry { name: ":kernel", directory: false }
+        m.count = 1
+        return arg
+    }
+    if cmd.name == ":cp" || cmd.name == ":mv" {
+        if cmd.name.len > input.len { return "" }
+        let names = pair(left(input[cmd.name.len..]))
+        if names.source != "" { return paths(mem, m, names.dest, false, true, list) }
+    }
+    if cmd.name == ":open" { return "" }
+    if (cmd.name == ":bg" || cmd.name == ":run") && separator(arg) >= 0 { return "" }
+    if cmd.name == ":find" || cmd.name == ":grep" {
+        if pair(arg).source != "" { return "" }
+        return paths(mem, m, arg, false, true, list)
+    }
+    paths(mem, m, arg, false, cmd.name == ":ls" || cmd.name == ":mkdir" ||
+        cmd.name == ":build" || cmd.name == ":test", list)
+}
+
+fn paths(mem: *Arena, m: *Matches, arg: str, quoted: bool, directory: bool,
+    comptime list: fn(str, str, i64, [var]Entry) -> i64) -> str {
+    var path: str = "/"
+    var base = arg
+    for i, ch in arg {
+        if ch == '/' { path = arg[..i + 1]; base = arg[i + 1..] }
+    }
+    // Filter by prefix in the directory index, then filter for the
+    // command. Even a sole directory after hundreds of files can match.
+    var entries = zeroed([LIMIT]Entry)
+    var offset = 0
+    var expected = 0
+    while true {
+        let total = list(path, base, offset, entries[..])
+        // A concurrent directory change or a failed refill must not turn
+        // a partial set of matches into an automatic insertion.
+        if offset > 0 && total != expected { m.truncated = true; return base }
+        expected = total
+        if total <= offset { break }
+        for entry in entries {
+            if offset == total { break }
+            offset += 1
+            if directory && !entry.directory { continue }
+            let valid = if quoted { bindings.path_text(entry.name) } else { cells.printable(entry.name) }
+            if !valid { continue }
+            let at = m.count
+            if at < 0 || at >= m.items.len { m.truncated = true; return base }
+            // The next catalog call can overwrite every name on this page.
+            m.items[at] = Entry { name: str(clone(u8, mem, entry.name)), directory: entry.directory }
+            m.count += 1
+        }
+        if offset >= total { break }
+    }
+    base
+}
+
+// Insert the longest common prefix. If nothing can be added, leave the
+// candidates for the caller to display without committing a history entry.
+fn extend(l: *line.Line, m: *Matches, prefix: str) {
+    if m.count <= 0 || m.truncated { return }
+    let code = left(line.text(l))
+    var suffix = m.items[0].name
+    for i in 1..m.count {
+        if i >= m.items.len { return }
+        suffix = repl.common(suffix, m.items[i].name)
+    }
+    if m.count > 1 && suffix.len == prefix.len { return }
+    if prefix.len <= suffix.len && line.insert(l, suffix[prefix.len..]) && m.count == 1 {
+        if m.items[0].directory { line.insert(l, "/"); }
+        else if code == prefix && takes_argument(suffix) { line.insert(l, " "); }
+    }
+    m.count = 0
+}
+
+// Look up a user declaration, including named imports. An incomplete
+// lookup cannot justify introducing another binding of that name.
+fn declared(files: *completion.Lookup, s: *session.Session, addition: str, name: str) -> bool {
+    if session.saved(s).len == 0 && addition.len == 0 { return false }
+    completion.declared(files, session.lookup(s, addition, name), name)
+}
+
+fn kernel_available(files: *completion.Lookup, s: *session.Session) -> bool {
+    !declared(files, s, "", "kernel") || bindings.imported(session.saved(s))
+}
+
+pub struct Submission { source: str, error: str }
+
+fn reject(message: str) -> Submission { Submission { source: "", error: message } }
+
+// Check exactly the source that eval will receive. Keep the implicit
+// module out of the way of user declarations, including a user "kernel".
+pub fn prepare(mem: *Arena, s: *session.Session, text: str, loaded: bool, live: []str) -> Submission {
+    let files = completion.lookup(mem, "/lib/", "")
+    var scope = zeroed(bindings.Scope)
+    scope.kernel = kernel_available(files, s)
+    let single = !loaded && session.single(s)
+    if scope.kernel && single {
+        scope.bind = bindings.starter(text)
+        scope.list = bindings.unbound(text)
+    }
+    let name = scope.bind
+    let conflict: str = "Name already in use. Choose another job or declaration name.\n"
+    if name.len > 0 {
+        if !bindings.identifier(name) { return reject("Choose a Jihoop job name of up to 64 ASCII bytes.\n") }
+        if declared(files, s, "", name) { return reject(conflict) }
+    }
+    let global = loaded || (!s.type_only && name.len == 0 && bindings.declaration(text, single))
+    if global && scope.kernel && declared(files, s, text, "kernel") { scope.kernel = false }
+    for i, job in live {
+        if job.len == 0 || i >= scope.jobs.len || !bindings.identifier(job) { continue }
+        if name == job { return reject(conflict) }
+        if !global && (!scope.kernel || !bindings.mentions(text, job)) { continue }
+        if declared(files, s, "", job) { continue }
+        if global {
+            if declared(files, s, text, job) { return reject(conflict) }
+        } else {
+            scope.jobs[i] = job
+            if single && trim(text) == job { scope.list = true }
+        }
+    }
+    let source = session.scoped(s, text, loaded, &scope)
+    if source.len == 0 { return reject("Source is too large.\n") }
+    Submission { source, error: "" }
+}
+
+// The host can supply a staged library and an in-memory catalog. Both
+// the host and the guest use this same parser, paging and scope logic.
+pub fn complete_with(mem: *Arena, library: str, s: *session.Session, l: *line.Line, m: *Matches,
+    comptime list: fn(str, str, i64, [var]Entry) -> i64) {
+    m.count = 0
+    m.hint = ""
+    m.truncated = false
+    let input = line.text(l)
+    let start = left(input)
+    var part = input
+    if start.len > 0 && start[0] == ':' && session.commands(s) {
+        if start.len < 6 || !starts(start, ":type ") {
+            if l.cursor == input.len { extend(l, m, candidates(mem, m, input, list)) }
+            return
+        }
+        part = start[6..]
+    }
+    let files = completion.lookup(mem, library, "")
+    var scope = zeroed(bindings.Scope)
+    scope.kernel = kernel_available(files, s)
+    let draft = if session.editing(s) { session.draft(s) } else { part }
+    if scope.kernel && !bindings.declaration(draft, false) {
+        for i, name in m.live {
+            if bindings.identifier(name) && !declared(files, s, "", name) { scope.jobs[i] = name }
+        }
+    }
+    let source = session.preview(s, part, &scope)
+    let cursor = source.len - input.len + l.cursor
+    complete_source(files, mem, l, m, source, cursor, scope.kernel, list)
+}
+
+fn complete_source(files: *completion.Lookup, mem: *Arena, l: *line.Line, m: *Matches,
+    source: str, cursor: i64, kernel: bool, comptime list: fn(str, str, i64, [var]Entry) -> i64) {
+    if cursor < 0 || cursor > source.len { return }
+    if kernel && (cursor == source.len || source[cursor] == 34) {
+        let path = bindings.path_context(source[..cursor])
+        let at = path.start
+        if at >= 0 && at <= cursor {
+            extend(l, m, paths(mem, m, source[at..cursor], true, path.directory, list))
+            return
+        }
+    }
+    let edit = completion.prompt(files, source, cursor)
+    m.hint = edit.hint
+    m.truncated = edit.truncated
+    if edit.insert.len == 0 && edit.skip == 0 {
+        for i, name in edit.names {
+            if i >= m.items.len { break }
+            m.items[i] = Entry { name, directory: false }
+            m.count += 1
+        }
+    }
+    if edit.indent {
+        let spaces: str = "    "
+        line.insert(l, spaces[..4 - (l.cursor & 3)]);
+        return
+    }
+    if !cells.printable(edit.insert) { m.hint = "Only ASCII and Hangul can be entered here."; return }
+    if !line.insert(l, edit.insert) { m.hint = "Line full."; return }
+    l.cursor += edit.skip
+}
+
+// Candidate names, signatures and imported text live until mem is reset.
+pub fn complete(mem: *Arena, s: *session.Session, l: *line.Line, m: *Matches) {
+    let page = alloc_one(catalog.Page, mem)
+    complete_with(mem, "/lib/", s, l, m,
+        fn(path, prefix, offset, entries) => catalog.list(page, path, prefix, offset, entries))
+}

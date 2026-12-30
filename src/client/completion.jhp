@@ -1,5 +1,6 @@
-// One Tab request owns its names, hints and imported source in the
-// caller's arena. Nothing borrowed from the editor survives the call.
+// One request owns its names, hints and imported source in the caller's
+// arena. A shell may check several live names and then complete a line
+// using the same import budget and files.
 import std.arena { Arena, alloc_one, alloc_slice }
 import std.directory { Dir, open_dir, next_file, close_dir }
 import std.file as file
@@ -13,15 +14,15 @@ const MAX_PATH = 4096
 
 struct Module { path: str, source: str }
 
-struct Lookup {
-    mem: *Arena
-    parent: str
-    library: str
-    // std.repl visits at most 16 modules, trying a target sibling first.
-    cache: [32]Module
-    count: i64
-    remaining: i64
-    truncated: bool
+pub struct Lookup {
+    private mem: *Arena
+    private parent: str
+    private library: str
+    // One full traversal can visit 16 modules, trying a target sibling first.
+    private cache: [32]Module
+    private count: i64
+    private remaining: i64
+    private truncated: bool
 }
 
 fn joined(mem: *Arena, base: str, leaf: str) -> *u8 {
@@ -43,18 +44,19 @@ fn read(l: *Lookup, path: *u8) -> str {
 
 fn load(l: *Lookup, name: str) -> str {
     if name.len == 0 || l.truncated { return "" }
+    let n = l.count
+    if n < 0 || n > l.cache.len { l.truncated = true; return "" }
+    for i in 0..n {
+        let old = l.cache[i]
+        if old.path == name { return old.source }
+    }
+    if n == l.cache.len { l.truncated = true; return "" }
     let path = if name[0] == '@' { joined(l.mem, l.library, name[1..]) }
         else { joined(l.mem, if name[0] == '/' { "" } else { l.parent }, name) }
     if path == null { l.truncated = true; return "" }
-    let full = str(path)
-    let n = l.count
-    if n < 0 || n >= l.cache.len { l.truncated = true; return "" }
-    for i in 0..n {
-        let old = l.cache[i]
-        if old.path == full { return old.source }
-    }
     let source = read(l, path)
-    l.cache[n] = Module { path: full, source }
+    // A path can borrow a scanner's local buffer or a reusable preview.
+    l.cache[n] = Module { path: str(clone(u8, l.mem, name)), source }
     l.count += 1
     source
 }
@@ -83,17 +85,38 @@ fn list(l: *Lookup, root: str, names: [var]str) -> i64 {
     if close_dir(dir) == 0 { count } else { -1 }
 }
 
-// A staged library tree can be queried on the host before packing it.
-// library is a directory prefix, including the trailing slash.
-pub fn code_in(mem: *Arena, library: str, path: str, source: str, cursor: i64) -> repl.Completion {
+// library is a directory prefix including the trailing slash. A shell
+// query supplies an empty file path to resolve imports from its cwd.
+pub fn lookup(mem: *Arena, library: str, path: str) -> *Lookup {
     let l = alloc_one(Lookup, mem)
     l.mem = mem
     l.library = library
     l.remaining = MAX_BYTES
     for i, ch in path { if ch == '/' { l.parent = path[..i + 1] } }
+    l
+}
+
+// Session.lookup supplies the user's scope followed by the name in
+// question. A partial result cannot establish that a binding is free.
+pub fn declared(l: *Lookup, source: str, name: str) -> bool {
+    if source.len == 0 { return true }
+    var names = zeroed([128]str)
+    let edit = repl.complete(source, source.len, names[..], "jihoox",
+        fn file => load(l, file), fn(root, dst) => -1)
+    for found in edit.names { if found == name { return true } }
+    l.truncated || edit.truncated
+}
+
+fn complete(l: *Lookup, source: str, cursor: i64, interactive: bool) -> repl.Completion {
+    let mem = l.mem
     let names = alloc_slice(str, mem, 128)
-    var edit = repl.complete(source, cursor, names, "jihoox",
-        fn name => load(l, name), fn(root, dst) => list(l, root, dst))
+    var edit = if interactive {
+        repl.complete_prompt(source, cursor, names, "jihoox",
+            fn name => load(l, name), fn(root, dst) => list(l, root, dst))
+    } else {
+        repl.complete(source, cursor, names, "jihoox",
+            fn name => load(l, name), fn(root, dst) => list(l, root, dst))
+    }
     // The compiler can return slices of the open file. Keep them stable
     // while the caller edits that very same buffer or pages the choices.
     for i, name in edit.names {
@@ -109,6 +132,15 @@ pub fn code_in(mem: *Arena, library: str, path: str, source: str, cursor: i64) -
         if edit.hint.len != 0 { edit.hint = str(clone(u8, mem, edit.hint)) }
     }
     edit
+}
+
+pub fn prompt(l: *Lookup, source: str, cursor: i64) -> repl.Completion {
+    complete(l, source, cursor, true)
+}
+
+// A staged library tree can be queried on the host before packing it.
+pub fn code_in(mem: *Arena, library: str, path: str, source: str, cursor: i64) -> repl.Completion {
+    complete(lookup(mem, library, path), source, cursor, false)
 }
 
 pub fn code(mem: *Arena, path: str, source: str, cursor: i64) -> repl.Completion {
