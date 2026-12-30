@@ -1,0 +1,30 @@
+import "../abi/jihoox.jhp" { ImageInfo, SERVICES }
+import "../abi/jx.jhp" as jx
+import "elf.jhp" as elf
+
+// :inspect and compiled programs see the same description. Parsing a
+// file neither maps pages nor grants any of the declared services.
+pub fn describe(bytes: []u8) -> ImageInfo {
+    let image = jx.inspect(bytes)
+    if image.entry != 0 {
+        return ImageInfo { version: jx.VERSION, kind: image.kind, entry: image.entry,
+            services: image.services, initialized: image.data.size, memory: image.data.memory,
+            literals: image.literals.size, text: image.text.size, debug: image.debug.len }
+    }
+    var info = zeroed(ImageInfo)
+    var old = elf.inspect(bytes)
+    if old.entry == 0 { return info }
+    info.entry = old.entry
+    info.kind = jx.CUSTOM
+    info.services = SERVICES
+    for i in 0..old.count {
+        let seg = elf.segment(&old, i)
+        if seg.kind != 1 { continue }
+        if (seg.flags & 1) != 0 { info.text += seg.size }
+        else if (seg.flags & 2) != 0 {
+            info.initialized += seg.size
+            info.memory += seg.memory
+        } else { info.literals += seg.size }
+    }
+    info
+}

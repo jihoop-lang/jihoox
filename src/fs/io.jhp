@@ -15,7 +15,7 @@ fn handle(p: *Process, fd: i64) -> *Handle {
     &p.handles[fd]
 }
 
-// jihoop run writes an ELF to an unnamed file, then executes that fd.
+// jihoop run writes an image to an unnamed file, then executes that fd.
 // No directory entry is ever published. The last reference owns its bytes.
 fn memfd(p: *Process, address: i64, flags: i64) -> i64 {
     if flags != 0 && flags != 1 { return -22 } // MFD_CLOEXEC
@@ -141,15 +141,21 @@ fn write(p: *Process, h: *Handle, fd: i64, address: i64, count: i64) -> i64 {
     count
 }
 
-fn seek(p: *Process, h: *Handle, offset: i64, origin: i64) -> i64 {
+fn seek(p: *Process, h: *Handle, offset: i64, origin: i64, elf: bool) -> i64 {
     if h == null { return -9 }
     if h.node == &p.volume.console { return -29 }
     if origin < 0 || origin > 2 { return -22 }
-    let base = if origin == 1 { *cursor(h) } else if origin == 2 { h.node.len } else { 0 }
+    let pos = cursor(h)
+    let skip_dots = !elf && directory(h.node)
+    let current = if skip_dots { child_index(*pos) } else { *pos }
+    if origin == 1 && offset == 0 { return current }
+    let base = if origin == 1 { current } else if origin == 2 { h.node.len } else { 0 }
     if offset < -base { return -22 }
-    if offset > FILE_MAX - base { return -27 }
-    *cursor(h) = base + offset
-    base + offset
+    let limit = if skip_dots { FILE_MAX - DOT_ENTRIES } else { FILE_MAX }
+    if offset > limit - base { return -27 }
+    let next = base + offset
+    *pos = if skip_dots && next > 0 { next + DOT_ENTRIES } else { next }
+    next
 }
 
 // The destination must be vacant. Console streams have no seek offset.

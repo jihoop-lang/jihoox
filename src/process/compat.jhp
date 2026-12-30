@@ -1,0 +1,30 @@
+// Static ELF programs enter with Linux register conventions. Only that
+// loader selects this translation. Unknown numbers are passed to fs.call
+// in their original form, never interpreted as native operations.
+import libjihoop.numbers as linux
+import "../abi/jihoox.jhp" as jx
+
+pub fn operation(nr: i64) -> i64 {
+    if nr == linux.LINUX_NR_EXIT_GROUP { return jx.NR_EXIT_GROUP }
+    if nr == linux.LINUX_NR_EXIT { return jx.NR_EXIT }
+    if nr == linux.LINUX_NR_GETPID { return jx.NR_GETPID }
+    if nr == linux.LINUX_NR_GETPPID { return jx.NR_GETPPID }
+    if nr == linux.LINUX_NR_GETTID { return jx.NR_GETTID }
+    if nr == linux.LINUX_NR_GETCPU { return jx.NR_GETCPU }
+    if nr == linux.LINUX_NR_SCHED_GETAFFINITY { return jx.NR_CPU_COUNT }
+    if nr == linux.LINUX_NR_WAIT4 { return jx.NR_WAIT }
+    if nr == linux.LINUX_NR_KILL { return jx.NR_CANCEL }
+    if nr == linux.LINUX_NR_CLONE { return jx.NR_CLONE }
+    if nr == linux.LINUX_NR_FUTEX { return jx.NR_PARK }
+    if nr == linux.LINUX_NR_PPOLL { return jx.NR_POLL }
+    if nr == linux.LINUX_NR_MMAP { return jx.NR_RESERVE }
+    if nr == linux.LINUX_NR_MUNMAP { return jx.NR_MUNMAP }
+    if nr == linux.LINUX_NR_MPROTECT { return jx.NR_MPROTECT }
+    if nr == linux.LINUX_NR_EXECVEAT { return jx.NR_REPLACE }
+    if nr == linux.LINUX_NR_CLOCK_GETTIME { return jx.NR_CLOCK }
+    if nr == linux.LINUX_NR_READ { return jx.NR_READ }
+    if nr == linux.LINUX_NR_IOCTL { return jx.NR_IOCTL }
+    // Jihoop 0.28 used the native spawn extension in ELF executables.
+    if nr == jx.NR_SPAWN { return nr }
+    -1
+}

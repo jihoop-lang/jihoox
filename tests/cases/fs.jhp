@@ -3,8 +3,10 @@ import std.build { Context, cd, mkdir, read, write, jihoop, entries }
 import std.bytes { copy_into }
 import std.slice { clone }
 import std.testing { expect, expect_equal, expect_command, exact, fail }
+import libjihoop.file { FileInfo, OS_DIRECTORY, OS_REGULAR }
 import libjihoop.numbers as linux
 import libjihoop.poll { poll_fd, poll_events, POLLIN, POLLOUT, POLLNVAL }
+import "../../src/abi/jihoox.jhp" as jx
 import "../../src/fs/archive.jhp" as archive
 import "../../src/fs/bounds.jhp" { bounded_end }
 import "../../src/fs/ramfs.jhp" as fs
@@ -170,6 +172,143 @@ fn read_fd(g: *Guest, fd: i64, n: i64) -> i64 {
 
 fn write_fd(g: *Guest, fd: i64, data: str) -> i64 {
     fs.call(&g.p, linux.LINUX_NR_WRITE, fd, path(g, data), data.len, 0, 0)
+}
+
+// Both native lookups fill one FileInfo and leave the caller's record intact on error.
+pub fn test_native_info(ctx: *Context) {
+    let g = guest(ctx)
+    let p = &g.p
+    defer fs.finish(p)
+    let dir = fs.native(p, jx.NR_OPENAT, -100, path(g, "/examples"), 0x200000, 0, 0)
+    let name = path(g, "hello.jhp")
+    let fd = fs.native(p, jx.NR_OPENAT, dir, name, 0, 0, 0)
+    expect_equal(dir, 3)
+    expect_equal(fd, 4)
+    let address = g.out + 4096 - size_of(FileInfo)
+    let info = address as *FileInfo
+    expect_equal(fs.native(p, jx.NR_FSTAT, dir, address, 0, 0, 0), 0)
+    expect_equal(info.kind, OS_DIRECTORY)
+    expect_equal(fs.native(p, jx.NR_NEWFSTATAT, dir, name, address, 0x100, 0), 0)
+    expect_equal(info.status, 0)
+    expect_equal(info.device, 1)
+    expect_equal(info.kind, OS_REGULAR)
+    expect_equal(info.mode, OS_REGULAR | 0o644)
+    expect_equal(info.size, 5)
+    expect_equal(info.links, 1)
+    let inode = info.inode
+    expect(inode > 0)
+    expect_equal(fs.native(p, jx.NR_NEWFSTATAT, dir, name, address, 1, 0), -22)
+    expect_equal(fs.native(p, jx.NR_FSTAT, dir, address + 1, 0, 0, 0), -14)
+    expect_equal(fs.native(p, jx.NR_FSTAT, -1, address, 0, 0, 0), -9)
+    expect_equal(fs.native(p, linux.LINUX_NR_FSTAT, dir, address, 0, 0, 0), -38)
+    expect_equal(fs.call(p, jx.NR_FSTAT, dir, address, 0, 0, 0), -38)
+    expect_equal(info.inode, inode)
+    expect_equal(fs.native(p, jx.NR_UNLINKAT, dir, name, 0, 0, 0), 0)
+    expect_equal(fs.native(p, jx.NR_NEWFSTATAT, dir, name, address, 0, 0), -2)
+    expect_equal(fs.native(p, jx.NR_FSTAT, fd, address, 0, 0, 0), 0)
+    expect_equal(info.inode, inode)
+    expect_equal(info.links, 0)
+    expect_equal(fs.native(p, jx.NR_READ, fd, g.out, 8, 0, 0), 5)
+    expect_equal(str(g.mem[4096..4101]), "hello")
+}
+
+// NEXT skips dot names, preserves the shared cursor on faults and fits a 255-byte name.
+pub fn test_native_next(ctx: *Context) {
+    let g = guest(ctx)
+    let p = &g.p
+    defer fs.finish(p)
+    expect_equal(fs.native(p, jx.NR_MKDIRAT, -100, path(g, "work"), 0o755, 0, 0), 0)
+    let dir = fs.native(p, jx.NR_OPENAT, -100, path(g, "work"), 0, 0, 0)
+    expect_equal(fs.native(p, jx.NR_NEXT, dir, g.out, 0, 0, 0), 0)
+    var name = zeroed([255]u8)
+    for i in 0..name.len { name[i] = 'n' }
+    let fd = fs.native(p, jx.NR_OPENAT, dir, path(g, str(name[..])), 0x42, 0o600, 0)
+    expect_equal(fs.native(p, jx.NR_NEXT, fd, g.out, 0, 0, 0), -20)
+    expect_equal(fs.native(p, jx.NR_NEXT, -1, g.out, 0, 0, 0), -9)
+    expect_equal(fs.native(p, jx.NR_MKDIRAT, dir, path(g, "자료"), 0o755, 0, 0), 0)
+    let second = fs.native(p, jx.NR_FCNTL, dir, 0, 10, 0, 0)
+    expect_equal(second, 10)
+    let address = g.out + 4096 - size_of(jx.DirectoryEntry)
+    let row = address as *jx.DirectoryEntry
+    expect_equal(fs.native(p, jx.NR_NEXT, dir, address + 1, 0, 0, 0), -14)
+    expect_equal(fs.native(p, jx.NR_NEXT, dir, g.out - 1, 0, 0, 0), -14)
+    expect_equal(fs.native(p, jx.NR_NEXT, dir, address, 0, 0, 0), 1)
+    expect_equal(row.kind, OS_DIRECTORY)
+    expect_equal(row.length, 6)
+    expect_equal(str(row.name[..6]), "자료")
+    expect_equal(fs.native(p, jx.NR_NEXT, second, address, 0, 0, 0), 1)
+    expect_equal(row.kind, OS_REGULAR)
+    expect_equal(row.length, name.len)
+    expect_equal(str(row.name[..255]), str(name[..]))
+    expect_equal(row.name[255], 0)
+    expect_equal(fs.native(p, jx.NR_FSTAT, fd, g.out, 0, 0, 0), 0)
+    expect_equal(row.inode, (g.out as *FileInfo).inode)
+    expect_equal(fs.native(p, jx.NR_NEXT, dir, address, 0, 0, 0), 0)
+    expect_equal(fs.native(p, jx.NR_LSEEK, second, 0, 0, 0, 0), 0)
+    expect_equal(fs.native(p, jx.NR_NEXT, dir, address, 0, 0, 0), 1)
+    expect_equal(row.kind, OS_DIRECTORY)
+    expect_equal(row.name[6], 0)
+}
+
+// Inherited directories keep their place when the next reader uses a different ABI.
+pub fn test_native_cursor(ctx: *Context) {
+    let g = guest(ctx)
+    let p = &g.p
+    defer fs.finish(p)
+    let dir = open(g, "/examples", linux.LINUX_O_DIRECTORY)
+    let getdents = linux.LINUX_NR_GETDENTS64
+    expect_equal(fs.call(p, getdents, dir, g.out, 48, 0, 0), 48)
+    expect_equal(fs.native(p, jx.NR_LSEEK, dir, 0, 1, 0, 0), 0)
+    expect_equal(fs.call(p, linux.LINUX_NR_LSEEK, dir, 0, 1, 0, 0), 2)
+    expect_equal(fs.native(p, jx.NR_NEXT, dir, g.out, 0, 0, 0), 1)
+    let first = (g.out as *jx.DirectoryEntry).inode
+    expect_equal(fs.native(p, jx.NR_LSEEK, dir, 0, 1, 0, 0), 1)
+    expect_equal(fs.call(p, getdents, dir, g.out, 256, 0, 0), 32)
+    let last = *(g.out as *i64)
+    expect(first != last)
+    expect_equal(fs.native(p, jx.NR_NEXT, dir, g.out, 0, 0, 0), 0)
+    expect_equal(fs.native(p, jx.NR_LSEEK, dir, -1, 1, 0, 0), 1)
+    expect_equal(fs.native(p, jx.NR_NEXT, dir, g.out, 0, 0, 0), 1)
+    expect_equal((g.out as *jx.DirectoryEntry).inode, last)
+    expect_equal(fs.call(p, linux.LINUX_NR_LSEEK, dir, 0, 1, 0, 0), 4)
+}
+
+// PATH follows renames and returns complete names without the ELF procfs aliases.
+pub fn test_native_path(ctx: *Context) {
+    let g = guest(ctx)
+    let p = &g.p
+    defer fs.finish(p)
+    let dir = fs.native(p, jx.NR_OPENAT, -100, path(g, "//lib/../examples/."), 0x200000, 0, 0)
+    expect_equal(dir, 3)
+    expect_equal(fs.native(p, jx.NR_NEXT, dir, g.out, 0, 0, 0), -9)
+    g.mem[4096] = '!'
+    expect_equal(fs.native(p, jx.NR_PATH, dir, g.out, 9, 0, 0), -34)
+    expect_equal(g.mem[4096], '!')
+    expect_equal(fs.native(p, jx.NR_PATH, dir, g.out + 4087, 10, 0, 0), -14)
+    expect_equal(fs.native(p, jx.NR_PATH, dir, g.out, 10, 0, 0), 9)
+    expect_equal(str(g.mem[4096..4106]), "/examples\0")
+    expect_equal(fs.native(p, jx.NR_PATH, -1, g.out, 12, 0, 0), 11)
+    expect_equal(str(g.mem[4096..4108]), "/bin/jihoop\0")
+    for link in ["/proc/self/exe", "/proc/self/fd/3"] {
+        expect_equal(fs.native(p, jx.NR_READLINKAT, -100, path(g, link), g.out, 64, 0), -2)
+    }
+    let name = path(g, "hello.jhp")
+    let fd = fs.native(p, jx.NR_OPENAT, dir, name, 0, 0, 0)
+    expect_equal(fs.native(p, jx.NR_READLINKAT, dir, name, g.out, 64, 0), -22)
+    let dest = put(g, 128, "/new")
+    expect_equal(fs.native(p, jx.NR_RENAMEAT, dir, name, -100, dest, 0), 0)
+    expect_equal(fs.native(p, jx.NR_PATH, fd, g.out, 64, 0, 0), 4)
+    expect_equal(str(g.mem[4096..4101]), "/new\0")
+    expect_equal(fs.native(p, jx.NR_UNLINKAT, -100, dest, 0, 0, 0), 0)
+    expect_equal(fs.native(p, jx.NR_PATH, fd, g.out, 64, 0, 0), -2)
+    expect_equal(fs.native(p, jx.NR_CLOSE, fd, 0, 0, 0, 0), 0)
+    expect_equal(fs.native(p, jx.NR_PATH, fd, g.out, 64, 0, 0), -9)
+    expect_equal(fs.native(p, jx.NR_PATH, 1, g.out, 64, 0, 0), -2)
+    let temp = fs.native(p, jx.NR_MEMFD_CREATE, path(g, "code"), 1, 0, 0, 0)
+    expect_equal(fs.native(p, jx.NR_PATH, temp, g.out, 64, 0, 0), -2)
+    expect_equal(fs.native(p, jx.NR_WRITE, temp, path(g, "JX"), 2, 0, 0), 2)
+    expect(fs.exec_fd(p, temp))
+    expect_equal(fs.native(p, jx.NR_PATH, -1, g.out, 64, 0, 0), -2)
 }
 
 // A short console listing keeps the first names in byte order and reports the full count.
@@ -516,6 +655,25 @@ pub fn test_inherit_failure(ctx: *Context) {
     expect_equal(fs.inherit(&child, &g.p, exe, cwd, [0, 1, 64]), -9)
     expect_equal(fs.inherit(&child, &g.p, path(g, "jihoop"), dir, stdio), 0)
     fs.finish(&child)
+}
+
+// Native paths use their byte counts, resolve relative to the child's
+// directory and can inherit the parent's working directory.
+pub fn test_inherit_path(ctx: *Context) {
+    let g = guest(ctx)
+    defer fs.finish(&g.p)
+    var child = zeroed(fs.Process)
+    let streams = [0, 1, 2]
+    expect_equal(fs.inherit_path(&child, &g.p, "", "/bin", streams), -2)
+    expect_equal(fs.inherit_path(&child, &g.p, "jihoop", "/bin/jihoop", streams), -20)
+    expect_equal(fs.inherit_path(&child, &g.p, "jihoop", "/bin", [0, 1, -1]), -9)
+    let name: str = "jihoop/extra"
+    expect_equal(fs.inherit_path(&child, &g.p, name[..6], "/bin", streams), 0)
+    defer fs.finish(&child)
+    var nested = zeroed(fs.Process)
+    expect_equal(fs.inherit_path(&nested, &child, "jihoop", "", streams), 0)
+    defer fs.finish(&nested)
+    expect_equal(str(fs.program_bytes(&nested)), "Jihoop\0x64")
 }
 
 // F_DUPFD_CLOEXEC honors the minimum slot and keeps descriptor flags independent.

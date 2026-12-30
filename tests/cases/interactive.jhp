@@ -121,7 +121,11 @@ fn exercise(ctx: *Context, vm: *Session, devices: media.Devices) -> bool {
         }
     }
     if devices == media.UsbSerial { return console(ctx, vm) }
+    // A lone p has multiple candidates. The next letter narrows the
+    // common prefix to print. A literal Tab here would change the program.
     if !keys(ctx, vm, [
+            ["p", "p"], ["tab", "println"], ["r", "r"], ["tab", "int"],
+            ["shift-9", "("], ["4", "4"], ["2", "2"], ["shift-0", ")"], ["ret", "\n42\njihoox> "],
             ["6", "6"], ["shift-8", "*"], ["8", "8"],
             ["backspace", "\x08 \x08"], ["7", "7"], ["ret", "\n42\n"],
             ["up", "6*7"], ["ret", "\n42\n"],

@@ -23,7 +23,8 @@ pub fn confirm(text: str) -> bool {
 }
 
 pub fn file_arg(name: str) -> bool {
-    name == ":edit" || name == ":run" || name == ":load" || name == ":save" || name == ":ls" || name == ":cat"
+    name == ":edit" || name == ":run" || name == ":load" || name == ":save" ||
+        name == ":ls" || name == ":cat" || name == ":inspect"
 }
 
 pub fn pid_command(name: str) -> bool {
@@ -55,7 +56,7 @@ fn candidates(disk: *fs.Volume, m: *Matches, text: str) -> str {
     m.count = 0
     if cmd.name.len == input.len {
         let names = [":begin", ":bg", ":cancel", ":cat", ":clear", ":edit", ":end", ":fg", ":files",
-            ":hello", ":help", ":jobs", ":kernel", ":kill", ":load", ":log", ":ls", ":output",
+            ":hello", ":help", ":inspect", ":jobs", ":kernel", ":kill", ":load", ":log", ":ls", ":output",
             ":reset", ":run", ":save", ":show", ":shutdown", ":system", ":type", ":undo", ":version", ":wait"]
         for name in names {
             let i = m.count

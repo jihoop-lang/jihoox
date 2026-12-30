@@ -1,7 +1,6 @@
 // A process owns an address space and file table shared by all of its
-// threads. Jihoox and compatible static x86-64 Linux images use the
-// same ELF loader. Scheduling and child lifetime belong to the kernel.
-import libjihoop.numbers as linux
+// threads. Only the loader can select its ABI and grant services.
+import "../abi/jihoox.jhp" as jx
 import libjihoop.termios as term
 import "../arch/x86_64/cpu.jhp" as cpu
 import "../arch/x86_64/trap.jhp" as trap
@@ -16,10 +15,12 @@ import "../kernel/tty.jhp" as tty
 import "../drivers/framebuffer.jhp" as fb
 import "../drivers/keys.jhp" as keys
 import "loader.jhp" as loader
-import "stack.jhp" { MAX_WORDS }
+import "request.jhp" as request
 
 pub struct Process {
     pid: i64
+    legacy: bool
+    services: i64
     parent: i64
     group: i64
     threads: i64
@@ -112,8 +113,11 @@ pub fn launch(p: *Process, kernel: *vm.Space, volume: *fs.Volume, log: *Log,
     if argv.len < 1 { return null }
     let file = fs.file(volume, argv[0])
     *p = zeroed(Process)
-    let start = loader.prepare(&p.space, kernel, file, argv, ["PATH=/bin", "HOME=/", "TMPDIR=/tmp", "LC_ALL=C"])
+    let start = loader.prepare(&p.space, kernel, file, argv,
+        ["PATH=/bin", "HOME=/", "TMPDIR=/tmp", "LC_ALL=C"], jx.SERVICES)
     if start.pc == 0 { return null }
+    p.legacy = start.legacy
+    p.services = start.services
     fs.init(&p.files, volume, argv[0])
     initialize(p, kernel, log, keyboard, pid)
     p.parent = 1
@@ -129,57 +133,38 @@ pub fn reap(p: *Process) {
     if !vm.destroy(&p.space) { panic(p.log, "Invalid process page ownership") }
 }
 
-// Validate argv and envp in the old address space. Strings can intersect
-// more than one user page, so validate the next page only when needed.
-fn words(s: *vm.Space, vector: i64, dest: [var]str) -> i64 {
-    if vector == 0 { return 0 }
-    if !regions.window(vector, 8) { return -14 }
-    var remaining = regions.PAGE
-    for i in 0..dest.len + 1 {
-        let at = vector + i * 8
-        if !vm.access(s, at, 8, false) { return -14 }
-        let base = *(at as *i64)
-        if base == 0 { return i }
-        if i >= dest.len { return -7 }
-        var n = 0
-        while true {
-            if n >= remaining { return -7 }
-            if (n == 0 || ((base + n) & 4095) == 0) && !vm.access(s, base + n, 1, false) {
-                return -14
-            }
-            if (base as *u8)[n] == 0 { break }
-            n += 1
-        }
-        if n < 0 || n > regions.PAGE { return -7 }
-        dest[i] = str(slice_from(base as *u8, n))
-        remaining -= n + 1
-    }
-    -7
+fn memory(p: *Process) -> request.Memory {
+    request.Memory { context: p as *u8, access: allowed }
 }
 
 // Copy arguments and descriptors while the parent's pages are active.
-// Until the whole ELF and initial stack are ready there is no child PID
+// Until the image and initial stack are ready there is no child PID
 // for a waiter to observe. Every failure releases inherited handles.
-pub fn spawn(p: *Process, parent: *Process, pid: i64, f: *trap.Frame, top: i64, group: bool) -> i64 {
-    var argv = zeroed([MAX_WORDS]str)
-    var env = zeroed([MAX_WORDS]str)
-    let argc = words(&parent.space, f.rsi, argv[..])
-    if argc < 0 { return argc }
-    if argc < 1 || argc > argv.len { return -22 }
-    let count = words(&parent.space, f.rdx, env[..])
-    if count < 0 { return count }
-    if count > env.len { return -7 }
-    if !vm.access(&parent.space, f.r8, 24, false) { return -14 }
-    let streams = *(f.r8 as *[3]i64)
+pub fn spawn(p: *Process, parent: *Process, pid: i64, f: *trap.Frame, top: i64) -> i64 {
+    var words = zeroed(request.Words)
+    var job = zeroed(request.Start)
+    if parent.legacy {
+        let status = request.legacy(memory(parent), f.rsi, f.rdx, &words)
+        if status != 0 { return status }
+        if !vm.access(&parent.space, f.r8, size_of([3]i64), false) { return -14 }
+        job.streams = *(f.r8 as *[3]i64)
+        job.group = f.r9 == jx.SPAWN_GROUP
+    } else {
+        let status = request.spawn(memory(parent), f.rdi, &job, &words)
+        if status != 0 { return status }
+    }
     *p = zeroed(Process)
-    let status = fs.inherit(&p.files, &parent.files, f.rdi, f.r10, streams)
+    let status = if parent.legacy { fs.inherit(&p.files, &parent.files, f.rdi, f.r10, job.streams) }
+    else { fs.inherit_path(&p.files, &parent.files, job.path, job.cwd, job.streams) }
     if status != 0 { return status }
     let file = fs.program_bytes(&p.files)
-    let start = loader.prepare(&p.space, parent.kernel, file, argv[..argc], env[..count])
-    if start.pc == 0 { fs.finish(&p.files); return -8 }
+    let start = loader.prepare(&p.space, parent.kernel, file, words.argv, words.env, parent.services)
+    if start.pc == 0 { fs.finish(&p.files); return start.error }
+    p.legacy = start.legacy
+    p.services = start.services
     initialize(p, parent.kernel, parent.log, parent.stdin.keyboard, pid)
     p.parent = parent.pid
-    p.group = if group { pid } else { parent.group }
+    p.group = if job.group { pid } else { parent.group }
     p.transcript = parent.transcript
     trap.new_frame(top, start.pc, start.sp, true);
     pid
@@ -187,58 +172,61 @@ pub fn spawn(p: *Process, parent: *Process, pid: i64, f: *trap.Frame, top: i64, 
 
 fn replace(p: *Process, f: *trap.Frame) -> i64 {
     if p.threads != 1 { return -16 }
-    if f.r8 != 4096 { return -22 } // AT_EMPTY_PATH
-    if !vm.access(&p.space, f.rsi, 1, false) { return -14 }
-    if *(f.rsi as *u8) != 0 { return -2 }
+    if p.legacy {
+        if f.r8 != 4096 { return -22 } // AT_EMPTY_PATH
+        if !vm.access(&p.space, f.rsi, 1, false) { return -14 }
+        if *(f.rsi as *u8) != 0 { return -2 }
+    }
     let file = fs.executable(&p.files, f.rdi)
     if file.len == 0 { return -13 }
-    var argv = zeroed([MAX_WORDS]str)
-    var env = zeroed([MAX_WORDS]str)
-    let argc = words(&p.space, f.rdx, argv[..])
-    if argc < 0 { return argc }
-    if argc < 1 || argc > argv.len { return -22 }
-    let count = words(&p.space, f.r10, env[..])
-    if count < 0 { return count }
-    if count > env.len { return -7 }
+    var words = zeroed(request.Words)
+    let status = if p.legacy { request.legacy(memory(p), f.rdx, f.r10, &words) }
+    else { request.arguments(memory(p), f.rsi, &words) }
+    if status != 0 { return status }
     var next = zeroed(vm.Space)
-    let start = loader.prepare(&next, p.kernel, file, argv[..argc], env[..count])
-    if start.pc == 0 { return -8 }
+    let start = loader.prepare(&next, p.kernel, file, words.argv, words.env, p.services)
+    if start.pc == 0 { return start.error }
     if !fs.exec_fd(&p.files, f.rdi) { vm.destroy(&next); return -9 }
     cpu.activate(vm.root_for(&next, trap.index()))
     p.faults += p.space.faults
     if !vm.destroy(&p.space) { panic(p.log, "Invalid exec page ownership") }
     p.space = next
+    p.legacy = start.legacy
+    p.services = start.services
     p.replaced = true
     trap.new_frame(f as i64 + size_of(trap.Frame), start.pc, start.sp, true);
     0
 }
 
-pub fn service(p: *Process, f: *trap.Frame, ticks: i64, unix_start: i64) -> i64 {
-    let nr = f.rax
+pub fn service(p: *Process, f: *trap.Frame, nr: i64, ticks: i64, unix_start: i64) -> i64 {
     let a = f.rdi
     let b = f.rsi
     let c = f.rdx
     let d = f.r10
     let e = f.r8
-    if nr == linux.LINUX_NR_GETPID { return p.pid }
-    if nr == linux.LINUX_NR_IOCTL && fs.is_console(&p.files, a) { return ioctl(p, a, b, c) }
-    if nr == linux.LINUX_NR_GETPPID { return p.parent }
-    if nr == linux.LINUX_NR_MMAP {
+    if nr == jx.NR_SERVICES { return p.services }
+    if nr == jx.NR_GETPID { return p.pid }
+    if nr == jx.NR_IOCTL && fs.is_console(&p.files, a) { return ioctl(p, a, b, c) }
+    if nr == jx.NR_GETPPID { return p.parent }
+    if nr == jx.NR_RESERVE {
+        if !p.legacy { return regions.reserve(&p.space.anonymous, a) }
         // Private, anonymous, read/write. No fixed or executable mappings.
         if a != 0 || c != 3 || d != 0x22 || e != -1 || f.r9 != 0 { return -22 }
         return regions.reserve(&p.space.anonymous, b)
     }
-    if nr == linux.LINUX_NR_MPROTECT { return vm.protect(&p.space, a, b, c) }
-    if nr == linux.LINUX_NR_MUNMAP { return vm.unmap(&p.space, a, b) }
-    if nr == linux.LINUX_NR_EXECVEAT { return replace(p, f) }
-    if nr == linux.LINUX_NR_CLOCK_GETTIME {
+    if nr == jx.NR_MPROTECT { return vm.protect(&p.space, a, b, c) }
+    if nr == jx.NR_MUNMAP { return vm.unmap(&p.space, a, b) }
+    if nr == jx.NR_REPLACE { return replace(p, f) }
+    if nr == jx.NR_CLOCK {
+        if !p.legacy { return time.clock_ns(ticks, unix_start, a) }
         if !vm.access(&p.space, b, 16, true) { return -14 }
         return time.clock(ticks, unix_start, a, b as *i64)
     }
-    let value = fs.call(&p.files, nr, a, b, c, d, e)
+    if !p.legacy { return fs.native(&p.files, nr, a, b, c, d, e) }
+    let value = fs.call(&p.files, f.rax, a, b, c, d, e)
     if value == -38 && attached(p) {
         write(p.log, "Unsupported system call ")
-        number(p.log, nr)
+        number(p.log, f.rax)
         write(p.log, "\n")
     }
     value

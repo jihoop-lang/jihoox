@@ -2,6 +2,7 @@ import std.testing { expect, expect_equal }
 import std.task { Context, jihoop, read }
 import std.slice { clone }
 import "../../src/process/elf.jhp" as elf
+import "../../src/process/inspect.jhp" { describe }
 import "../../src/process/stack.jhp" as stack
 import "../../src/memory/regions.jhp" as memory
 
@@ -16,6 +17,8 @@ fn fixture(ctx: *Context) -> [var]u8 {
 pub fn test_image(ctx: *Context) {
     let data = fixture(ctx)
     var loaded = elf.inspect(data)
+    let info = describe(data)
+    expect(info.version == 0 && info.entry == loaded.entry && info.text > 0)
     expect(loaded.entry >= memory.IMAGE && loaded.entry < memory.LIMIT)
     expect_equal(loaded.count, 3)
     let text = elf.segment(&loaded, 1)

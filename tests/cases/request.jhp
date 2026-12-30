@@ -1,0 +1,180 @@
+import std.bytes { copy_into }
+import std.testing { expect, expect_equal }
+import "../../src/abi/jihoox.jhp" as jx
+import "../../src/process/request.jhp" as request
+import "../../src/process/stack.jhp" as stack
+
+// The only readable memory belongs to this caller. Keep the text last
+// so a slice can end exactly at the mapping boundary.
+struct Caller {
+    start: jx.Start
+    args: [63]str
+    env: [64]str
+    vectors: [6]i64
+    data: [8192]u8
+}
+
+fn access(context: *u8, address: i64, n: i64, write: bool) -> bool {
+    let low = context as i64
+    !write && address >= low && n > 0 && address <= low + size_of(Caller) - n
+}
+
+fn memory(c: *Caller) -> request.Memory {
+    request.Memory { context: c as *u8, access: access }
+}
+
+fn init(c: *Caller) {
+    expect(copy_into(c.data[..], "run/binnametwo words"))
+    expect(copy_into(c.data[8189..], "A=1"))
+    c.args[0] = str(c.data[11..20])
+    c.args[1] = ""
+    c.env[0] = str(c.data[8189..])
+    c.start = jx.Start {
+        path: str(c.data[..3]), cwd: str(c.data[3..7]),
+        words: jx.Arguments { program: str(c.data[7..11]), args: c.args[..2], environment: c.env[..1] },
+        streams: [0, 5, 5], group: true
+    }
+}
+
+// Spawn and replace keep independent copies after the caller changes every byte.
+pub fn test_snapshot() {
+    var caller = zeroed(Caller)
+    init(&caller)
+    var job = zeroed(request.Start)
+    var spawn = zeroed(request.Words)
+    var replace = zeroed(request.Words)
+    expect_equal(request.spawn(memory(&caller), &caller.start as i64, &job, &spawn), 0)
+    expect_equal(request.arguments(memory(&caller), &caller.start.words as i64, &replace), 0)
+    caller = zeroed(Caller)
+    expect_equal(job.path, "run")
+    expect_equal(job.cwd, "/bin")
+    expect(job.group)
+    expect_equal(job.streams[1], 5)
+    for words in [&spawn, &replace] {
+        let argv = words.argv
+        let env = words.env
+        if argv.len != 3 || env.len != 1 { return expect(false) }
+        expect_equal(argv[0], "name")
+        expect_equal(argv[1], "two words")
+        expect_equal(argv[2], "")
+        expect_equal(env[0], "A=1")
+    }
+    var page = zeroed([512]i64)
+    expect(stack.native(slice_from(&page as *u8, 4096), spawn.argv, spawn.env, jx.CONSOLE) != 0)
+}
+
+// Write one malformed wire word. The kernel must reject it before
+// turning an untrusted pointer or count into a Jihoop view.
+fn reject(c: *Caller, address: i64, value: i64, code: i64) {
+    let field = address as *i64
+    let saved = *field
+    *field = value
+    var job = zeroed(request.Start)
+    var words = zeroed(request.Words)
+    expect_equal(request.spawn(memory(c), &c.start as i64, &job, &words), code)
+    *field = saved
+}
+
+// Reject unaligned, truncated, null and overflowing pointers at every level.
+pub fn test_ranges() {
+    var c = zeroed(Caller)
+    init(&c)
+    let m = memory(&c)
+    var job = zeroed(request.Start)
+    var words = zeroed(request.Words)
+    let start = &c.start as i64
+    let end = start + size_of(Caller)
+    let args = &c.start.words as i64
+    for bad in [0, -8, start + 1, end - 8, 0x7ffffffffffffff8] {
+        expect_equal(request.spawn(m, bad, &job, &words), -14)
+        expect_equal(request.arguments(m, bad, &words), -14)
+        reject(&c, args + offset_of(jx.Arguments, args), bad, -14)
+        reject(&c, args + offset_of(jx.Arguments, environment), bad, -14)
+    }
+    for bad in [0, -1, end - 2, 0x7fffffffffffffff] {
+        reject(&c, start, bad, -14)
+        reject(&c, start + offset_of(jx.Start, cwd), bad, -14)
+        reject(&c, args, bad, -14)
+        reject(&c, &c.args[0] as i64, bad, -14)
+        reject(&c, &c.env[0] as i64, bad, -14)
+    }
+}
+
+// Negative lengths, malformed flags and embedded zeroes are invalid requests.
+pub fn test_fields() {
+    var c = zeroed(Caller)
+    init(&c)
+    let start = &c.start as i64
+    let args = &c.start.words as i64
+    let cwd = start + offset_of(jx.Start, cwd)
+    let list = args + offset_of(jx.Arguments, args)
+    let env = args + offset_of(jx.Arguments, environment)
+    reject(&c, start + offset_of(jx.Start, group), 2, -22)
+    reject(&c, start + 8, 0, -2)
+    for at in [start, cwd] { reject(&c, at + 8, 4096, -36) }
+    for at in [start, cwd, args, list, env, &c.args[0] as i64, &c.env[0] as i64] {
+        reject(&c, at + 8, -1, -22)
+    }
+    reject(&c, list + 8, 64, -7)
+    reject(&c, env + 8, 65, -7)
+    reject(&c, list + 8, 0x7fffffffffffffff, -7)
+    reject(&c, env + 8, 0x7fffffffffffffff, -7)
+    var job = zeroed(request.Start)
+    var words = zeroed(request.Words)
+    for i in [1, 5, 9, 16, 8190] {
+        if i < 0 || i >= c.data.len { return expect(false) }
+        let saved = c.data[i]
+        c.data[i] = 0
+        expect_equal(request.spawn(memory(&c), start, &job, &words), -22)
+        c.data[i] = saved
+    }
+}
+
+// Count every terminator and descriptor in a shared one-page budget.
+pub fn test_budget() {
+    var c = zeroed(Caller)
+    let m = memory(&c)
+    var job = zeroed(request.Start)
+    var words = zeroed(request.Words)
+    for i in 0..c.data.len { c.data[i] = 'a' }
+    c.start.path = str(c.data[..4095])
+    c.start.words.args = c.args[..]
+    c.start.words.environment = c.env[..]
+    expect_equal(request.spawn(m, &c.start as i64, &job, &words), 0)
+    expect_equal(job.cwd, "")
+    expect(!job.group)
+    expect_equal(words.argv.len, 64)
+    expect_equal(words.env.len, 64)
+    c.start.words.program = str(c.data[..1])
+    c.start.words.args = c.args[..1]
+    c.start.words.environment = c.env[..1]
+    c.args[0] = str(c.data[..1998])
+    c.env[0] = str(c.data[..1998])
+    expect_equal(request.arguments(m, &c.start.words as i64, &words), 0)
+    var page = zeroed([512]i64)
+    expect(stack.native(slice_from(&page as *u8, 4096), words.argv, words.env, 0) != 0)
+    c.env[0] = str(c.data[..1999])
+    expect_equal(request.arguments(m, &c.start.words as i64, &words), -7)
+}
+
+// ELF vectors also snapshot empty arguments without retaining user pointers.
+pub fn test_legacy() {
+    var c = zeroed(Caller)
+    let m = memory(&c)
+    var words = zeroed(request.Words)
+    expect(copy_into(c.data[..], "run\0x\0\0A=1\0"))
+    let name = &c.data[0] as i64
+    c.vectors = [name, name + 4, name + 6, 0, name + 7, 0]
+    let argv = &c.vectors[0] as i64
+    expect_equal(request.legacy(m, 0, 0, &words), -22)
+    expect_equal(request.legacy(m, -1, 0, &words), -14)
+    expect_equal(request.legacy(m, argv, argv + 32, &words), 0)
+    c = zeroed(Caller)
+    let args = words.argv
+    let env = words.env
+    if args.len != 3 || env.len != 1 { return expect(false) }
+    expect_equal(args[0], "run")
+    expect_equal(args[1], "x")
+    expect_equal(args[2], "")
+    expect_equal(env[0], "A=1")
+}

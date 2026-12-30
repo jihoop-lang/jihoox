@@ -99,7 +99,7 @@ CR0 write protection and the execute-disable bit remain enabled.
 
 | Virtual range, upper bound exclusive | Use |
 | --- | --- |
-| 4 MiB to 16 MiB | User ELF segments. The low 4 MiB remains unmapped. |
+| 4 MiB to 16 MiB | User executable segments. The low 4 MiB remains unmapped. |
 | 16 MiB to 4 GiB | Supervisor identity map with 2 MiB pages and 4 KiB pages around the kernel image. |
 | 4 GiB to 64 GiB | Supervisor identity mappings for loaded PE sections only. |
 | 64 GiB to 80 GiB | Private anonymous user mappings. Up to 128 disjoint intervals. |
@@ -120,27 +120,31 @@ contents and hardware permissions are checked at runtime.
 ## User ABI
 
 Use `jihoop build --offline --target jihoox program.jhp -o program` on
-the host. The guest compiler defaults to `x86_64-jihoox`. The
-[ELF loader](../src/process/elf.jhp) accepts static little-endian x86-64
-executables, including compatible Linux images. It checks [program headers](https://gabi.xinuos.com/elf/07-pheader.html)
-and requires separate readable segments, matching page offsets, a
-file-backed executable entry point and a non-executable stack. Writable
-executable segments and interpreters are rejected. Uninitialized storage
-starts at zero. The [initial stack](../src/process/stack.jhp) is aligned
-to 16 bytes. It carries `argc`, `argv`, `envp`, `AT_PAGESZ` and `AT_NULL`.
-Each vector allows 64 strings. The combined layout must fit one 4 KiB page.
+the host. The guest compiler defaults to `x86_64-jihoox`. See
+[JX64](jx.md) for the format, allowed services and initial `Launch` record.
+At the prompt, use `:inspect /hello` to see which interface a program uses.
 
-The [syscall dispatcher](../src/kernel/syscalls.jhp) reads the call number
-from RAX and arguments from RDI, RSI, RDX, R10, R8 and R9. Jihoox uses the
-Linux x86-64 numbers for shared calls. Unsupported calls return `-ENOSYS`.
+The [dispatcher](../src/kernel/syscalls.jhp) reads the operation from
+RAX and arguments from RDI, RSI, RDX, R10, R8 and R9. Native operations
+start at `0x4a580000`. The kernel checks the program's service set on
+each attempt, including retries after a wait. A missing service returns
+`-13`. An unknown operation returns `-38`.
 
-| Interface | Kernel behavior |
+| Interface | Native kernel behavior |
 | --- | --- |
-| `std.file`, `std.directory`, `std.terminal` | [RAM files, console modes and descriptor polling](files.md). |
-| `std.time` | CPU 0 advances the monotonic clock at 100 Hz. Realtime starts with a [UEFI sample](../src/boot/clock.jhp) taken before handoff. If unavailable, `unix_ns()` returns `-61`. Positive waits round up to a whole tick. |
-| `std.thread` | `clone` accepts the library's shared thread flags. A worker has its own stack and TID. `exit` clears the TID word and wakes a futex waiter. `exit_group` stops the process. `getcpu` and `sched_getaffinity` report the current CPU and online set. |
-| `std.process`, `std.task` | The Jihoox call `spawn` (`0x4a580001`) takes an executable path, argv, envp, working directory, three descriptors and flags. `wait4` accepts a child PID and optional `WNOHANG`. `kill` supports probing or stopping a child. |
-| `std.arena` and thread stacks | Private anonymous `mmap`, `mprotect` for no access, read or read/write, and `munmap`. [Other CPUs leave the mapping](smp.md#sharing-work-and-memory) before permissions change or pages are freed. |
+| `std.file`, `std.directory`, `std.terminal` | [RAM files, typed metadata, console modes and polling](files.md). |
+| `std.time` | `clock` returns nanoseconds. CPU 0 advances time at 100 Hz. Realtime starts with a [UEFI sample](../src/boot/clock.jhp) or returns `-61` if unavailable. Positive waits round up to whole ticks. |
+| `std.thread` | A worker supplies a stack and a thread ID word. Exit clears the word and wakes a waiter. The current CPU and CPU count are direct results. |
+| `std.process`, `std.task` | `spawn(&Start)` borrows a path, typed arguments, working directory and streams. `wait(job, &Exit, ms)` returns 1 on collection or 0 while running. A negative timeout waits indefinitely. Cancellation takes a job and explicit force and group options. |
+| `std.arena` and thread stacks | `reserve(bytes)` creates private, non-executable memory. [Other CPUs leave the mapping](smp.md#sharing-work-and-memory) before permissions change or pages are freed. |
+
+For compatibility the [ELF loader](../src/process/elf.jhp) also accepts
+static little-endian x86-64 images. It requires separate readable
+segments, matching page offsets, an executable file-backed entry and
+a non-executable stack. It rejects writable code and interpreters.
+Only this path builds the old `argc`, `argv`, `envp` and auxiliary
+vector and [translates Linux calls](../src/process/compat.jhp). ELF
+requires every service, including on replacement.
 
 [Child creation](../src/process/user.jhp) validates the vectors, files,
 image and initial stack before publishing a PID. Each child owns its
@@ -149,10 +153,10 @@ files. [Cleanup](../src/kernel/lifecycle.jhp) stops any remaining descendants
 of an exiting parent and waits for active threads to leave their page
 tables. A completed child retains its status until its parent collects it.
 
-`jihoop run` and `jihoop eval` write an ELF into a memory file. The
+`jihoop run` and `jihoop eval` write an image into a memory file. The
 [loader](../src/process/loader.jhp) prepares an inactive address space
 using the old program's arguments. Only after validation succeeds does
-the process take the new image via `execveat` with `AT_EMPTY_PATH`. A
+the process take the new image via `replace(fd, &Arguments)`. A
 process with multiple threads gets `-EBUSY` on this request. When a
 foreground program started in isolation, init checks that the free
 frame count returns to its original value. A fault outside a valid demand
@@ -162,7 +166,7 @@ fault prints the vector and instruction pointer, then halts.
 ## Reproduce the checks
 
 ```sh
-jihoop test --offline -O3 elf/reject regions/capacity input/round_robin
+jihoop test --offline -O3 jx elf/reject regions/capacity input/round_robin
 jihoop test --offline -O3 scheduler terminal guest/compiler guest/smp
 jihoop test --offline -O0 guest/headless
 jihoop test --offline -O3 interactive/jobs interactive/disk interactive/usb interactive/usb_serial

@@ -48,6 +48,13 @@ as they happen. Use Page Up on a buffered display for earlier output.
 can also advertise a keyboard interface. Check the device ID if a
 keyboard appears online but keystrokes are missing.
 
+**Check code completion.** On a fresh prompt, type `p` and press Tab.
+The candidates include `print` and `println`. Type `r` and press Tab again
+to complete `print`. Finish with `(42)` and Enter. If a Tab after `p` adds
+only spaces, run `:version` to check the compiler. Look for `Jihoox / JX64`
+on the startup screen and compare **both** boot files with the same build.
+An older kernel may indent every line of code even when `:ru` completes.
+
 **Check parallel execution.** Run `:run /examples/parallel.jhp` and then
 `:system`. Look for `count 512` and the task switch counts for each CPU.
 The [CPU mask](smp.md) shows which CPUs the workers observed. On a

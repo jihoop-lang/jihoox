@@ -1,8 +1,12 @@
 import libjihoop.uefi as efi
-import libjihoop.numbers as linux
+import libjihoop.child_types { Exit }
 import libjihoop.poll { PollEntry }
 import libjihoop.clone { THREAD_FLAGS }
-import libjihoop.jihoox { NR_SPAWN, SPAWN_GROUP }
+import "../abi/jihoox.jhp" as jx
+import "../abi/jx.jhp" as image
+import "../process/inspect.jhp" { describe }
+import "../process/compat.jhp" as compat
+import "../process/services.jhp" as services
 import "../boot/clock.jhp" as wallclock
 import "../arch/x86_64/smp.jhp" as smp
 import "../arch/x86_64/smp.jhp" { MAX_CPUS }

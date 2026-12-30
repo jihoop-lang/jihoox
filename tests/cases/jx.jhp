@@ -1,0 +1,299 @@
+import std.bytes { copy_into }
+import std.testing { expect, expect_equal }
+import libjihoop.numbers as linux
+import "../../src/abi/jihoox.jhp" as abi
+import "../../src/abi/jx.jhp" as jx
+import "../../src/memory/regions.jhp" as memory
+import "../../src/process/compat.jhp" as compat
+import "../../src/process/inspect.jhp" { describe }
+import "../../src/process/services.jhp" as services
+import "../../src/process/stack.jhp" as stack
+
+// Hand-encode v1 so the test does not depend on the writer or its types.
+fn fixture() -> [48]u8 {
+    var bytes = zeroed([48]u8)
+    expect(copy_into(bytes[..], "JX64\x01\x01\x04\0"))
+    bytes[8] = 2 // Entry at the last instruction
+    bytes[12] = 1 // One initialized byte followed by 4096 zero bytes
+    bytes[16] = 1
+    bytes[17] = 16
+    bytes[20] = 2 // Literals
+    bytes[24] = 3 // Text
+    bytes[28] = 2 // Unmapped debug bytes
+    bytes[32] = 5 // Console and clock
+    expect(copy_into(bytes[40..], "Ahi\x90\x90\xc3D\0"))
+    bytes
+}
+
+// Descriptions keep scalar metadata even after the input file changes.
+pub fn test_describe() {
+    var bytes = fixture()
+    let info = describe(bytes[..])
+    bytes[0] = 0
+    expect_equal(describe(bytes[..]).entry, 0)
+    expect_equal(info.version, 1)
+    expect_equal(info.kind, jx.ARGS)
+    expect_equal(info.entry, 0x403002)
+    expect_equal(info.services, abi.CONSOLE | abi.CLOCK)
+    expect(info.initialized == 1 && info.memory == 4097 && info.literals == 2)
+    expect(info.text == 3 && info.debug == 2)
+}
+
+// Packed, unaligned file bytes map to disjoint RW, R and RX pages.
+pub fn test_image() {
+    let source = fixture()
+    var words = zeroed([7]u64)
+    let archive = slice_from(&words as *u8, size_of([7]u64))
+    expect_equal(jx.PAGE, memory.PAGE)
+    expect_equal(abi.IMAGE_START, memory.IMAGE)
+    expect_equal(abi.IMAGE_LIMIT, memory.LIMIT)
+    for start in 0..8 {
+        let end = start + source.len
+        if end > archive.len { return expect(false) }
+        let bytes = archive[start..end]
+        expect(copy_into(bytes, source[..]))
+        let image = jx.inspect(bytes)
+        expect_equal(image.kind, jx.ARGS)
+        expect_equal(image.services, abi.CONSOLE | abi.CLOCK)
+        expect_equal(image.data.offset, 40)
+        expect_equal(image.data.address, 0x400000)
+        expect_equal(image.data.size, 1)
+        expect_equal(image.data.memory, 4097)
+        expect(image.data.writable && !image.data.executable)
+        expect_equal(image.literals.offset, 41)
+        expect_equal(image.literals.address, 0x402000)
+        expect_equal(image.literals.size, 2)
+        expect_equal(image.literals.memory, 2)
+        expect(!image.literals.writable && !image.literals.executable)
+        expect_equal(image.text.offset, 43)
+        expect_equal(image.text.address, 0x403000)
+        expect_equal(image.text.size, 3)
+        expect_equal(image.text.memory, 3)
+        expect(!image.text.writable && image.text.executable)
+        expect_equal(image.entry, 0x403002)
+        expect_equal(str(image.debug), "D\0")
+    }
+}
+
+fn reject(bytes: [var]u8, at: i64, value: u8) {
+    if at < 0 || at >= bytes.len { return expect(false) }
+    let saved = bytes[at]
+    bytes[at] = value
+    expect_equal(jx.inspect(bytes).entry, 0)
+    bytes[at] = saved
+}
+
+// Only the five v1 entry kinds, JX64 signature and known ABI are accepted.
+pub fn test_identity() {
+    var bytes = fixture()
+    for index, kind in [jx.NO_ARGS, jx.COUNT, jx.ARGV, jx.CUSTOM, jx.ARGS] {
+        bytes[6] = index as u8
+        let image = jx.inspect(bytes[..])
+        expect_equal(image.entry, 0x403002)
+        expect_equal(image.kind, kind)
+    }
+    for at in 0..6 { reject(bytes[..], at, 0) }
+    reject(bytes[..], 4, 2)
+    reject(bytes[..], 5, 2)
+    reject(bytes[..], 6, 5)
+    reject(bytes[..], 6, 255)
+    reject(bytes[..], 7, 1)
+    for at in 36..40 { reject(bytes[..], at, 1) }
+}
+
+// Validate exact file length, unsigned sizes and the entry against file-backed code.
+pub fn test_extents() {
+    var bytes = fixture()
+    for end in 0..bytes.len { expect_equal(jx.inspect(bytes[..end]).entry, 0) }
+    var longer = zeroed([49]u8)
+    expect(copy_into(longer[..], bytes[..]))
+    expect_equal(jx.inspect(longer[..]).entry, 0)
+    for at in [11, 15, 19, 23, 27, 31] { reject(bytes[..], at, 255) }
+    reject(bytes[..], 8, 3)
+    reject(bytes[..], 28, 1)
+    bytes[8] = 0
+    expect_equal(jx.inspect(bytes[..]).entry, 0x403000)
+    bytes[17] = 0
+    expect_equal(jx.inspect(bytes[..]).entry, 0x402000)
+    reject(bytes[..], 16, 0) // Data larger than its mapping
+    bytes[24] = 0
+    bytes[28] = 5
+    expect_equal(jx.inspect(bytes[..]).entry, 0)
+}
+
+// Empty segments take no pages. Zero-filled bytes and page rounding count toward 16 MiB.
+pub fn test_window() {
+    var bytes = zeroed([4136]u8)
+    expect(copy_into(bytes[..], "JX64\x01\x01"))
+    bytes[25] = 16 // 4096 bytes of text
+    let small = jx.inspect(bytes[..])
+    expect_equal(small.entry, memory.IMAGE)
+    expect_equal(small.text.offset, 40)
+    expect_equal(small.debug.len, 0)
+    bytes[17] = 0xf0
+    bytes[18] = 0xbf // 12 MiB minus one page of zero-filled data
+    let full = jx.inspect(bytes[..])
+    expect_equal(full.data.size, 0)
+    expect_equal(full.data.memory, 0xbff000)
+    expect_equal(full.text.offset, 40)
+    expect_equal(full.entry + full.text.memory, memory.LIMIT)
+    reject(bytes[..], 16, 1)
+    // Moving the first code byte into literals now requires one more page.
+    bytes[20] = 1
+    bytes[24] = 255
+    bytes[25] = 15
+    expect_equal(jx.inspect(bytes[..]).entry, 0)
+}
+
+// Accept every service subset and reject unknown bits or ambiguous service lists.
+pub fn test_services() {
+    var bytes = fixture()
+    for mask in 0..32 {
+        bytes[32] = mask as u8
+        let image = jx.inspect(bytes[..])
+        expect_equal(image.entry, 0x403002)
+        expect_equal(image.services, mask)
+    }
+    reject(bytes[..], 32, 32)
+    for at in 33..36 { reject(bytes[..], at, 128) }
+    for index, name in ["console", "files", "clock", "threads", "tasks"] {
+        let bit = 1 << index
+        expect_equal(abi.service_name(bit), str(name))
+        expect_equal(abi.service_mask(str(name)), bit)
+    }
+    expect_equal(abi.service_mask("none"), 0)
+    expect_equal(abi.service_mask("all"), 31)
+    expect_equal(abi.service_mask("tasks,clock,files"), abi.TASKS | abi.CLOCK | abi.FILES)
+    for bad in ["", ",clock", "clock,", "tasks,,files", "console,console", "none,files",
+        "all,clock", "files, clock", "Clock", "unknown"] {
+        expect_equal(abi.service_mask(str(bad)), -1)
+    }
+}
+
+// Check the actual stream, timeout and every required bit before allowing an operation.
+pub fn test_gates() {
+    for nr in [abi.NR_SERVICES, abi.NR_EXIT, abi.NR_EXIT_GROUP, abi.NR_GETPID, abi.NR_GETPPID,
+        abi.NR_GETTID, abi.NR_GETCPU, abi.NR_CPU_COUNT, abi.NR_RESERVE, abi.NR_MPROTECT, abi.NR_MUNMAP] {
+        expect_equal(services.required(nr, false, 0), 0)
+    }
+    for nr in [abi.NR_READ, abi.NR_WRITE, abi.NR_CLOSE, abi.NR_IOCTL, abi.NR_FSTAT, abi.NR_FCNTL] {
+        expect_equal(services.required(nr, false, 0), abi.FILES)
+        expect_equal(services.required(nr, true, 0), abi.CONSOLE)
+    }
+    for nr in [abi.NR_PREAD64, abi.NR_OPENAT, abi.NR_NEXT, abi.NR_PATH, abi.NR_INSPECT] {
+        expect_equal(services.required(nr, true, 0), abi.FILES)
+    }
+    for nr in [abi.NR_SPAWN, abi.NR_REPLACE] {
+        let need = services.required(nr, false, 0)
+        expect_equal(need, abi.TASKS | abi.FILES)
+        expect(!services.includes(abi.TASKS, need))
+        expect(!services.includes(abi.FILES, need))
+        expect(services.includes(abi.SERVICES, need))
+    }
+    expect(services.includes(0, 0))
+    expect_equal(services.required(abi.NR_CLOCK, false, 0), abi.CLOCK)
+    expect_equal(services.required(abi.NR_CLONE, false, 0), abi.THREADS)
+    expect_equal(services.required(abi.NR_CANCEL, false, 0), abi.TASKS)
+    expect_equal(services.required(abi.NR_WAKE, false, 0), abi.THREADS)
+    for timeout in [-1, 0, 1] {
+        let clock = if timeout > 0 { abi.CLOCK } else { 0 }
+        expect_equal(services.required(abi.NR_PARK, false, timeout), abi.THREADS | clock)
+        expect_equal(services.required(abi.NR_WAIT, false, timeout), abi.TASKS | clock)
+        expect_equal(services.required(abi.NR_POLL, true, timeout), clock)
+    }
+}
+
+// ELF translates Linux calls and the 0.28 spawn extension. JX requires native numbers.
+pub fn test_compat() {
+    expect_equal(compat.operation(linux.LINUX_NR_SCHED_GETAFFINITY), abi.NR_CPU_COUNT)
+    expect_equal(compat.operation(linux.LINUX_NR_MMAP), abi.NR_RESERVE)
+    expect_equal(compat.operation(linux.LINUX_NR_EXECVEAT), abi.NR_REPLACE)
+    expect_equal(compat.operation(linux.LINUX_NR_CLOCK_GETTIME), abi.NR_CLOCK)
+    expect_equal(compat.operation(linux.LINUX_NR_WAIT4), abi.NR_WAIT)
+    expect_equal(compat.operation(linux.LINUX_NR_KILL), abi.NR_CANCEL)
+    expect_equal(compat.operation(linux.LINUX_NR_PPOLL), abi.NR_POLL)
+    expect_equal(compat.operation(linux.LINUX_NR_READ), abi.NR_READ)
+    expect_equal(compat.operation(0x4a580001), abi.NR_SPAWN)
+    for nr in [abi.NR_SERVICES, abi.NR_EXIT, abi.NR_REPLACE, abi.NR_READ, abi.NR_PATH, -1] {
+        expect_equal(compat.operation(nr), -1)
+    }
+    for nr in [linux.LINUX_NR_READ, linux.LINUX_NR_WRITE, linux.LINUX_NR_EXIT,
+        linux.LINUX_NR_EXECVEAT, linux.LINUX_NR_MMAP, -1] {
+        expect_equal(services.required(nr, false, 0), -1)
+    }
+}
+
+// Read guest pointers through the host page, without dereferencing a
+// virtual address belonging to the inactive user process.
+fn check_text(bytes: [var]u8, record: []i64, index: i64, text: str) {
+    if index < 0 || index >= record.len - 1 { return expect(false) }
+    let offset = record[index] - (memory.TOP - memory.PAGE)
+    let n = record[index + 1]
+    if n != text.len || offset < 0 || offset >= bytes.len - n { return expect(false) }
+    expect_equal(str(bytes[offset..offset + n]), text)
+    expect_equal(bytes[offset + n], 0u8)
+}
+
+// JXLA separates the program from typed argument and environment slices.
+pub fn test_launch() {
+    var page = zeroed([512]i64)
+    let bytes = slice_from(&page as *u8, memory.PAGE)
+    let mask = abi.CONSOLE | abi.CLOCK
+    let sp = stack.native(bytes, ["run", "two words", "", "한글"], ["A=1", "B="], mask)
+    let base = memory.TOP - memory.PAGE
+    if sp < base || sp > memory.TOP - 144 || (sp & 15) != 0 { return expect(false) }
+    let launch = (bytes.data + (sp - base)) as *abi.Launch
+    expect_equal(size_of(abi.Launch), 64)
+    expect_equal(launch.magic, 0x414c584au32)
+    expect_equal(launch.version, 1u32)
+    expect_equal(launch.services, mask)
+    expect_equal(launch.args.len, 3)
+    expect_equal(launch.environment.len, 2)
+    let start = (sp - base) / 8
+    if start < 0 || start > page.len - 18 { return expect(false) }
+    let record = page[start..start + 18]
+    if record.len != 18 { return expect(false) }
+    check_text(bytes, record, 2, "run")
+    expect_equal(record[4], sp + 64)
+    expect_equal(record[6], sp + 112)
+    check_text(bytes, record, 8, "two words")
+    check_text(bytes, record, 10, "")
+    check_text(bytes, record, 12, "한글")
+    check_text(bytes, record, 14, "A=1")
+    check_text(bytes, record, 16, "B=")
+}
+
+// A full JX page and maximum vectors fit. Rejected launches leave the page untouched.
+pub fn test_launch_limits() {
+    var page = zeroed([513]i64)
+    let storage = slice_from(&page as *u8, memory.PAGE + 8)
+    let bytes = storage[..memory.PAGE]
+    var words = zeroed([65]str)
+    let none = words[..0]
+    let full = words[..64]
+    let sp = stack.native(bytes, full, full, abi.SERVICES)
+    let base = memory.TOP - memory.PAGE
+    if sp < base || sp > memory.TOP - 64 { return expect(false) }
+    let launch = (bytes.data + (sp - base)) as *abi.Launch
+    expect_equal(launch.args.len, 63)
+    expect_equal(launch.environment.len, 64)
+    var text = zeroed([4032]u8)
+    for i in 0..text.len { text[i] = 'a' }
+    expect_equal(stack.native(bytes, [str(text[..4031])], none, 0), base)
+    let single = bytes.data as *abi.Launch
+    expect_equal(single.args.len, 0)
+    expect_equal(single.environment.len, 0)
+    expect_equal(single.services, 0)
+    check_text(bytes, page, 2, str(text[..4031]))
+    let saved = page
+    expect_equal(stack.native(bytes, [str(text[..])], none, 0), 0)
+    expect_equal(stack.native(bytes, none, none, 0), 0)
+    expect_equal(stack.native(bytes, words, none, 0), 0)
+    expect_equal(stack.native(bytes, ["run"], words, 0), 0)
+    expect_equal(stack.native(bytes, ["run", "a\0b"], none, 0), 0)
+    expect_equal(stack.native(bytes, ["run"], ["A=\0"], 0), 0)
+    expect_equal(stack.native(bytes, ["run"], none, -1), 0)
+    expect_equal(stack.native(bytes[..8], ["run"], none, 0), 0)
+    expect_equal(stack.native(storage[1..4097], ["run"], none, 0), 0)
+    for i in 0..page.len { expect_equal(page[i], saved[i]) }
+}

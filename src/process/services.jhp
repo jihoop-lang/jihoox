@@ -1,0 +1,35 @@
+import "../abi/jihoox.jhp" as jx
+
+pub fn includes(grant: i64, required: i64) -> bool {
+    (grant & required) == required
+}
+
+pub fn stream(console: bool) -> i64 {
+    if console { jx.CONSOLE } else { jx.FILES }
+}
+
+// A handle can refer to a console or a file at any index. The caller
+// resolves that fact on every attempt, including after a blocking read.
+// A negative result denotes an operation outside the native ABI.
+pub fn required(nr: i64, console: bool, timeout: i64) -> i64 {
+    if nr == jx.NR_SERVICES || nr == jx.NR_EXIT || nr == jx.NR_EXIT_GROUP ||
+        nr == jx.NR_GETPID || nr == jx.NR_GETPPID || nr == jx.NR_GETTID ||
+        nr == jx.NR_GETCPU || nr == jx.NR_CPU_COUNT || nr == jx.NR_RESERVE ||
+        nr == jx.NR_MPROTECT || nr == jx.NR_MUNMAP { return 0 }
+    if nr == jx.NR_CLOCK { return jx.CLOCK }
+    if nr == jx.NR_CLONE || nr == jx.NR_WAKE { return jx.THREADS }
+    if nr == jx.NR_PARK {
+        return if timeout > 0 { jx.THREADS | jx.CLOCK } else { jx.THREADS }
+    }
+    if nr == jx.NR_SPAWN || nr == jx.NR_REPLACE { return jx.FILES | jx.TASKS }
+    if nr == jx.NR_CANCEL { return jx.TASKS }
+    if nr == jx.NR_WAIT {
+        return if timeout > 0 { jx.TASKS | jx.CLOCK } else { jx.TASKS }
+    }
+    // Poll checks the table of requested streams separately.
+    if nr == jx.NR_POLL { return if timeout > 0 { jx.CLOCK } else { 0 } }
+    if nr == jx.NR_READ || nr == jx.NR_WRITE || nr == jx.NR_CLOSE || nr == jx.NR_IOCTL ||
+        nr == jx.NR_FSTAT || nr == jx.NR_FCNTL { return stream(console) }
+    if nr >= jx.NR_PREAD64 && nr <= jx.NR_INSPECT { return jx.FILES }
+    -1
+}

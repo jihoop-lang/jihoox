@@ -1,5 +1,5 @@
-// The stat and linux_dirent64 layouts consumed by libjihoop on x86-64.
-// Copy bytes from aligned records because a user buffer can be unaligned.
+// The ELF adapter uses the x86-64 stat layout. JX takes a FileInfo
+// directly. Copy aligned locals because a user buffer can be unaligned.
 struct Stat {
     device: i64
     inode: i64
@@ -16,21 +16,80 @@ struct Stat {
     reserved: [3]i64
 }
 
-fn stat(p: *Process, n: *Node, address: i64) -> i64 {
+fn stat_at(p: *Process, fd: i64, path: i64, address: i64, flags: i64, elf: bool) -> i64 {
+    if flags != 0 && flags != 0x100 { return -22 } // AT_SYMLINK_NOFOLLOW
+    let at = locate(p, fd, path)
+    if at.error != 0 { return at.error }
+    stat(p, at.node, address, elf)
+}
+
+fn stat(p: *Process, n: *Node, address: i64, elf: bool) -> i64 {
     if n == null { return -2 }
-    if !allowed(p, address, size_of(Stat), true) { return -14 }
-    var info = zeroed(Stat)
+    let size = if elf { size_of(Stat) } else { size_of(FileInfo) }
+    if !allowed(p, address, size, true) { return -14 }
+    var info = zeroed(FileInfo)
     info.device = 1
     info.inode = n.inode
     if n.parent != null { info.links = 1 }
-    info.mode = n.mode as u32
+    info.mode = n.mode
+    info.kind = n.mode & 0xf000
     info.size = n.len
-    info.block_size = 4096
-    info.blocks = (n.len + 511) / 512
-    copy_bytes(address as *u8, (&info) as *u8, size_of(Stat))
+    if elf {
+        var row = zeroed(Stat)
+        row.device = info.device
+        row.inode = info.inode
+        row.links = info.links
+        row.mode = info.mode as u32
+        row.size = info.size
+        row.block_size = 4096
+        row.blocks = (info.size + 511) / 512
+        copy_bytes(address as *u8, (&row) as *u8, size_of(Stat))
+    } else {
+        copy_bytes(address as *u8, (&info) as *u8, size_of(FileInfo))
+    }
     0
 }
 
+// One cursor can survive a change of ABI. Positions 0 and 1 let ELF
+// report "." and "..". Both precede the first real child in JX.
+const DOT_ENTRIES = 2
+
+fn child_index(pos: i64) -> i64 {
+    if pos < DOT_ENTRIES { 0 } else { pos - DOT_ENTRIES }
+}
+
+// A pointer to the next node could become invalid if another process
+// removes that file between calls. Resolve the shared position afresh.
+fn entry_at(dir: *Node, pos: i64) -> *Node {
+    let index = child_index(pos)
+    var n = dir.first
+    var i = 0
+    while n != null && i < index {
+        n = n.next
+        i += 1
+    }
+    n
+}
+
+fn next_entry(p: *Process, h: *Handle, address: i64) -> i64 {
+    if h == null { return -9 }
+    if !directory(h.node) { return -20 }
+    let pos = cursor(h)
+    let n = entry_at(h.node, *pos)
+    if n == null { return 0 }
+    if !allowed(p, address, size_of(jx.DirectoryEntry), true) { return -14 }
+    var row = zeroed(jx.DirectoryEntry)
+    if n.name.len >= row.name.len { return -36 }
+    row.inode = n.inode
+    row.kind = n.mode & 0xf000
+    row.length = n.name.len
+    copy_into(row.name[..], n.name);
+    copy_bytes(address as *u8, (&row) as *u8, size_of(jx.DirectoryEntry))
+    *pos = child_index(*pos) + DOT_ENTRIES + 1
+    1
+}
+
+// ELF getdents64 packs variable-size rows, including "." and "..".
 struct Dirent {
     inode: i64
     offset: i64
@@ -40,22 +99,16 @@ struct Dirent {
 }
 
 fn entries(p: *Process, h: *Handle, address: i64, count: i64) -> i64 {
-    if h == null { return -9 }
     if !directory(h.node) { return -20 }
     if count < 0 { return -22 }
     let pos = cursor(h)
-    var next = h.node.first
-    var index = 2
-    while next != null && index < *pos {
-        next = next.next
-        index += 1
-    }
+    var next = entry_at(h.node, *pos)
     var bytes = 0
-    while *pos < 2 || next != null {
+    while *pos < DOT_ENTRIES || next != null {
         var n = h.node
         var name: str = "."
         if *pos == 1 { n = h.node.parent; name = ".." }
-        else if *pos >= 2 { n = next; next = next.next; name = n.name }
+        else if *pos >= DOT_ENTRIES { n = next; next = next.next; name = n.name }
         var row = zeroed(Dirent)
         let size = (offset_of(Dirent, name) + name.len + 1 + 7) & -8
         if name.len >= row.name.len || size > count - bytes {

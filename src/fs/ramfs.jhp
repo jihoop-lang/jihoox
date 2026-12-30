@@ -2,8 +2,9 @@
 // open file positions and console callbacks. The kernel serializes calls.
 import libjihoop.numbers as linux
 import libjihoop.poll { PollEntry, POLLIN, POLLOUT, POLLNVAL }
-import libjihoop.file { OS_REGULAR, OS_DIRECTORY }
+import libjihoop.file { FileInfo, OS_REGULAR, OS_DIRECTORY }
 import std.bytes { copy_bytes, copy_into, ascii_digit }
+import "../abi/jihoox.jhp" as jx
 import "../memory/heap.jhp" as heap
 import "archive.jhp" as archive
 import "bounds.jhp" { bounded_end }
@@ -69,7 +70,7 @@ pub fn mount(data: *u8, size: i64, arena: *u8, capacity: i64) -> *Volume {
 }
 
 // Borrow a regular file until the next mutation. An empty view cannot
-// be a valid ELF executable and also represents a failed lookup.
+// be a valid executable and also represents a failed lookup.
 pub fn file(v: *Volume, path: str) -> []u8 {
     if v == null { return "" }
     contents(walk(&v.root, path, null).node)
@@ -81,7 +82,7 @@ fn contents(node: *Node) -> []u8 {
 }
 
 // Boot and exec pass a kernel pathname here. Keep an inode reference so
-// /proc/self/exe never needs to trust the process's argv or a user pointer.
+// the executable path never depends on argv or a user pointer.
 pub fn init(p: *Process, volume: *Volume, exe: str) {
     *p = zeroed(Process)
     p.volume = volume
@@ -102,7 +103,14 @@ pub fn finish(p: *Process) {
     *p = zeroed(Process)
 }
 
-// execveat first borrows the bytes to validate and map the executable.
+// Inspect a readable file without changing its position.
+pub fn readable_file(p: *Process, fd: i64) -> []u8 {
+    let h = handle(p, fd)
+    if h == null || (h.flags & O_PATH) != 0 || (h.flags & O_ACCMODE) == O_WRONLY { return "" }
+    contents(h.node)
+}
+
+// Replacement first borrows the bytes to validate and map the executable.
 // Only commit the change to the process after those steps succeed.
 pub fn executable(p: *Process, fd: i64) -> []u8 {
     let h = handle(p, fd)
@@ -139,22 +147,34 @@ pub fn prepare_tmp(v: *Volume) -> bool {
     create(v, &v.root, "tmp", OS_DIRECTORY | 0o755) != null
 }
 
-// The child inherits only the specified standard descriptors. The caller
-// has already copied all three numbers out of the parent's address space.
-// In particular a CLOEXEC memfd used for capture must survive here.
+// ELF compatibility accepts NUL-terminated paths. Only a null cwd
+// inherits the directory, while an explicitly empty path is invalid.
 pub fn inherit(p: *Process, parent: *Process, program: i64, cwd: i64, stdio: [3]i64) -> i64 {
+    var dir: str = ""
+    if cwd != 0 {
+        let status = pathname(parent, cwd, &dir)
+        if status != 0 { return status }
+        if dir.len == 0 { return -2 }
+    }
+    var path: str = ""
+    let status = pathname(parent, program, &path)
+    if status != 0 { return status }
+    inherit_path(p, parent, path, dir, stdio)
+}
+
+// The child inherits only the specified standard descriptors. The caller
+// has already checked both paths and copied all three descriptor numbers.
+// In particular a CLOEXEC memfd used for capture must survive here.
+pub fn inherit_path(p: *Process, parent: *Process, path: str, cwd: str, stdio: [3]i64) -> i64 {
     let v = parent.volume
     var dir = parent.cwd
-    if cwd != 0 {
-        let at = locate(parent, AT_FDCWD, cwd)
+    if cwd.len > 0 {
+        let at = walk(if cwd[0] == '/' { &v.root } else { dir }, cwd, null)
         if at.error != 0 { return at.error }
         if at.node == null { return -2 }
         if !directory(at.node) { return -20 }
         dir = at.node
     }
-    var path: str = ""
-    let status = pathname(parent, program, &path)
-    if status != 0 { return status }
     if path.len <= 0 { return -2 }
     let exe = walk(if path[0] == '/' { &v.root } else { dir }, path, null)
     if exe.error != 0 { return exe.error }
@@ -266,25 +286,26 @@ pub fn save(v: *Volume, path: str, data: []u8, replace: bool) -> bool {
     true
 }
 
-// Return negative Linux errno values. Only the small ABI used by Jihoop
-// tools and programs is implemented. In particular, -38 denotes ENOSYS.
-pub fn call(p: *Process, nr: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
-    if nr == linux.LINUX_NR_MEMFD_CREATE { return memfd(p, a, b) }
-    if nr == linux.LINUX_NR_OPENAT { return open(p, a, b, c, d) }
-    if nr == linux.LINUX_NR_MKDIRAT { return mkdir(p, a, b, c) }
-    if nr == linux.LINUX_NR_UNLINKAT { return unlink(p, a, b, c) }
-    if nr == linux.LINUX_NR_RENAMEAT { return rename(p, a, b, c, d, 0) }
-    if nr == linux.LINUX_NR_RENAMEAT2 { return rename(p, a, b, c, d, e) }
-    if nr == linux.LINUX_NR_CHDIR { return chdir(p, a) }
-    if nr == linux.LINUX_NR_GETCWD { return export_path(p, p.cwd, a, b, true) }
-    if nr == linux.LINUX_NR_READLINKAT { return readlink(p, b, c, d) }
-    if nr == linux.LINUX_NR_NEWFSTATAT {
-        if d != 0 && d != 0x100 { return -22 } // AT_SYMLINK_NOFOLLOW
+// JX and ELF share the same open files. Keep the Linux numbers and
+// wire layouts at the ELF boundary so a JX caller cannot select them.
+pub fn native(p: *Process, nr: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
+    if nr == jx.NR_MEMFD_CREATE { return memfd(p, a, b) }
+    if nr == jx.NR_OPENAT { return open(p, a, b, c, d) }
+    if nr == jx.NR_MKDIRAT { return mkdir(p, a, b, c) }
+    if nr == jx.NR_UNLINKAT { return unlink(p, a, b, c) }
+    if nr == jx.NR_RENAMEAT { return rename(p, a, b, c, d, 0) }
+    if nr == jx.NR_RENAMEAT2 { return rename(p, a, b, c, d, e) }
+    if nr == jx.NR_CHDIR { return chdir(p, a) }
+    if nr == jx.NR_GETCWD { return export_path(p, p.cwd, a, b, true) }
+    if nr == jx.NR_PATH { return descriptor_path(p, a, b, c) }
+    if nr == jx.NR_READLINKAT {
+        // The volume has no symbolic links. Only ELF emulates procfs.
         let at = locate(p, a, b)
         if at.error != 0 { return at.error }
-        return stat(p, at.node, c)
+        return if at.node == null { -2 } else { -22 }
     }
-    if nr == linux.LINUX_NR_FACCESSAT {
+    if nr == jx.NR_NEWFSTATAT { return stat_at(p, a, b, c, d, false) }
+    if nr == jx.NR_FACCESSAT {
         let at = locate(p, a, b)
         if at.error != 0 { return at.error }
         if at.node == null { return -2 }
@@ -293,25 +314,66 @@ pub fn call(p: *Process, nr: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64
         return 0
     }
     var h = handle(p, a)
-    if nr == linux.LINUX_NR_CLOSE { return close(p, h) }
-    if nr == linux.LINUX_NR_FCNTL { return fcntl(p, h, b, c) }
-    if nr == linux.LINUX_NR_FSTAT {
+    if nr == jx.NR_CLOSE { return close(p, h) }
+    if nr == jx.NR_FCNTL { return fcntl(p, h, b, c) }
+    if nr == jx.NR_FSTAT {
         if h == null { return -9 }
-        return stat(p, h.node, b)
+        return stat(p, h.node, b, false)
     }
     if h != null && (h.flags & O_PATH) != 0 { h = null }
-    if nr == linux.LINUX_NR_READ { return read(p, h, b, c, 0, true) }
-    if nr == linux.LINUX_NR_PREAD64 { return read(p, h, b, c, d, false) }
-    if nr == linux.LINUX_NR_WRITE { return write(p, h, a, b, c) }
-    if nr == linux.LINUX_NR_LSEEK { return seek(p, h, b, c) }
-    if nr == linux.LINUX_NR_GETDENTS64 { return entries(p, h, b, c) }
-    if nr == linux.LINUX_NR_FCHMOD {
+    if nr == jx.NR_READ { return read(p, h, b, c, 0, true) }
+    if nr == jx.NR_PREAD64 { return read(p, h, b, c, d, false) }
+    if nr == jx.NR_WRITE { return write(p, h, a, b, c) }
+    if nr == jx.NR_LSEEK { return seek(p, h, b, c, false) }
+    if nr == jx.NR_NEXT { return next_entry(p, h, b) }
+    if nr == jx.NR_FCHMOD {
         if h == null { return -9 }
         h.node.mode = (h.node.mode & 0xf000) | (b & 0o777)
         return 0
     }
-    if nr == linux.LINUX_NR_IOCTL { return if h == null { -9 } else { -25 } }
+    if nr == jx.NR_IOCTL { return if h == null { -9 } else { -25 } }
     -38
+}
+
+// Translate only calls with identical arguments and results. Unknown
+// numbers, including the JX service IDs themselves, are invalid for ELF.
+fn shared_service(nr: i64) -> i64 {
+    if nr == linux.LINUX_NR_READ { return jx.NR_READ }
+    if nr == linux.LINUX_NR_WRITE { return jx.NR_WRITE }
+    if nr == linux.LINUX_NR_CLOSE { return jx.NR_CLOSE }
+    if nr == linux.LINUX_NR_IOCTL { return jx.NR_IOCTL }
+    if nr == linux.LINUX_NR_FCNTL { return jx.NR_FCNTL }
+    if nr == linux.LINUX_NR_PREAD64 { return jx.NR_PREAD64 }
+    if nr == linux.LINUX_NR_FCHMOD { return jx.NR_FCHMOD }
+    if nr == linux.LINUX_NR_MEMFD_CREATE { return jx.NR_MEMFD_CREATE }
+    if nr == linux.LINUX_NR_OPENAT { return jx.NR_OPENAT }
+    if nr == linux.LINUX_NR_MKDIRAT { return jx.NR_MKDIRAT }
+    if nr == linux.LINUX_NR_UNLINKAT { return jx.NR_UNLINKAT }
+    if nr == linux.LINUX_NR_RENAMEAT { return jx.NR_RENAMEAT }
+    if nr == linux.LINUX_NR_RENAMEAT2 { return jx.NR_RENAMEAT2 }
+    if nr == linux.LINUX_NR_FACCESSAT { return jx.NR_FACCESSAT }
+    if nr == linux.LINUX_NR_GETCWD { return jx.NR_GETCWD }
+    if nr == linux.LINUX_NR_CHDIR { return jx.NR_CHDIR }
+    -1
+}
+
+pub fn call(p: *Process, nr: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
+    if nr == linux.LINUX_NR_READLINKAT { return readlink(p, b, c, d) }
+    if nr == linux.LINUX_NR_NEWFSTATAT { return stat_at(p, a, b, c, d, true) }
+    if nr == linux.LINUX_NR_FSTAT {
+        let h = handle(p, a)
+        if h == null { return -9 }
+        return stat(p, h.node, b, true)
+    }
+    if nr == linux.LINUX_NR_GETDENTS64 || nr == linux.LINUX_NR_LSEEK {
+        let h = handle(p, a)
+        if h == null || (h.flags & O_PATH) != 0 { return -9 }
+        if nr == linux.LINUX_NR_LSEEK { return seek(p, h, b, c, true) }
+        return entries(p, h, b, c)
+    }
+    let service = shared_service(nr)
+    if service < 0 { return -38 }
+    native(p, service, a, b, c, d, e)
 }
 
 pub struct PollResult { ready: i64, console: bool }

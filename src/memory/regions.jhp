@@ -1,7 +1,7 @@
 import "layout.jhp" as layout
 import libjihoop.jihoox { IMAGE_START }
 
-// User ELF addresses occupy the gap below the kernel's identity mapping.
+// User images occupy the gap below the kernel's identity mapping.
 // Anonymous regions are private, zero-filled and non-executable.
 pub const PAGE: i64 = layout.PAGE_SIZE
 pub const IMAGE: i64 = IMAGE_START

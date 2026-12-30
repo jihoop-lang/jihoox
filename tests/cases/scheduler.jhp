@@ -77,6 +77,24 @@ pub fn test_waits() {
     expect(q.tasks[2].resume == s.Retry)
 }
 
+// A timed child wait must retry collection exactly at the deadline.
+pub fn test_child_deadline() {
+    var q = zeroed(s.Queue)
+    let t = &q.tasks[s.FIRST]
+    s.start(t, 1, 3)
+    expect_equal(time.after_ms(4, -1), 0)
+    expect_equal(time.after_ms(4, 0), 4)
+    expect_equal(time.after_ms(4, 11), 6)
+    expect_equal(time.after_ms(4, 1001), 105)
+    expect_equal(time.after_ms(0x7ffffffffffffffe, 1000), 0x7fffffffffffffff)
+    s.block(t, s.Child, 42, time.after_ms(4, 11))
+    s.tick(&q, 5)
+    expect(t.state == s.Child)
+    s.tick(&q, 6)
+    expect(t.state == s.Ready && t.resume == s.Retry)
+    expect_equal(s.wake(&q, 1, s.Child, 42, 1), 0)
+}
+
 // Only a polling set that requests console input needs a foreground terminal.
 pub fn test_poll() {
     var q = zeroed(s.Queue)

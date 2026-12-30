@@ -96,7 +96,7 @@ CR0 쓰기 보호와 실행 금지 비트를 사용합니다.
 
 | 가상 주소 범위, 끝 주소 제외 | 용도 |
 | --- | --- |
-| 4MiB부터 16MiB까지 | 사용자 ELF 세그먼트. 하위 4MiB는 매핑하지 않습니다. |
+| 4MiB부터 16MiB까지 | 사용자 실행 파일 세그먼트. 하위 4MiB는 매핑하지 않습니다. |
 | 16MiB부터 4GiB까지 | 커널 전용 항등 매핑. 2MiB 페이지를 쓰고 커널 이미지 주변은 4KiB 페이지로 나눕니다. |
 | 4GiB부터 64GiB까지 | 펌웨어가 올린 PE 섹션만 커널 전용으로 항등 매핑합니다. |
 | 64GiB부터 80GiB까지 | 프로세스 전용 익명 매핑. 분리된 구간을 최대 128개 관리합니다. |
@@ -117,28 +117,31 @@ CR0 쓰기 보호와 실행 금지 비트를 사용합니다.
 
 호스트에서 `jihoop build --offline --target jihoox program.jhp -o program`으로
 빌드할 수 있습니다. 게스트 컴파일러의 기본 대상은 `x86_64-jihoox`입니다.
-[ELF 로더](../../src/process/elf.jhp)는 호환되는 Linux 바이너리를 포함한
-리틀 엔디언 x86-64 정적 실행 파일을 지원합니다.
-[프로그램 헤더](https://gabi.xinuos.com/elf/07-pheader.html)를
-검사해 각 세그먼트가 서로 다른 페이지에 있고 읽을 수 있는지, 파일 오프셋과
-가상 주소의 페이지 내 위치가 같은지, 진입점이 실행 가능한 파일 내용에
-있는지 확인합니다. 스택 실행, 쓰기와 실행을 동시에 허용하는 세그먼트,
-인터프리터 요청은 거부합니다. 초기화되지 않은 영역은 0으로 채웁니다.
-[초기 스택](../../src/process/stack.jhp)은 16바이트 경계에 맞추고
-`argc`, `argv`, `envp`, `AT_PAGESZ`, `AT_NULL`을 넣습니다. 인수와 환경 변수는
-각각 최대 64개이며 전체가 4KiB 한 페이지에 들어가야 합니다.
+[JX64 문서](jx.md)에 실행 형식과 서비스 목록, 시작 시 전달하는 `Launch`
+레코드가 나옵니다. 프롬프트에서 `:inspect /hello`로 프로그램이 사용하는
+인터페이스를 볼 수 있습니다.
 
-[시스템 호출 처리기](../../src/kernel/syscalls.jhp)는 RAX에서 호출 번호를
-읽고 RDI, RSI, RDX, R10, R8, R9에서 인수를 받습니다. 공통 호출은
-Linux x86-64와 같은 번호를 사용합니다. 지원하지 않는 호출은 `-ENOSYS`를 반환합니다.
+[시스템 호출 처리기](../../src/kernel/syscalls.jhp)는 RAX에서 연산 번호를,
+RDI, RSI, RDX, R10, R8, R9에서 인자를 읽습니다. JX64 연산 번호는
+`0x4a580000`부터 시작합니다. 커널은 대기 후 재시도를 포함해 매번
+서비스 집합을 확인합니다. 필요한 서비스가 빠지면 `-13`, 알 수 없는
+연산이면 `-38`을 반환합니다.
 
-| 인터페이스 | 커널 동작 |
+| 인터페이스 | JX64에서의 동작 |
 | --- | --- |
-| `std.file`, `std.directory`, `std.terminal` | [RAM 파일, 콘솔 모드와 디스크립터 폴링](files.md)을 지원합니다. |
-| `std.time` | CPU 0이 단조 시계를 100Hz로 갱신합니다. 실제 시각은 부트 서비스 종료 전 [UEFI 시계](../../src/boot/clock.jhp)에서 읽습니다. 읽지 못했다면 `unix_ns()`가 `-61`을 반환합니다. 양수인 대기 시간은 타이머 주기 단위로 올림합니다. |
-| `std.thread` | `clone`은 표준 라이브러리의 스레드 공유 플래그 조합을 받습니다. 각 스레드에는 스택과 TID가 있습니다. `exit`는 TID를 0으로 바꾸고 futex 대기자를 깨웁니다. `exit_group`은 프로세스를 종료합니다. `getcpu`와 `sched_getaffinity`로 현재 CPU와 온라인 CPU 집합을 읽습니다. |
-| `std.process`, `std.task` | Jihoox의 `spawn` 호출(`0x4a580001`)은 실행 파일 경로, argv, envp, 작업 디렉터리, 디스크립터 3개와 플래그를 받습니다. `wait4`는 자식 PID와 선택 사항인 `WNOHANG`을 받습니다. `kill`로 자식을 조회하거나 종료합니다. |
-| `std.arena`와 스레드 스택 | 전용 익명 `mmap`, 접근 금지·읽기·읽기와 쓰기를 설정하는 `mprotect`, `munmap`을 지원합니다. 권한을 바꾸거나 페이지를 해제하기 전에 [다른 CPU가 해당 매핑의 사용을 멈춥니다](smp.md). |
+| `std.file`, `std.directory`, `std.terminal` | [RAM 파일, 메타데이터 레코드, 콘솔 모드와 폴링](files.md)을 지원합니다. |
+| `std.time` | `clock`은 나노초를 반환합니다. CPU 0이 시계를 100Hz로 갱신합니다. 실제 시각은 [UEFI 시계](../../src/boot/clock.jhp)에서 읽은 값을 기준으로 하고, 읽지 못했으면 `-61`을 반환합니다. 양수인 대기 시간은 타이머 주기 단위로 올림합니다. |
+| `std.thread` | 작업 스레드는 스택과 스레드 ID를 담을 공간을 넘깁니다. 종료할 때 ID를 0으로 바꾸고 대기자를 깨웁니다. 현재 CPU 번호와 CPU 수를 직접 반환합니다. |
+| `std.process`, `std.task` | `spawn(&Start)`는 경로와 인자, 작업 디렉터리, 스트림을 빌립니다. `wait(job, &Exit, ms)`는 결과를 회수하면 1, 실행 중이면 0을 반환합니다. 대기 시간이 음수면 계속 기다립니다. 작업 취소 시 강제 종료와 그룹 여부를 각각 지정합니다. |
+| `std.arena`와 스레드 스택 | `reserve(bytes)`로 실행할 수 없는 전용 메모리를 예약합니다. 권한을 바꾸거나 페이지를 해제하기 전에 [다른 CPU가 해당 매핑의 사용을 멈춥니다](smp.md). |
+
+[ELF 호환 로더](../../src/process/elf.jhp)는 리틀 엔디언 x86-64 정적 실행
+파일도 받습니다. 각 세그먼트의 읽기 권한과 페이지 분리, 파일과 가상 주소의
+페이지 내 위치, 실행 가능한 파일 영역에 있는 진입점을 확인합니다. 실행 가능한
+스택이나 쓰기 가능한 코드, 인터프리터 요청은 거부합니다. 이 경로에서만
+기존 `argc`, `argv`, `envp`와 보조 벡터를 구성하고
+[Linux 호출을 변환](../../src/process/compat.jhp)합니다. ELF를 실행하려면
+이미지 교체 시에도 모든 서비스가 필요합니다.
 
 [자식 생성 코드](../../src/process/user.jhp)는 인수, 환경 변수, 파일, 실행
 이미지와 초기 스택을 확인한 뒤 PID를 공개합니다. 자식마다 주소 공간이
@@ -147,9 +150,9 @@ Linux x86-64와 같은 번호를 사용합니다. 지원하지 않는 호출은 
 종료하고 실행 중인 모든 스레드가 해당 페이지 테이블을 벗어날 때까지
 기다립니다. 자식의 종료 상태는 부모가 읽을 때까지 보관합니다.
 
-`jihoop run`과 `jihoop eval`은 메모리 파일에 ELF를 씁니다.
+`jihoop run`과 `jihoop eval`은 메모리 파일에 실행 이미지를 씁니다.
 [로더](../../src/process/loader.jhp)는 기존 프로그램이 넘긴 인수로 비활성
-주소 공간을 준비하고 검사가 끝난 뒤 `AT_EMPTY_PATH`를 지정한 `execveat`로
+주소 공간을 준비하고 검사가 끝난 뒤 `replace(fd, &Arguments)`로
 실행 이미지를 교체합니다. 스레드가 여러 개인 프로세스에는 `-EBUSY`를
 반환합니다. 다른 프로그램이 없는 상태에서 시작한 포그라운드 프로그램이
 종료되면 init이 남은 프레임 수가 실행 직전과 같은지 확인합니다. 복구할 수 없는 사용자 예외가
@@ -159,7 +162,7 @@ Linux x86-64와 같은 번호를 사용합니다. 지원하지 않는 호출은 
 ## 동작 확인하기
 
 ```sh
-jihoop test --offline -O3 elf/reject regions/capacity input/round_robin
+jihoop test --offline -O3 jx elf/reject regions/capacity input/round_robin
 jihoop test --offline -O3 scheduler terminal guest/compiler guest/smp
 jihoop test --offline -O0 guest/headless
 jihoop test --offline -O3 interactive/jobs interactive/disk interactive/usb interactive/usb_serial

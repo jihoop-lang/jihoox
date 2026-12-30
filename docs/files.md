@@ -50,34 +50,38 @@ ordinary file cannot have children. A successful run prints
 
 ## How the compiler uses the filesystem
 
-* The compiler reads `/proc/self/exe` to locate its library. Opening a
-  directory with `O_PATH` and reading `/proc/self/fd/N` gives the compiler
-  a canonical path for finding a project.
-* `jihoop build` writes a temporary file relative to an open directory.
-  A successful `renameat` publishes the finished ELF under its final name.
-  A reader with the old file open can finish reading it.
-* `jihoop run` creates a memory file with `memfd_create`, writes the ELF
-  and calls `execveat` with an empty path and `AT_EMPTY_PATH`. The loader
-  can validate the bytes before `exec_fd` changes the executable reference
-  and releases descriptors marked `CLOEXEC`. A failed validation preserves
-  those descriptors. The program keeps the current directory and console.
+* A [JX64](jx.md) program uses `path` on an open file to ask for its
+  canonical name. Passing `-1` selects the running image. Anonymous
+  files and unlinked files have no name. Only the ELF compatibility
+  path recognizes `/proc/self/exe` and `/proc/self/fd/N`.
+* `jihoop build` writes a temporary file relative to an open directory
+  and renames it when complete. An existing reader can finish its copy.
+* `jihoop run` writes an anonymous memory file and replaces the running
+  compiler with its contents. The loader checks the image, arguments
+  and service set before releasing any close-on-exec descriptors.
+  The program keeps its current directory and console.
 
 ## Guest file calls
 
-The kernel accepts a subset of the Linux x86-64 ABI. Calls return negative
-errno values on failure. Unknown calls return `-ENOSYS`. An unsupported
-request or a regular file passed to `ioctl` returns `-ENOTTY`.
+The native interface returns a `FileInfo` for metadata. Each `next` call
+writes one `DirectoryEntry` and returns 1, or 0 at the end. Names have
+a byte length and exclude `.` and `..`. The ELF adapter can read the same
+directory through `getdents64`, including dot entries. Both interfaces
+share the cursor of an inherited handle.
+
+Unknown operations return `-38`. Unsupported requests and terminal
+operations on regular files return `-25`.
 
 | Calls | Behavior |
 | --- | --- |
 | `openat`, `close`, `read`, `pread64`, `write`, `lseek` | Separate positions for each open. Reads at an explicit offset leave the position unchanged. Writes after a seek fill any gap with zeros. |
-| `mkdirat`, `chdir`, `getcwd`, `getdents64`, `unlinkat` | Resolve relative paths from the working directory or a directory descriptor. Only empty, unused directories can be removed. |
+| `mkdirat`, `chdir`, `getcwd`, `next`, `unlinkat` | Resolve relative paths from the working directory or a directory descriptor. Only empty, unused directories can be removed. |
 | `renameat`, `renameat2` | Move regular files. The only optional flag is `RENAME_NOREPLACE`. |
 | `fstat`, `newfstatat`, `fchmod`, `faccessat` | Report mode, inode and size. Timestamps are zero. Executable checks use the execute bits. |
-| `readlinkat` | Only the two absolute process paths described above. |
+| `path`, `inspect` | Get the canonical name or a copy of executable metadata from an open file. |
 | `memfd_create` | Anonymous files, optionally with `MFD_CLOEXEC`. No sealing or shared file mappings. |
 | `fcntl` | Duplicate with `F_DUPFD` or `F_DUPFD_CLOEXEC`, read and change the close-on-exec bit, or read status flags. |
-| `ppoll` | Check up to 64 descriptors for input and output or sleep with a timeout. A negative slot is ignored. |
+| `poll` | Check up to 64 descriptors for input and output or sleep with a timeout. A negative slot is ignored. |
 | `ioctl` | The console accepts `TCGETS`, `TCSETS` and `TIOCGWINSZ`. Without a framebuffer the reported size is 80 columns by 24 rows. |
 
 Init gives a new program three console descriptors. A child started by

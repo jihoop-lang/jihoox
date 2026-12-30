@@ -118,8 +118,10 @@ QEMU의 OVMF 환경에서 테스트합니다. EFI 이미지는 서명하지 않�
 관리합니다. 커널 작업은 하나의 잠금을 공유합니다. 백그라운드 작업은 8개까지
 등록할 수 있고 각 작업의 출력을 최대 16KiB까지 보관합니다.
 
-[사용자 ABI](docs/ko/kernel.md)는 Jihoox용 정적 ELF와 호환되는 Linux 정적
-실행 파일을 지원합니다. 동시 실행에는 `std.thread`, `std.process`, `std.task`를
+[JX64 로더](docs/ko/jx.md)는 프로그램 시작 시 Jihoop 문자열과 슬라이스를
+전달합니다. [사용자 ABI](docs/ko/kernel.md)는 호환되는 정적 ELF도 지원합니다.
+`:inspect /hello`로 실행 파일 형식과 요청한 서비스를 확인하세요.
+동시 실행에는 `std.thread`, `std.process`, `std.task`를
 사용하세요. 동적 링크, `fork`, 파이프, 네트워크, 디스크 영구 저장은 지원하지 않습니다.
 재부팅하면 원본 파일로 돌아갑니다. 신뢰할 수 있는 게스트 프로그램을
 사용하세요. 이전 USB 빌드의 실기기 부팅을 확인했고 자동 검사는 QEMU에서

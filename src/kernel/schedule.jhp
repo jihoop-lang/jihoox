@@ -100,7 +100,8 @@ pub fn wake(q: *Queue, process: i64, state: State, key: i64, limit: i64) -> i64 
 pub fn tick(q: *Queue, ticks: i64) {
     for i in FIRST..COUNT {
         let t = &q.tasks[i]
-        if t.state != Sleeping && t.state != Futex && t.state != Polling && t.state != PollingInput { continue }
+        if t.state != Sleeping && t.state != Futex && t.state != Polling &&
+            t.state != PollingInput && t.state != Child { continue }
         if t.deadline != 0 && ticks >= t.deadline {
             if t.state == Futex { t.resume = FutexTimeout }
             t.state = Ready

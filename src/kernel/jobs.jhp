@@ -56,7 +56,9 @@ fn start_job(k: *Kernel, path: str) {
         p = launch(k, kernel_args(opt, BACKGROUND_IMAGE), "", &job.output)
     } else {
         if !program_path(k, &job.name, path) { return }
-        p = launch(k, program_args(line.text(&job.name)), "", &job.output)
+        let name = line.text(&job.name)
+        if executable(k, name) { p = launch(k, [name], "", &job.output) }
+        else { p = launch(k, program_args(name), "", &job.output) }
     }
     if p == null { problem(log, "Cannot start job. Check memory and process slots.\n"); return }
     job.pid = p.pid

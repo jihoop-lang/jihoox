@@ -24,6 +24,7 @@ fn help(log: *Log) {
     write(log, "  :ls [dir]  :cat file      Browse the RAM disk\n")
     write(log, "  :save file  :load file    Keep or load declarations\n")
     write(log, "  :edit file.jhp            Open a source file\n")
+    write(log, "  :inspect file             Show image format and services\n")
     write(log, "  :run [file]               Run a program or try the demo\n\n")
     styled(log, "Jobs\n", fb.RUN)
     write(log, "  :bg file.jhp  :bg :kernel   Start a background job\n")
@@ -99,10 +100,51 @@ fn directory(k: *Kernel, w: *Workspace, path: str) {
     }
 }
 
+fn inspect_image(log: *Log, bytes: []u8) {
+    let info = describe(bytes)
+    if info.entry == 0 { problem(log, "Not a valid executable.\n"); return }
+    if info.version == 0 {
+        write(log, "ELF64 compatibility   services: all\n")
+        return
+    }
+    styled(log, "JX64 v1   ", fb.RUN)
+    write(log, "entry ")
+    hex(log, info.entry)
+    write(log, "   ")
+    if info.kind == image.ARGS { write(log, "main(args: []str)") }
+    else if info.kind == image.COUNT { write(log, "main(argc)") }
+    else if info.kind == image.ARGV { write(log, "main(argc, argv)") }
+    else if info.kind == image.CUSTOM { write(log, "_start") }
+    else { write(log, "main()") }
+    write(log, "\n  services:")
+    if info.services == 0 { write(log, " none") }
+    var bit = 1
+    while bit <= jx.SERVICES {
+        if (bit & info.services) != 0 { write(log, " "); write(log, jx.service_name(bit)) }
+        bit = bit << 1
+    }
+    write(log, "\n  bytes: ")
+    number(log, info.text)
+    write(log, " code   ")
+    number(log, info.literals)
+    write(log, " literals   ")
+    number(log, info.initialized)
+    write(log, " data   ")
+    number(log, info.memory - info.initialized)
+    write(log, " zeroed   ")
+    number(log, info.debug)
+    write(log, " debug\n")
+}
+
+fn executable(k: *Kernel, path: str) -> bool {
+    describe(fs.file(k.disk, path)).entry != 0
+}
+
 fn run_file(k: *Kernel, path: str) {
     var full = zeroed(line.Line)
     if !program_path(k, &full, path) { return }
-    let status = run(k, program_args(line.text(&full)))
+    let name = line.text(&full)
+    let status = if executable(k, name) { run(k, [name]) } else { run(k, program_args(name)) }
     if status != 0 {
         if k.log.partial { write(&k.log, "\n") }
         note(&k.log, "Exit status ")
@@ -127,6 +169,7 @@ fn file_command(k: *Kernel, w: *Workspace, name: str, path: str) {
         return
     }
     if !fs.regular(k.disk, path) { problem(log, "File not found.\n"); return }
+    if name == ":inspect" { inspect_image(log, fs.file(k.disk, path)); return }
     let text = str(fs.file(k.disk, path))
     if text.len > 65536 { problem(log, "File is larger than 64 KiB.\n"); return }
     for byte in text {
@@ -146,7 +189,7 @@ fn system_info(k: *Kernel, w: *Workspace) {
     let log = &k.log
     fb.overview(&log.console, &k.info)
     w.overview = true
-    styled(log, "Jihoox   x86-64   UEFI\n", fb.RUN)
+    styled(log, "Jihoox   x86-64   JX64   UEFI\n", fb.RUN)
     write(log, w.devices)
     write(log, "\n")
     number(log, k.pages.available >> 8)
@@ -277,7 +320,7 @@ fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
     fb.title(&log.console, "Workspace", w.devices)
     if !checked { problem(log, "Startup check failed. See :log for details.\n") }
     if !usb && !ps2 { problem(log, "No local keyboard detected. Use COM1 for input.\n") }
-    styled(log, "Jihoop is ready.\n", fb.RUN)
+    styled(log, "Jihoop is ready.   Jihoox / JX64\n", fb.RUN)
     write(log, "Try  ")
     styled(log, "let x = 6", fb.VALUE)
     write(log, "  then  ")

@@ -307,7 +307,7 @@ pub fn user(s: *Space, kernel: *Space) -> bool {
     for i in 8..512 { dir[i] = low[i] }
     for i in 1..kernel.roots.len {
         if kernel.roots[i] == 0 { continue }
-        // PML4[0] already covers the ELF and anonymous ranges. Allocate
+        // PML4[0] already covers the image and anonymous ranges. Allocate
         // the stack slot now so that later faults update shared tables.
         if descend(s, target, region.STACK >> 39, USER, true) == null { destroy(s); return false }
         let root = phys.alloc(s.pages, 1)

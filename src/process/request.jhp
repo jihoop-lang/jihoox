@@ -1,0 +1,160 @@
+// Snapshot the calling process's request while its pages are active.
+// Untrusted descriptors stay pairs of integers until we have copied their
+// contents into the caller's kernel scratch space.
+import "../abi/jihoox.jhp" as jx
+import "../fs/archive.jhp" { PATH_MAX }
+import "../fs/bounds.jhp" { bounded_end }
+import "../memory/layout.jhp" { PAGE_SIZE }
+import "stack.jhp" { native_room }
+
+pub struct Memory {
+    context: *u8
+    access: fn(*u8, i64, i64, bool) -> bool
+}
+
+// Keep these records in place until the loader has made the new stack.
+pub struct Words {
+    argv: []str
+    env: []str
+    private args: [jx.LAUNCH_WORDS]str
+    private vars: [jx.LAUNCH_WORDS]str
+    private data: [PAGE_SIZE]u8
+}
+
+pub struct Start {
+    path: str
+    cwd: str
+    streams: [3]i64
+    group: bool
+    private path_bytes: [PATH_MAX]u8
+    private cwd_bytes: [PATH_MAX]u8
+}
+
+struct View { address: i64, len: i64 }
+
+fn readable(m: Memory, address: i64, n: i64, alignment: i64) -> bool {
+    address > 0 && (address & (alignment - 1)) == 0 &&
+        bounded_end(address, n, 0x7fffffffffffffff) >= 0 &&
+        m.access != null && m.access(m.context, address, n, false)
+}
+
+// Reserve one byte for the launch page terminator or PATH_MAX. Empty
+// views need no mapping and never retain an address chosen by the user.
+fn text(m: Memory, src: View, bytes: [var]u8, dest: *str, too_long: i64) -> i64 {
+    let n = src.len
+    if n < 0 { return -22 }
+    if n >= bytes.len { return too_long }
+    if n != 0 && !readable(m, src.address, n, 1) { return -14 }
+    let data = src.address as *u8
+    for i in 0..n {
+        let ch = data[i]
+        if ch == 0 { return -22 }
+        bytes[i] = ch
+    }
+    bytes[n] = 0
+    *dest = str(bytes[..n])
+    0
+}
+
+fn list(m: Memory, src: View, dest: [var]str, bytes: [var]u8, used: *i64) -> i64 {
+    let n = src.len
+    if n < 0 || n > dest.len { return -7 }
+    if n != 0 && !readable(m, src.address, n * size_of(View), 8) { return -14 }
+    let table = src.address as *View
+    for i in 0..n {
+        let word = table[i]
+        let at = *used
+        if at < 0 || at >= bytes.len { return -7 }
+        let status = text(m, word, bytes[at..], &dest[i], -7)
+        if status != 0 { return status }
+        *used = at + word.len + 1
+    }
+    0
+}
+
+// NR_REPLACE takes a standalone Arguments. NR_SPAWN embeds the same
+// fields in Start. Check counts before multiplying any descriptor sizes.
+pub fn arguments(m: Memory, address: i64, out: *Words) -> i64 {
+    if !readable(m, address, size_of(jx.Arguments), 8) { return -14 }
+    let program = *((address + offset_of(jx.Arguments, program)) as *View)
+    let args = *((address + offset_of(jx.Arguments, args)) as *View)
+    let env = *((address + offset_of(jx.Arguments, environment)) as *View)
+    if args.len < 0 || env.len < 0 { return -22 }
+    if args.len >= out.args.len || env.len > out.vars.len { return -7 }
+    let room = native_room(args.len + 1, env.len)
+    if room < 1 || room > out.data.len { return -7 }
+    let bytes = out.data[..room]
+    let name = text(m, program, bytes, &out.args[0], -7)
+    if name != 0 { return name }
+    var used = program.len + 1
+    let status = list(m, args, out.args[1..], bytes, &used)
+    if status != 0 { return status }
+    let variables = list(m, env, out.vars[..], bytes, &used)
+    if variables != 0 { return variables }
+    out.argv = out.args[..args.len + 1]
+    out.env = out.vars[..env.len]
+    0
+}
+
+pub fn spawn(m: Memory, address: i64, out: *Start, words: *Words) -> i64 {
+    if !readable(m, address, size_of(jx.Start), 8) { return -14 }
+    let path = *((address + offset_of(jx.Start, path)) as *View)
+    let cwd = *((address + offset_of(jx.Start, cwd)) as *View)
+    let streams = *((address + offset_of(jx.Start, streams)) as *[3]i64)
+    let group = *((address + offset_of(jx.Start, group)) as *u8)
+    if group > 1 { return -22 }
+    if path.len == 0 { return -2 }
+    let file = text(m, path, out.path_bytes[..], &out.path, -36)
+    if file != 0 { return file }
+    let dir = text(m, cwd, out.cwd_bytes[..], &out.cwd, -36)
+    if dir != 0 { return dir }
+    let status = arguments(m, address + offset_of(jx.Start, words), words)
+    if status != 0 { return status }
+    out.group = group == 1
+    out.streams = streams
+    0
+}
+
+// ELF alone supplies NUL-terminated vectors. Read each slot once, then
+// check each new page as the string crosses it. Copy into the same kernel
+// storage used by native requests so the loader never reads user memory.
+fn vector(m: Memory, address: i64, dest: [var]str, bytes: [var]u8, used: *i64) -> i64 {
+    if address == 0 { return 0 }
+    var slot = address
+    for i in 0..dest.len + 1 {
+        if !readable(m, slot, 8, 1) { return -14 }
+        let base = *(slot as *i64)
+        if base == 0 { return i }
+        if i >= dest.len { return -7 }
+        if bounded_end(base, bytes.len, 0x7fffffffffffffff) < 0 { return -14 }
+        let start = *used
+        if start < 0 || start >= bytes.len { return -7 }
+        var end = start
+        while end >= 0 && end < bytes.len {
+            let at = base + (end - start)
+            if (end == start || (at & (PAGE_SIZE - 1)) == 0) && !readable(m, at, 1, 1) { return -14 }
+            let ch = *(at as *u8)
+            bytes[end] = ch
+            if ch == 0 { break }
+            end += 1
+        }
+        if end < start || end >= bytes.len { return -7 }
+        dest[i] = str(bytes[start..end])
+        *used = end + 1
+        slot += 8
+    }
+    -7
+}
+
+pub fn legacy(m: Memory, argv: i64, envp: i64, out: *Words) -> i64 {
+    var used = 0
+    let argc = vector(m, argv, out.args[..], out.data[..], &used)
+    if argc < 0 { return argc }
+    if argc < 1 || argc > out.args.len { return -22 }
+    let count = vector(m, envp, out.vars[..], out.data[..], &used)
+    if count < 0 { return count }
+    if count > out.vars.len { return -7 }
+    out.argv = out.args[..argc]
+    out.env = out.vars[..count]
+    0
+}

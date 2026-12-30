@@ -116,8 +116,10 @@ Jihoox is tested with QEMU and OVMF. The EFI image is unsigned. The
 slots. Kernel operations share one lock. The workspace keeps up to eight
 background jobs and up to 16 KiB of detached output per job.
 
-The [user ABI](docs/kernel.md) supports static Jihoox ELF programs and
-compatible static Linux binaries. Use `std.thread`, `std.process` and
+The [JX64 loader](docs/jx.md) starts a program with Jihoop strings and
+slices. The [user ABI](docs/kernel.md) also accepts compatible static ELF
+programs. Use `:inspect /hello` to see the image format and requested
+services. Use `std.thread`, `std.process` and
 `std.task` for concurrency. Dynamic linking, `fork`, pipes, networking and
 persistent disk writes are unavailable. Rebooting restores the original files. Use trusted
 guest programs. An earlier USB build booted on a physical PC. Automatic

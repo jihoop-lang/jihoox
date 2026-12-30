@@ -14,12 +14,22 @@ pub fn deadline(ticks: i64, seconds: i64, nanos: i64) -> i64 {
     whole + part
 }
 
-pub fn clock(ticks: i64, unix_start: i64, kind: i64, dest: *i64) -> i64 {
+pub fn after_ms(ticks: i64, ms: i64) -> i64 {
+    if ms < 0 { return 0 }
+    deadline(ticks, ms / 1000, (ms % 1000) * 1000000)
+}
+
+pub fn clock_ns(ticks: i64, unix_start: i64, kind: i64) -> i64 {
     if kind != 0 && kind != 1 { return -22 }
     let base = if kind == 1 { 0 } else { unix_start }
     if base < 0 { return -61 }
     if ticks < 0 || ticks > (MAX - base) / PERIOD { return -75 }
-    let ns = base + ticks * PERIOD
+    base + ticks * PERIOD
+}
+
+pub fn clock(ticks: i64, unix_start: i64, kind: i64, dest: *i64) -> i64 {
+    let ns = clock_ns(ticks, unix_start, kind)
+    if ns < 0 { return ns }
     dest[0] = ns / 1000000000
     dest[1] = ns % 1000000000
     0

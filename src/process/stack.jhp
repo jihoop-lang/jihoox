@@ -1,10 +1,11 @@
-// Linux x86-64 entry stack. Construct one page through its kernel alias.
-// All pointers above argc are guest virtual addresses. Include AT_PAGESZ
-// and the AT_NULL terminator after the two pointer vectors.
+// Construct one page through its kernel alias. Descriptors in the result
+// refer only to guest virtual addresses in this page.
 import std.bytes { copy_into }
+import "../abi/jihoox.jhp" as jx
 import "../memory/regions.jhp" { TOP, PAGE }
 
-pub const MAX_WORDS: i64 = 64
+pub const MAX_WORDS: i64 = jx.LAUNCH_WORDS
+const BASE: i64 = TOP - PAGE
 
 fn payload(words: []str) -> i64 {
     var total = 0
@@ -16,38 +17,81 @@ fn payload(words: []str) -> i64 {
     total
 }
 
-fn put(dst: *u8, vector: *i64, start: i64, words: []str) -> i64 {
+// Check lengths, terminators and available space before the first write.
+fn placement(page: [var]u8, argv: []str, env: []str, header: i64) -> i64 {
+    if page.len != PAGE || (page.data as i64 & 7) != 0 ||
+        argv.len < 1 || argv.len > MAX_WORDS || env.len > MAX_WORDS { return -1 }
+    let arguments = payload(argv)
+    let variables = payload(env)
+    if arguments < 0 || variables < 0 { return -1 }
+    (PAGE - header - arguments - variables) & -16
+}
+
+fn put(dst: *u8, vector: *i64, views: *str, start: i64, words: []str) -> i64 {
     var offset = start
     for i, word in words {
-        vector[i] = TOP - PAGE + offset
         let dest = dst + offset
         let n = word.len
         if n < 0 || n > PAGE || dest == null || !copy_into(slice_from(dest, n), word) { return -1 }
+        let address = (BASE + offset) as *u8
+        if address == null { return -1 }
+        if views != null { views[i] = str(slice_from(address, n)) }
+        else { vector[i] = address as i64 }
         offset += word.len
         dst[offset] = 0
         offset += 1
     }
-    vector[words.len] = 0
+    if vector != null { vector[words.len] = 0 }
     offset
 }
 
+// Include the program in argc. Every word still needs a trailing zero
+// in the returned byte budget, even an empty argument.
+pub fn native_room(argc: i64, envc: i64) -> i64 {
+    if argc < 1 || argc > MAX_WORDS || envc < 0 || envc > MAX_WORDS { return -1 }
+    PAGE - size_of(jx.Launch) - (argc - 1 + envc) * size_of(str)
+}
+
+// JXLA embeds the program name in the record and places argument and
+// environment descriptors after it. A native entry takes args directly.
+pub fn native(page: [var]u8, argv: []str, env: []str, services: i64) -> i64 {
+    if (services & jx.SERVICES) != services { return 0 }
+    let header = PAGE - native_room(argv.len, env.len)
+    let start = placement(page, argv, env, header)
+    if start < 0 || argv.len < 1 { return 0 }
+    let launch = (page.data + start) as *jx.Launch
+    let table = start + size_of(jx.Launch)
+    let args = (page.data + table) as *str
+    let count = argv.len - 1
+    let first = put(page.data, null, &launch.program, start + header, argv[..1])
+    if first < 0 { return 0 }
+    let last = put(page.data, null, args, first, argv[1..])
+    if last < 0 || put(page.data, null, args + count, last, env) < 0 { return 0 }
+    let guest = (BASE + table) as *str
+    let variables = guest + count
+    if guest == null || variables == null { return 0 }
+    launch.magic = jx.LAUNCH_MAGIC
+    launch.version = jx.LAUNCH_VERSION
+    launch.services = services
+    launch.args = slice_from(guest, count)
+    launch.environment = slice_from(variables, env.len)
+    BASE + start
+}
+
+// Linux x86-64 ELF carries argc, two NUL-terminated vectors, AT_PAGESZ
+// and AT_NULL. The JX loader never constructs this auxiliary vector.
 pub fn build(page: [var]u8, argv: []str, env: []str) -> i64 {
-    if page.len != PAGE || (page.data as i64 & 7) != 0 ||
-        argv.len < 1 || argv.len > MAX_WORDS || env.len > MAX_WORDS { return 0 }
-    let arguments = payload(argv)
-    let variables = payload(env)
-    if arguments < 0 || variables < 0 { return 0 }
     let header = (7 + argv.len + env.len) * 8
-    let start = (PAGE - header - arguments - variables) & -16
+    let start = placement(page, argv, env, header)
     if start < 0 { return 0 }
     let words = (page.data + start) as *i64
     words[0] = argv.len
-    let offset = put(page.data, words + 1, start + header, argv)
-    if offset < 0 || put(page.data, words + 2 + argv.len, offset, env) < 0 { return 0 }
+    let offset = put(page.data, words + 1, null, start + header, argv)
+    if offset < 0 || put(page.data, words + 2 + argv.len, null, offset, env) < 0 { return 0 }
     let aux = words + 3 + argv.len + env.len
     aux[0] = 6
     aux[1] = PAGE
     aux[2] = 0
     aux[3] = 0
-    TOP - PAGE + start
+    BASE + start
 }
