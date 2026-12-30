@@ -10,20 +10,43 @@ moves toward the prompt and **Esc** goes straight back. The editor uses
 the same grid. A search highlight covers spaces and leaves room for the
 caret below it.
 
+## Korean text
+
+Try `:run /examples/korean.jhp`. At the name prompt, press **Ctrl+O**,
+type `gksrmf`, press **Ctrl+O** again and press **Enter**. The greeting
+reads `안녕하세요, 한글`.
+See the [editor guide](editor.md) for composing and replacing text.
+
+Each Hangul syllable or compatibility jamo takes two columns. At the end
+of a row the whole character wraps together. **Backspace** erases both
+columns. A clipped field leaves a blank at a cut edge. In `A한B` the
+letter `B` starts at byte offset 4 and display column 3, counting from
+zero. Pass byte offsets to the draft caret and one color per display
+column to the field and draft functions.
+
+The [stroke font](../src/drivers/hangul.jhp) draws the 11,172 modern
+syllables and 51 compatibility jamo from ㄱ through ㅣ. It composes the
+consonants and vowel directly at 12 × 8 pixels on small displays or
+24 × 16 pixels at scale two. Higher scales enlarge the latter mask.
+No external font file is needed. The console accepts UTF-8 split across
+`put` and `write` calls. Other non-ASCII characters display as `?`.
+
 ## How a write reaches the screen
 
-The [console](../src/drivers/framebuffer.jhp) keeps a two-byte character
-and style pair for each cell on screen. The live transcript and 256 older
-rows share a second array. A scroll advances the top row in this ring
-and clears only the newly exposed row. A single `write` can scroll many
+The [console](../src/drivers/framebuffer.jhp) keeps two bytes per cell.
+A wide character spans a pair of cells, each with its own color.
+The live transcript and 256 older rows share a second array.
+A scroll advances the top row in this ring and clears only the newly
+exposed row. A single `write` can scroll many
 times before the driver paints the final view. Separate calls still
 publish their results immediately.
 
-The [painter](../src/drivers/display.jhp) compares cells in RAM, then
-compares the old and new glyphs. It writes changed dots to the display
-without reading video memory. It decodes the 95 ASCII glyphs once into
-760 bytes. If only the first grid fits, scrolling still works. Early
-diagnostics can also draw without either array.
+The [painter](../src/drivers/display.jhp) compares cells in RAM and
+never reads video memory. It decodes the 95 ASCII glyphs once into
+760 bytes and writes only changed dots for ordinary ASCII cells.
+It repaints both cells of a changed Hangul glyph together. If only the
+first grid fits, scrolling still works. Early diagnostics can also draw
+without either array.
 
 `suspend` hides the caret and leaves the transcript in the ring. Draw
 temporary fields on the visible grid or collect several writes before
@@ -65,6 +88,7 @@ jihoop run --offline -O3 "$dir/tools/framebuffer.jhp" -- "$input"
 jihoop run --offline -O3 tools/framebuffer.jhp -- "$input"
 ```
 
+These measurements predate Hangul support.
 On one x86-64 Linux host with an AMD EPYC 9V74 and Jihoop 0.29.0,
 six paired runs alternated which version went first. These are the
 medians of 30 samples per version, isolating the renderer changes.
