@@ -1,0 +1,52 @@
+import std.bytes { copy_into }
+import "elf.jhp" as elf
+import "stack.jhp" as stack
+import "../memory/paging.jhp" as vm
+import "../memory/regions.jhp" { TOP, PAGE }
+
+pub struct Entry { pc: i64, sp: i64 }
+
+// Copy only file-backed bytes into fresh zeroed pages. This handles the
+// compiler's compact non-page-aligned file offsets and a trailing BSS.
+fn load(s: *vm.Space, data: []u8, seg: elf.Segment) -> bool {
+    let end = seg.address + seg.memory
+    var page = seg.address & -PAGE
+    while page < end {
+        let p = vm.allocate(s, page, (seg.flags & 2) != 0, (seg.flags & 1) != 0)
+        if p == null { return false }
+        let first = if page > seg.address { page } else { seg.address }
+        let from = seg.offset + (first - seg.address)
+        let left = seg.address + seg.size - first
+        let room = page + PAGE - first
+        let bytes = if left < room { left } else { room }
+        if bytes > 0 {
+            let dest = p + (first - page)
+            if dest == null || from < 0 || from > data.len - bytes ||
+                !copy_into(slice_from(dest, bytes), data[from..from + bytes]) { return false }
+        }
+        page += PAGE
+    }
+    true
+}
+
+// Build into an empty, inactive space. On any failure the caller can
+// continue with its original executable, stack, descriptors and arguments.
+pub fn prepare(s: *vm.Space, kernel: *vm.Space, data: []u8, argv: []str, env: []str) -> Entry {
+    let bad = zeroed(Entry)
+    var image = elf.inspect(data)
+    if image.entry == 0 || !vm.user(s, kernel) { return bad }
+    for i in 0..image.count {
+        let seg = elf.segment(&image, i)
+        if seg.kind == 1 && seg.memory > 0 && !load(s, data, seg) {
+            vm.destroy(s);
+            return bad
+        }
+    }
+    let page = vm.allocate(s, TOP - PAGE, true, false)
+    if page != null {
+        let sp = stack.build(slice_from(page, PAGE), argv, env)
+        if sp != 0 { return Entry { pc: image.entry, sp } }
+    }
+    vm.destroy(s);
+    bad
+}

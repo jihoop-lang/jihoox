@@ -1,0 +1,78 @@
+// The stat and linux_dirent64 layouts consumed by libjihoop on x86-64.
+// Copy bytes from aligned records because a user buffer can be unaligned.
+struct Stat {
+    device: i64
+    inode: i64
+    links: i64
+    mode: u32
+    uid: u32
+    gid: u32
+    padding: u32
+    special: i64
+    size: i64
+    block_size: i64
+    blocks: i64
+    times: [6]i64
+    reserved: [3]i64
+}
+
+fn stat(p: *Process, n: *Node, address: i64) -> i64 {
+    if n == null { return -2 }
+    if !allowed(p, address, size_of(Stat), true) { return -14 }
+    var info = zeroed(Stat)
+    info.device = 1
+    info.inode = n.inode
+    if n.parent != null { info.links = 1 }
+    info.mode = n.mode as u32
+    info.size = n.len
+    info.block_size = 4096
+    info.blocks = (n.len + 511) / 512
+    copy_bytes(address as *u8, (&info) as *u8, size_of(Stat))
+    0
+}
+
+struct Dirent {
+    inode: i64
+    offset: i64
+    size: u16
+    kind: u8
+    name: [256]u8
+}
+
+fn entries(p: *Process, h: *Handle, address: i64, count: i64) -> i64 {
+    if h == null { return -9 }
+    if !directory(h.node) { return -20 }
+    if count < 0 { return -22 }
+    var next = h.node.first
+    var index = 2
+    while next != null && index < h.pos {
+        next = next.next
+        index += 1
+    }
+    var bytes = 0
+    while h.pos < 2 || next != null {
+        var n = h.node
+        var name: str = "."
+        if h.pos == 1 { n = h.node.parent; name = ".." }
+        else if h.pos >= 2 { n = next; next = next.next; name = n.name }
+        var row = zeroed(Dirent)
+        let size = (offset_of(Dirent, name) + name.len + 1 + 7) & -8
+        if name.len >= row.name.len || size > count - bytes {
+            if bytes == 0 { return -22 }
+            break
+        }
+        if !allowed(p, address + bytes, size, true) {
+            if bytes == 0 { return -14 }
+            break
+        }
+        row.inode = n.inode
+        row.offset = h.pos + 1
+        row.size = size as u16
+        row.kind = if directory(n) { 4 } else { 8 }
+        copy_into(row.name[..], name);
+        copy_bytes((address + bytes) as *u8, (&row) as *u8, size)
+        bytes += size
+        h.pos += 1
+    }
+    bytes
+}

@@ -1,0 +1,50 @@
+import std.testing { expect_command, includes, exact }
+import std.task { Context, getenv, jihoop }
+
+fn checker(ctx: *Context) -> str {
+    let configured = getenv(ctx, "JPROOF")
+    if configured == "" { "jproof" } else { configured }
+}
+
+// Every accepted user buffer ends inside the same address window where it began.
+pub fn test_user(ctx: *Context) {
+    let vc = format(ctx.mem, f"{ctx.tmp}/regions.jvc")
+    let core = format(ctx.mem, f"{ctx.tmp}/regions.jvir")
+    let source: str = "src/memory/regions.jhp"
+    jihoop(ctx, ["check", "--offline", "--lib", "--target", "uefi", "--vc-proof", vc, source])
+    jihoop(ctx, ["check", "--offline", "--lib", "--target", "uefi", "--vc-core", core, source])
+    expect_command(ctx, [checker(ctx), vc, core], 0, includes("matched expected Core"), exact(""))
+}
+
+fn export_proof(ctx: *Context, option: str, path: str) {
+    // Mutable slice proofs concern unoptimized Core. The executable tests
+    // separately exercise the resulting machine code at both optimization levels.
+    jihoop(ctx, ["check", "--offline", "--lib", "--target", "x86_64-uefi", "-O0", option, path, "src/memory/frames.jhp"])
+}
+
+// Replay the actual frame allocator against the exported Core and theorem goals.
+pub fn test_replay(ctx: *Context) {
+    let tool = checker(ctx)
+    let vc = format(ctx.mem, f"{ctx.tmp}/frames.jvc")
+    let core = format(ctx.mem, f"{ctx.tmp}/frames.jvir")
+    let proof = format(ctx.mem, f"{ctx.tmp}/frames.jcube")
+    let goals = format(ctx.mem, f"{ctx.tmp}/frames.jgoals")
+    export_proof(ctx, "--vc-proof", vc)
+    export_proof(ctx, "--vc-core", core)
+    expect_command(ctx, [tool, vc, core], 0, includes("matched expected Core"), exact(""))
+    export_proof(ctx, "--cubical-proof", proof)
+    export_proof(ctx, "--cubical-goals", goals)
+    expect_command(ctx, [tool, proof, goals], 0,
+        exact("checked cubical theorems: 4\nmatched expected cubical goals\n"), exact(""))
+}
+
+// The optimized identity-window predicate agrees for every pair of u64 words.
+pub fn test_window(ctx: *Context) {
+    let original = format(ctx.mem, f"{ctx.tmp}/window.jbv")
+    let optimized = format(ctx.mem, f"{ctx.tmp}/window.opt.jbv")
+    let source: str = "src/memory/physical.jhp"
+    jihoop(ctx, ["check", "--offline", "--lib", "--target", "x86_64-uefi", "-O0", "--bv-proof", original, source])
+    jihoop(ctx, ["check", "--offline", "--lib", "--target", "x86_64-uefi", "-O3", "--bv-proof", optimized, source])
+    expect_command(ctx, [checker(ctx), optimized, original], 0,
+        includes("validated optimized bit-vector Core\nmatched expected bit-vector Core"), exact(""))
+}

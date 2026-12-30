@@ -1,0 +1,85 @@
+// A single CPU updates this queue with interrupts disabled. Decode the
+// translated set-1 scan codes used by a PC keyboard and ignore extended keys.
+pub const CAPACITY = 256
+
+pub struct Keys {
+    private data: [CAPACITY]u8
+    private first: i64
+    private count: i64
+    private shifts: u8
+    private controls: u8
+    private caps: bool
+    private extended: bool
+    private cr: bool
+}
+
+// A serial terminal can send Enter as CR, LF or a CRLF pair, including
+// a pair split across timer ticks. A PS/2 Enter always stands on its own.
+pub fn serial(keys: *Keys, byte: u8) {
+    if byte != 10 || !keys.cr { push(keys, if byte == 13 { 10u8 } else { byte }) }
+    keys.cr = byte == 13
+}
+
+pub fn push(keys: *Keys, byte: u8) {
+    if byte == 0 { return }
+    if keys.count == keys.data.len {
+        if byte != 27 && byte != 3 { return }
+        keys.count -= 1
+    }
+    keys.data[(keys.first + keys.count) & (CAPACITY - 1)] = byte
+    keys.count += 1
+}
+
+pub fn pop(keys: *Keys) -> u8 {
+    if keys.count == 0 { return 0 }
+    let value = keys.data[keys.first & (CAPACITY - 1)]
+    keys.first = (keys.first + 1) & (CAPACITY - 1)
+    keys.count -= 1
+    value
+}
+
+// A task that never reads stdin must still be interruptible after other
+// keys were typed. Discard the canceled line. Keep input after the break.
+pub fn interrupted(keys: *Keys) -> bool {
+    for i in 0..keys.count {
+        let at = (keys.first + i) & (CAPACITY - 1)
+        let ch = keys.data[at]
+        if ch != 27 && ch != 3 { continue }
+        keys.first = (at + 1) & (CAPACITY - 1)
+        keys.count -= i + 1
+        return true
+    }
+    false
+}
+
+pub fn scan(keys: *Keys, code: u8) {
+    if code == 0xe0 || code == 0xe1 { keys.extended = true; return }
+    let extended = keys.extended
+    keys.extended = false
+    let index = (code & 127) as i64
+    if index == 29 {
+        let bit = if extended { 2u8 } else { 1u8 }
+        if code < 128 { keys.controls = keys.controls | bit }
+        else { keys.controls = keys.controls & (bit ^ 255) }
+        return
+    }
+    if extended {
+        if code == 28 { push(keys, 10) }
+        return
+    }
+    if index == 42 || index == 54 {
+        let bit = if index == 42 { 1u8 } else { 2u8 }
+        if code < 128 { keys.shifts = keys.shifts | bit }
+        else { keys.shifts = keys.shifts & (bit ^ 255) }
+        return
+    }
+    if code >= 128 { return }
+    if code == 58 { keys.caps = !keys.caps; return }
+    let plain: str = "\0\x1b1234567890-=\x08\tqwertyuiop[]\n\0asdfghjkl;'\x60\0\\zxcvbnm,./\0*\0 "
+    let upper: str = "\0\x1b!@#$%^&*()_+\x08\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 "
+    if index < 0 || index >= plain.len || index >= upper.len { return }
+    let ch = plain[index]
+    if keys.controls != 0 && ch >= 'a' && ch <= 'z' { push(keys, ch - 'a' + 1); return }
+    let caps = keys.caps && ch >= 'a' && ch <= 'z'
+    push(keys, if (keys.shifts != 0) != caps { upper[index] } else { ch })
+}

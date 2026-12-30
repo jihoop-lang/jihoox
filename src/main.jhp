@@ -1,0 +1,6 @@
+import libjihoop.uefi as efi
+import "kernel/start.jhp" { boot }
+
+fn efi_main(image: *u8, system: *efi.SystemTable) -> u64 {
+    boot(image, system)
+}

@@ -1,0 +1,38 @@
+// No heap and no firmware calls, including while reporting a fault.
+import std.bytes { IntBuffer, format_int_text }
+import "../drivers/framebuffer.jhp" as fb
+import "../drivers/serial.jhp" as serial
+import "../arch/x86_64/cpu.jhp" as cpu
+
+pub struct Log {
+    console: fb.Console
+    testing: bool
+}
+
+pub fn write(log: *Log, text: str) {
+    serial.write(text)
+    fb.write(&log.console, text)
+}
+
+pub fn number(log: *Log, n: i64) {
+    var storage = zeroed(IntBuffer)
+    write(log, format_int_text(&storage, n))
+}
+
+pub fn hex(log: *Log, n: i64) {
+    let digits: str = "0123456789abcdef"
+    var buf = zeroed([18]u8)
+    buf[0] = '0'
+    buf[1] = 'x'
+    for i in 2..buf.len { buf[i] = digits[(n >> (4 * (17 - i))) & 15] }
+    write(log, str(buf[..]))
+}
+
+pub fn panic(log: *Log, message: str) -> never {
+    cpu.disable()
+    write(log, "[panic] ")
+    write(log, message)
+    write(log, "\n")
+    if log.testing { cpu.report(17) }
+    cpu.stop()
+}

@@ -1,0 +1,358 @@
+import std.arena { alloc, alloc_one }
+import std.build { Context, cd, mkdir, read, write, jihoop, entries }
+import std.bytes { copy_into }
+import std.slice { clone }
+import std.testing { expect, expect_equal, expect_command, exact, fail }
+import libjihoop.numbers as linux
+import "../../src/fs/archive.jhp" as archive
+import "../../src/fs/bounds.jhp" { bounded_end }
+import "../../src/fs/ramfs.jhp" as fs
+import "../../tools/pack.jhp" as pack
+
+fn inputs(lib: str, root: str) -> pack.Inputs {
+    pack.Inputs { compiler: "kit/compiler", lib, root, source: "src", efi: "kernel", verify: false }
+}
+
+// Use real task paths including a space. The mock executable and source
+// are intentionally tiny so allocation failures are easy to reproduce.
+fn fixture(ctx: *Context) -> [var]u8 {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "kit/lib dir/std")
+    mkdir(ctx, "root/examples")
+    mkdir(ctx, "src")
+    write(ctx, "src/main.jhp", "entry")
+    write(ctx, "kernel", "firmware")
+    write(ctx, "kit/compiler", "Jihoop\0x64")
+    write(ctx, "kit/lib dir/std/io.jhp", "io")
+    write(ctx, "root/examples/hello.jhp", "hello")
+    write(ctx, "root/examples/빈 파일", "")
+    pack.image(ctx, "disk", inputs("kit/lib dir", "root"))
+    clone(u8, ctx.mem, read(ctx, "disk"))
+}
+
+// Build twice with equivalent directory arguments and retain exact file bytes.
+pub fn test_pack(ctx: *Context) {
+    let image = fixture(ctx)
+    pack.image(ctx, "disk", inputs("kit/lib dir/", "root/"))
+    expect_equal(str(image), read(ctx, "disk"))
+    let v = fs.mount(image.data, image.len, alloc(ctx.mem, 65536), 65536)
+    expect(v != null)
+    expect_equal(str(fs.file(v, "/bin/jihoop")), "Jihoop\0x64")
+    expect_equal(str(fs.file(v, "/boot/original.efi")), "firmware")
+    expect_equal(str(fs.file(v, "/boot/mode")), "interactive")
+    expect_equal(str(fs.file(v, "/boot/opt")), ctx.opt)
+    expect_equal(str(fs.file(v, "/src/main.jhp")), "entry")
+    expect_equal(str(fs.file(v, "/lib/std/../std/./io.jhp")), "io")
+    expect_equal(str(fs.file(v, "//examples///hello.jhp")), "hello")
+    expect_equal(fs.file(v, "/absent").len, 0)
+    expect_equal(fs.file(v, "/bin/jihoop/").len, 0)
+}
+
+// The guest example round-trips binary data without overwriting a caller's file.
+pub fn test_guest(ctx: *Context) {
+    let exe = format(ctx.mem, f"{ctx.tmp}/files")
+    let dir = format(ctx.mem, f"{ctx.tmp}/work")
+    let path = format(ctx.mem, f"{dir}/sample file")
+    mkdir(ctx, dir)
+    jihoop(ctx, ["build", "--offline", ctx.opt, "root/examples/files.jhp", "-o", exe])
+    expect_command(ctx, [exe, path], 0, exact("Jihoox read back 12 bytes\n"), exact(""))
+    expect_equal(entries(ctx, dir).len, 0)
+    write(ctx, path, "original")
+    expect_command(ctx, [exe, path], 1, exact("Cannot create file\n"), exact(""))
+    expect_equal(read(ctx, path), "original")
+    expect_command(ctx, [exe], 2, exact("Pass a new file path\n"), exact(""))
+}
+
+// Check zero, exact fit and overflow at the signed word boundary.
+pub fn test_limits() {
+    let last = 0x7fffffffffffffff
+    expect_equal(bounded_end(0, 0, 0), 0)
+    expect_equal(bounded_end(last, 0, last), last)
+    expect_equal(bounded_end(last - 3, 3, last), last)
+    expect_equal(bounded_end(last - 3, 4, last), -1)
+    expect_equal(bounded_end(-1, last, last), -1)
+    expect_equal(bounded_end(0, -1, last), -1)
+    expect_equal(bounded_end(last, 0, -9223372036854775808), -1)
+}
+
+// Reject partial archives, extra bytes, aliases, duplicate files and prefix conflicts.
+pub fn test_archive(ctx: *Context) {
+    let image = fixture(ctx)
+    let scratch = alloc(ctx.mem, 65536)
+    for size in 0..image.len { expect(fs.mount(image.data, size, scratch, 65536) == null) }
+    expect(fs.mount(image.data, image.len, scratch, 1024) == null)
+    expect(fs.mount(null, 1, scratch, 65536) == null)
+    if image.len < 12 { fail("missing archive header") }
+    image[4] = 2
+    expect(fs.mount(image.data, image.len, scratch, 65536) == null)
+    for path in ["", "/", "x", "/./x", "/x/..", "/a//b", "/a/", "/a\0b"] {
+        expect(!archive.canonical(path))
+    }
+    for data in [
+        "JXFS\x01\0\0\0\0\0\0\0!",
+        "JXFS\x01\0\0\0\x01\0\0\0\xff\xff\xff\xff\0\0\0\0",
+        "JXFS\x01\0\0\0\x01\0\0\0\x02\0\0\0\xff\xff\xff\xff/x",
+        "JXFS\x01\0\0\0\x02\0\0\0\x02\0\0\0\0\0\0\0/x\x02\0\0\0\0\0\0\0/x",
+        "JXFS\x01\0\0\0\x02\0\0\0\x02\0\0\0\0\0\0\0/x\x04\0\0\0\0\0\0\0/x/y",
+        "JXFS\x01\0\0\0\x02\0\0\0\x04\0\0\0\0\0\0\0/x/y\x02\0\0\0\0\0\0\0/x"
+    ] {
+        let bad = clone(u8, ctx.mem, data)
+        expect(fs.mount(bad.data, bad.len, scratch, 65536) == null)
+    }
+}
+
+// One simulated read-only user page followed by one writable page.
+struct Guest {
+    p: fs.Process
+    vol: *fs.Volume
+    mem: [8192]u8
+    out: i64
+    last: i64
+}
+
+fn access(context: *u8, address: i64, n: i64, write: bool) -> bool {
+    let g = context as *Guest
+    let off = address - (&g.mem[0]) as i64
+    off >= 0 && off < g.mem.len && n >= 0 && n <= g.mem.len - off && (!write || off >= 4096)
+}
+
+fn input(context: *u8, buf: [var]u8) -> i64 {
+    if buf.len == 0 { return 0 }
+    buf[0] = 'A'
+    1
+}
+
+fn output(context: *u8, fd: i64, data: []u8) -> i64 {
+    let g = context as *Guest
+    if str(data) != "text" { return -5 }
+    g.last = fd
+    data.len
+}
+
+fn start(g: *Guest) {
+    fs.init(&g.p, g.vol, "/bin/jihoop")
+    g.p.context = g as *u8
+    g.p.access = access
+    g.p.input = input
+    g.p.output = output
+}
+
+fn guest(ctx: *Context) -> *Guest {
+    let image = fixture(ctx)
+    let g = alloc_one(Guest, ctx.mem)
+    g.out = (&g.mem[4096]) as i64
+    g.vol = fs.mount(image.data, image.len, alloc(ctx.mem, 65536), 65536)
+    expect(g.vol != null)
+    start(g)
+    g
+}
+
+fn put(g: *Guest, pos: i64, data: str) -> i64 {
+    if pos < 0 || pos >= g.mem.len || data.len >= g.mem.len - pos { return 0 }
+    let buf = &g.mem[pos]
+    copy_into(g.mem[pos..], data);
+    buf[data.len] = 0
+    buf as i64
+}
+
+fn path(g: *Guest, s: str) -> i64 { put(g, 0, s) }
+
+fn open(g: *Guest, file: str, flags: i64) -> i64 {
+    fs.call(&g.p, linux.LINUX_NR_OPENAT, -100, path(g, file), flags, 0o700, 0)
+}
+
+fn close(g: *Guest, fd: i64) { expect_equal(fs.call(&g.p, linux.LINUX_NR_CLOSE, fd, 0, 0, 0, 0), 0) }
+
+fn read_fd(g: *Guest, fd: i64, n: i64) -> i64 {
+    fs.call(&g.p, linux.LINUX_NR_READ, fd, g.out, n, 0, 0)
+}
+
+fn write_fd(g: *Guest, fd: i64, data: str) -> i64 {
+    fs.call(&g.p, linux.LINUX_NR_WRITE, fd, path(g, data), data.len, 0, 0)
+}
+
+// Replay library discovery and publication via an O_PATH directory and renameat.
+pub fn test_compiler(ctx: *Context) {
+    let g = guest(ctx)
+    let p = &g.p
+    let dir = open(g, "/examples", 0x280000 | linux.LINUX_O_DIRECTORY)
+    expect_equal(dir, 3)
+    expect_equal(fs.call(p, linux.LINUX_NR_READLINKAT, -100, path(g, "/proc/self/fd/3"), g.out, 128, 0), 9)
+    expect_equal(str(g.mem[4096..4105]), "/examples")
+    g.mem[4100] = '!'
+    expect_equal(fs.call(p, linux.LINUX_NR_READLINKAT, -100, path(g, "/proc/self/exe"), g.out, 4, 0), 4)
+    expect_equal(str(g.mem[4096..4101]), "/bin!")
+    expect_equal(fs.call(p, linux.LINUX_NR_NEWFSTATAT, dir, path(g, "project.jhp"), g.out, 0x100, 0), -2)
+    expect_equal(fs.call(p, linux.LINUX_NR_NEWFSTATAT, dir, path(g, "hello.jhp"), g.out, 0, 0), 0)
+    let words = g.out as *i64
+    expect_equal(words[3] & 0xf000, 0x8000)
+    expect_equal(words[6], 5)
+    let src = open(g, "/lib/std/../std/io.jhp", 0)
+    expect_equal(read_fd(g, src, 4096), 2)
+    expect_equal(str(g.mem[4096..4098]), "io")
+    expect_equal(read_fd(g, src, 8), 0)
+    close(g, src)
+    let tmp = path(g, ".jihoop-1-0")
+    let fd = fs.call(p, linux.LINUX_NR_OPENAT, dir, tmp, 0x800c1, 0o700, 0)
+    expect_equal(fd, 4)
+    expect_equal(fs.call(p, linux.LINUX_NR_OPENAT, dir, tmp, 0x800c1, 0o700, 0), -17)
+    expect_equal(write_fd(g, fd, "ELF\0binary"), 10)
+    close(g, fd)
+    expect_equal(fs.call(p, linux.LINUX_NR_RENAMEAT, dir, path(g, ".jihoop-1-0"), dir, put(g, 128, "hello"), 0), 0)
+    close(g, dir)
+    fs.finish(p)
+    expect_equal(str(fs.file(g.vol, "/examples/hello")), "ELF\0binary")
+    expect_equal(fs.file(g.vol, "/examples/.jihoop-1-0").len, 0)
+}
+
+// Copy on write preserves the boot image and independent offsets, including holes.
+pub fn test_offsets(ctx: *Context) {
+    let g = guest(ctx)
+    let fd = open(g, "/examples/hello.jhp", 2)
+    let p = &g.p
+    expect_equal(fs.call(p, linux.LINUX_NR_LSEEK, fd, 2, 2, 0, 0), 7)
+    expect_equal(write_fd(g, fd, "!"), 1)
+    expect_equal(str(fs.file(g.vol, "/examples/hello.jhp")), "hello\0\0!")
+    expect_equal(fs.call(p, linux.LINUX_NR_PREAD64, fd, g.out, 2, 1, 0), 2)
+    expect_equal(str(g.mem[4096..4098]), "el")
+    expect_equal(read_fd(g, fd, 1), 0)
+    expect_equal(fs.call(p, linux.LINUX_NR_LSEEK, fd, -9, 1, 0, 0), -22)
+    expect_equal(fs.call(p, linux.LINUX_NR_LSEEK, fd, 65536, 0, 0, 0), 65536)
+    expect_equal(write_fd(g, fd, "x"), -28)
+    expect_equal(str(fs.file(g.vol, "/examples/hello.jhp")), "hello\0\0!")
+    let append = open(g, "/examples/hello.jhp", 0x401)
+    expect_equal(write_fd(g, append, "ok"), 2)
+    expect_equal(read_fd(g, append, 1), -9)
+    expect_equal(str(fs.file(g.vol, "/examples/hello.jhp")), "hello\0\0!ok")
+    expect(open(g, "/examples/hello.jhp", 0x201) >= 3)
+    expect_equal(fs.file(g.vol, "/examples/hello.jhp").len, 0)
+    fs.finish(p)
+}
+
+// Bound every read, write and NUL scan before using user memory in the kernel.
+pub fn test_access(ctx: *Context) {
+    let g = guest(ctx)
+    let p = &g.p
+    let openat = linux.LINUX_NR_OPENAT
+    expect_equal(fs.call(p, openat, -100, 0, 0, 0, 0), -14)
+    expect_equal(fs.call(p, openat, -100, put(g, 8190, "/"), 0, 0, 0), 3)
+    g.mem[8191] = 'x'
+    expect_equal(fs.call(p, openat, -100, g.out + 4095, 0, 0, 0), -14)
+    expect_equal(fs.call(p, linux.LINUX_NR_FSTAT, 3, g.out + 4096 - 143, 0, 0, 0), -14)
+    let fd = open(g, "/bin/jihoop", 0)
+    expect_equal(fs.call(p, linux.LINUX_NR_READ, fd, g.out - 1, 1, 0, 0), -14)
+    expect_equal(read_fd(g, fd, 1), 1)
+    expect_equal(g.mem[4096], 'J')
+    expect_equal(fs.call(p, linux.LINUX_NR_WRITE, 1, g.out, 0x7fffffffffffffff, 0, 0), -14)
+    expect_equal(write_fd(g, fd, "text"), -9)
+    expect_equal(write_fd(g, 2, "text"), 4)
+    expect_equal(g.last, 2)
+    expect_equal(read_fd(g, 0, 6), 1)
+    expect_equal(g.mem[4096], 'A')
+    expect_equal(fs.call(p, 0xffff, 0, 0, 0, 0, 0), -38)
+    fs.finish(p)
+}
+
+// Keep the old executable and all handles on failed exec. A successful
+// replacement retains the memfd image and closes only CLOEXEC handles.
+pub fn test_exec(ctx: *Context) {
+    let g = guest(ctx)
+    let p = &g.p
+    let src = open(g, "/examples/hello.jhp", 0)
+    let private = open(g, "/bin/jihoop", 0x80000)
+    expect_equal(fs.call(p, linux.LINUX_NR_MEMFD_CREATE, path(g, "jihoop"), 2, 0, 0, 0), -22)
+    let fd = fs.call(p, linux.LINUX_NR_MEMFD_CREATE, path(g, "jihoop"), 1, 0, 0, 0)
+    expect_equal(fd, 5)
+    expect(!fs.exec_fd(p, fd))
+    expect(!fs.exec_fd(p, src))
+    expect_equal(str(fs.executable(p, private)), "Jihoop\0x64")
+    expect_equal(write_fd(g, fd, "\x7fELF\0"), 5)
+    expect_equal(str(fs.executable(p, fd)), "\x7fELF\0")
+    expect(fs.exec_fd(p, fd))
+    expect_equal(read_fd(g, fd, 1), -9)
+    expect_equal(read_fd(g, private, 1), -9)
+    expect_equal(read_fd(g, src, 1), 1)
+    expect_equal(g.mem[4096], 'h')
+    let link = path(g, "/proc/self/exe")
+    expect_equal(fs.call(p, linux.LINUX_NR_READLINKAT, -100, link, g.out, 128, 0), 23)
+    expect_equal(str(g.mem[4096..4119]), "/memfd:jihoop (deleted)")
+    expect_equal(write_fd(g, 1, "text"), 4)
+    fs.finish(p)
+}
+
+// Traverse a working directory and a separate directory descriptor, and
+// enumerate whole aligned entries even when the buffer fills after one row.
+pub fn test_paths(ctx: *Context) {
+    let g = guest(ctx)
+    let p = &g.p
+    let mkdirat = linux.LINUX_NR_MKDIRAT
+    let unlinkat = linux.LINUX_NR_UNLINKAT
+    let getdents = linux.LINUX_NR_GETDENTS64
+    let root = open(g, "/", linux.LINUX_O_DIRECTORY)
+    expect_equal(fs.call(p, mkdirat, root, path(g, "work/"), 0o700, 0, 0), 0)
+    expect_equal(fs.call(p, mkdirat, -100, path(g, "/work"), 0o700, 0, 0), -17)
+    expect_equal(fs.call(p, linux.LINUX_NR_CHDIR, path(g, "/.././work"), 0, 0, 0, 0), 0)
+    expect_equal(fs.call(p, linux.LINUX_NR_GETCWD, g.out, 5, 0, 0, 0), -34)
+    expect_equal(fs.call(p, linux.LINUX_NR_GETCWD, g.out, 6, 0, 0, 0), 6)
+    expect_equal(str(g.mem[4096..4102]), "/work\0")
+    expect_equal(open(g, "../examples/hello.jhp/../bad", 0), -20)
+    expect_equal(open(g, "../examples/hello.jhp", linux.LINUX_O_DIRECTORY), -20)
+    let fd = open(g, "item", 0xc2)
+    expect_equal(write_fd(g, fd, "hello"), 5)
+    expect_equal(str(fs.file(g.vol, "/work/item")), "hello")
+    let dir = open(g, ".", linux.LINUX_O_DIRECTORY)
+    expect_equal(fs.call(p, getdents, dir, g.out, 23, 0, 0), -22)
+    expect_equal(fs.call(p, getdents, dir, g.out, 48, 0, 0), 48)
+    expect_equal(fs.call(p, getdents, dir, g.out, 24, 0, 0), 24)
+    expect_equal(str(g.mem[4112..4120]), "\x18\0\x08item\0")
+    expect_equal(fs.call(p, getdents, dir, g.out, 24, 0, 0), 0)
+    close(g, dir)
+    expect_equal(fs.call(p, unlinkat, root, path(g, "work"), 0x200, 0, 0), -16)
+    expect_equal(fs.call(p, linux.LINUX_NR_CHDIR, path(g, ".."), 0, 0, 0, 0), 0)
+    expect_equal(fs.call(p, unlinkat, root, path(g, "work"), 0x200, 0, 0), -39)
+    expect_equal(fs.call(p, unlinkat, root, path(g, "work/item"), 0, 0, 0), 0)
+    expect_equal(fs.call(p, unlinkat, root, path(g, "work"), 0x200, 0, 0), 0)
+    expect_equal(open(g, "work", 0), -2)
+    fs.finish(p)
+}
+
+// Replacement preserves open readers. Unlinked data is recycled at the
+// last close, including implicit closes on repeated program exits.
+pub fn test_lifetime(ctx: *Context) {
+    let g = guest(ctx)
+    let p = &g.p
+    let old = open(g, "/examples/hello.jhp", 0)
+    let fd = open(g, "new", 0xc1)
+    expect_equal(write_fd(g, fd, "new value"), 9)
+    let from = path(g, "new")
+    let to = put(g, 128, "/examples/hello.jhp")
+    expect_equal(fs.call(p, linux.LINUX_NR_RENAMEAT2, -100, from, -100, to, 1), -17)
+    expect_equal(str(fs.file(g.vol, "/new")), "new value")
+    expect_equal(fs.call(p, linux.LINUX_NR_RENAMEAT, -100, from, -100, to, 0), 0)
+    expect_equal(str(fs.file(g.vol, "/examples/hello.jhp")), "new value")
+    expect_equal(read_fd(g, old, 32), 5)
+    expect_equal(str(g.mem[4096..4101]), "hello")
+    fs.finish(p)
+    for i in 0..64 {
+        start(g)
+        let tmp = open(g, "/temporary", 0xc1)
+        expect_equal(tmp, 3)
+        expect_equal(fs.call(p, linux.LINUX_NR_WRITE, tmp, g.out, 4096, 0, 0), 4096)
+        expect_equal(fs.call(p, linux.LINUX_NR_UNLINKAT, -100, path(g, "/temporary"), 0, 0, 0), 0)
+        fs.finish(p)
+    }
+}
+
+// Running out of file handles cannot truncate an existing file or create a new one.
+pub fn test_handles(ctx: *Context) {
+    let g = guest(ctx)
+    for fd in 3..64 { expect_equal(open(g, "examples/빈 파일", 0), fd) }
+    expect_equal(open(g, "examples/hello.jhp", 0x201), -24)
+    expect_equal(open(g, "/new", 0xc1), -24)
+    expect_equal(str(fs.file(g.vol, "examples/hello.jhp")), "hello")
+    close(g, 0)
+    expect_equal(open(g, "/new", 0xc1), 0)
+    expect_equal(write_fd(g, 0, "new"), 3)
+    expect_equal(str(fs.file(g.vol, "new")), "new")
+    fs.finish(&g.p)
+}

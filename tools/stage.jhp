@@ -1,0 +1,20 @@
+// Prepare both boot files before replacing any previous output. mformat
+// only sees a new image in a private directory on the host filesystem.
+import std.build { context, fresh_directory }
+import std.arena { release }
+import std.io { fatal }
+import "media.jhp" { prepare, disk }
+
+fn main(argc: i64, argv: **u8) {
+    let ctx = context(argc, argv)
+    defer release(ctx.mem)
+    let args = ctx.args
+    if args.len != 3 || (args[0] != "esp" && args[0] != "image") ||
+        (args[1] != "-O0" && args[1] != "-O3") || !fresh_directory(ctx, "out", args[2]) {
+        fatal("expected esp or image, an optimization level and a fresh output directory")
+    }
+    ctx.opt = args[1]
+    let esp = format(ctx.mem, f"{args[2]}/esp")
+    prepare(ctx, esp, false)
+    if args[0] == "image" { disk(ctx, esp, format(ctx.mem, f"{args[2]}/jihoox.img")) }
+}

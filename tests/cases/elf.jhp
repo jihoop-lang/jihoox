@@ -1,0 +1,86 @@
+import std.testing { expect, expect_equal }
+import std.task { Context, jihoop, read }
+import std.slice { clone }
+import "../../src/process/elf.jhp" as elf
+import "../../src/process/stack.jhp" as stack
+import "../../src/memory/regions.jhp" as memory
+
+fn fixture(ctx: *Context) -> [var]u8 {
+    let file = format(ctx.mem, f"{ctx.tmp}/hello")
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "x86_64",
+            "root/examples/hello.jhp", "-o", file])
+    clone(u8, ctx.mem, read(ctx, file))
+}
+
+// Real compiler outputs may use a nonzero page offset in the code segment.
+pub fn test_image(ctx: *Context) {
+    let data = fixture(ctx)
+    var loaded = elf.inspect(data)
+    expect(loaded.entry >= memory.IMAGE && loaded.entry < memory.LIMIT)
+    expect_equal(loaded.count, 3)
+    let text = elf.segment(&loaded, 1)
+    expect_equal(text.flags, 5u32)
+    expect_equal(text.address & 4095, text.offset & 4095)
+    expect_equal(elf.segment(&loaded, 3).kind, 0u32)
+    if data.len < 64 { return expect(false) }
+    expect_equal(elf.inspect(data[..0]).entry, 0)
+    expect_equal(elf.inspect(data[..64]).entry, 0)
+    expect_equal(elf.inspect(data[..data.len - 1]).entry, 0)
+}
+
+fn reject(bytes: [var]u8, offset: i64, value: i64) {
+    let p = (bytes.data + offset) as *[8]u8
+    let saved = *p
+    var word = value
+    *p = *(&word as *[8]u8)
+    expect_equal(elf.inspect(bytes).entry, 0)
+    *p = saved
+}
+
+// Reject invalid identities, arithmetic overflow, executable stacks and W+X loads.
+pub fn test_reject(ctx: *Context) {
+    let data = fixture(ctx)
+    if data.len < 232 { return expect(false) }
+    reject(data, 0, 0)
+    reject(data, 24, memory.IMAGE)
+    reject(data, 32, 0x7fffffffffffffff)
+    reject(data, 64, (4 << 32) | 3)
+    reject(data, 120, (7 << 32) | 1)
+    reject(data, 128, -1)
+    reject(data, 136, memory.LIMIT)
+    reject(data, 136, memory.IMAGE)
+    reject(data, 152, 0x7fffffffffffffff)
+    reject(data, 160, -1)
+    reject(data, 160, 0x7fffffffffffffff)
+    reject(data, 168, 0)
+    reject(data, 176, (7 << 32) | 0x6474e551)
+    expect(elf.inspect(data).entry != 0)
+}
+
+// argc, argv, envp and the auxiliary vector use virtual pointers and a 16-byte stack.
+pub fn test_stack() {
+    var page = zeroed([512]i64)
+    let bytes = slice_from(&page as *u8, memory.PAGE)
+    let sp = stack.build(bytes, ["jihoop", "arg with spaces", ""], ["A=1"])
+    let base = memory.TOP - memory.PAGE
+    if sp < base || sp > memory.TOP - 88 || (sp & 15) != 0 { return expect(false) }
+    let start = (sp - base) / 8
+    if start < 0 || start > page.len - 11 { return expect(false) }
+    let words = page[start..start + 11]
+    if words.len != 11 { return expect(false) }
+    expect_equal(words[0], 3)
+    expect_equal(words[4], 0)
+    expect_equal(words[6], 0)
+    expect_equal(words[7], 6)
+    expect_equal(words[8], memory.PAGE)
+    expect_equal(words[9], 0)
+    expect_equal(words[10], 0)
+    expect_equal(bytes.data + (words[1] - base), "jihoop")
+    expect_equal(bytes.data + (words[2] - base), "arg with spaces")
+    expect_equal(bytes.data + (words[3] - base), "")
+    expect_equal(bytes.data + (words[5] - base), "A=1")
+    expect_equal(stack.build(bytes, ["bad\0arg"], [""]), 0)
+    expect_equal(stack.build(bytes[..8], ["a"], ["b"]), 0)
+    var large = zeroed([4096]u8)
+    expect_equal(stack.build(bytes, [str(large[..])], ["b"]), 0)
+}

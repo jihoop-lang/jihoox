@@ -1,0 +1,114 @@
+import "layout.jhp" as layout
+
+// User ELF addresses occupy the gap below the kernel's identity mapping.
+// Anonymous regions are private, zero-filled and non-executable.
+pub const PAGE: i64 = layout.PAGE_SIZE
+pub const IMAGE: i64 = 0x00400000
+pub const LIMIT: i64 = layout.IDENTITY_START
+pub const ANON: i64 = 0x1000000000
+pub const END: i64 = ANON + 0x400000000
+pub const TOP: i64 = 0x7fffff000000
+pub const STACK: i64 = TOP - 0x1000000
+
+struct Region { start: i64, end: i64 }
+pub struct Map { private ranges: [128]Region, private len: i64 }
+
+pub fn round(n: i64) -> i64 {
+    if n <= 0 || n > END - ANON { return 0 }
+    (n + PAGE - 1) & -PAGE
+}
+
+// Prove containment for any interval, including a zero-length buffer.
+// Pass the layout explicitly so the proof and executable use the same bounds.
+verified fn fits(base: i64, n: i64, low: i64, high: i64) -> bool
+    ensures !result || (n >= 0 && 0 <= low <= base && base < high && base + n <= high)
+    ensures result || low < 0 || n < 0 || base < low || base >= high || base + n > high
+{
+    if low < 0 || n < 0 || base < low || base >= high { return false }
+    n <= high - base
+}
+
+pub verified fn window(base: i64, n: i64) -> bool
+    ensures !result || (n >= 0 && 0 <= base && base + n <= 9223372036854775807)
+{
+    fits(base, n, IMAGE, LIMIT) || fits(base, n, ANON, END) || fits(base, n, STACK, TOP)
+}
+
+pub fn anonymous(m: *Map, addr: i64) -> bool {
+    if addr >= STACK && addr < TOP { return true }
+    if addr < ANON || addr >= END { return false }
+    for i in 0..m.ranges.len {
+        if i >= m.len { break }
+        if addr < m.ranges[i].start { return false }
+        if addr < m.ranges[i].end { return true }
+    }
+    false
+}
+
+fn remove(m: *Map, index: i64) {
+    m.len -= 1
+    for i in index..m.len {
+        if i >= 0 && i < m.ranges.len - 1 { m.ranges[i] = m.ranges[i + 1] }
+    }
+}
+
+fn insert(m: *Map, index: i64, r: Region) -> bool {
+    if index < 0 || index >= m.ranges.len || m.len >= m.ranges.len { return false }
+    var j = m.len
+    while j > index && j > 0 && j < m.ranges.len {
+        m.ranges[j] = m.ranges[j - 1]
+        j -= 1
+    }
+    m.ranges[index] = r
+    m.len += 1
+    true
+}
+
+// Always prefer the lowest hole. Coalesce adjacent reservations so a
+// series of small compiler arenas only needs a single descriptor.
+pub fn reserve(m: *Map, bytes: i64) -> i64 {
+    let n = round(bytes)
+    if n == 0 { return -22 }
+    var start = ANON
+    var i = 0
+    while i >= 0 && i < m.len && i < m.ranges.len && m.ranges[i].start - start < n {
+        start = m.ranges[i].end
+        i += 1
+    }
+    if n > END - start { return -12 }
+    let end = start + n
+    if i < 0 || i > m.ranges.len { return -12 }
+    let next = i < m.len && i < m.ranges.len && m.ranges[i].start == end
+    if i > 0 && i <= m.ranges.len {
+        m.ranges[i - 1].end = end
+        if next && i < m.ranges.len {
+            m.ranges[i - 1].end = m.ranges[i].end
+            remove(m, i)
+        }
+    } else if next && i < m.ranges.len { m.ranges[i].start = start }
+    else if !insert(m, i, Region { start, end }) { return -12 }
+    start
+}
+
+// Holes are already unmapped. A split is the only case that needs a new
+// descriptor and cannot coincide with any other edit in this operation.
+pub fn unreserve(m: *Map, start: i64, bytes: i64) -> i64 {
+    let n = round(bytes)
+    if n == 0 || start < ANON || start > END - n || (start & (PAGE - 1)) != 0 { return -22 }
+    let end = start + n
+    var i = 0
+    while i >= 0 && i < m.len && i < m.ranges.len {
+        let r = m.ranges[i]
+        if r.start >= end { break }
+        if r.end <= start { i += 1; continue }
+        if r.start < start {
+            if r.end > end && !insert(m, i + 1, Region { start: end, end: r.end }) { return -12 }
+            m.ranges[i].end = start
+            i += 1
+        } else if r.end > end {
+            m.ranges[i].start = end
+            break
+        } else { remove(m, i) }
+    }
+    0
+}

@@ -1,0 +1,32 @@
+// One PC-compatible interrupt controller pair. Remap IRQ0..15 to 32..47
+// before enabling interrupts. Only the PIT and PS/2 keyboard are unmasked.
+import "cpu.jhp" { in8, out8 }
+
+pub const HZ: i64 = 100
+
+fn command(port: i64, value: i64) {
+    out8(port, value)
+    out8(0x80, 0)
+}
+
+pub fn init() {
+    command(0x20, 0x11)
+    command(0xa0, 0x11)
+    command(0x21, 32)
+    command(0xa1, 40)
+    command(0x21, 4)
+    command(0xa1, 2)
+    command(0x21, 1)
+    command(0xa1, 1)
+    out8(0xa1, 0xff)
+    out8(0x21, 0xfc)
+    let period = 1193182 / HZ
+    out8(0x43, 0x34)
+    out8(0x40, period & 255)
+    out8(0x40, period >> 8)
+}
+
+pub fn acknowledge(vector: i64) {
+    if vector >= 40 { out8(0xa0, 0x20) }
+    out8(0x20, 0x20)
+}

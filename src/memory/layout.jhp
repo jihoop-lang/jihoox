@@ -1,0 +1,5 @@
+// The physical allocator, page tables and user address checks must agree
+// on these boundaries. The first user image ends at the identity window.
+pub const PAGE_SIZE: i64 = 4096
+pub const IDENTITY_START: i64 = 0x01000000
+pub const IDENTITY_END: i64 = 0x100000000

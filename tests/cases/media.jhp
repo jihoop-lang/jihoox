@@ -1,0 +1,37 @@
+import std.build { Context, cd, files, jihoop, mkdir, read, set_env, write }
+import std.path as path
+import std.string { from_c, to_c }
+import std.text { contains }
+import std.testing { AnyOutput, expect, expect_command, expect_image, includes }
+
+fn stage(ctx: *Context, dest: str, source: str) {
+    let file = format(ctx.mem, f"{dest}/{source}")
+    mkdir(ctx, str(from_c(path.dir(ctx.mem, to_c(ctx.mem, file)))))
+    write(ctx, file, read(ctx, source))
+}
+
+// A rejected archive must leave the last working EFI and filesystem together.
+pub fn test_publish(ctx: *Context) {
+    let project = format(ctx.mem, f"{ctx.tmp}/Jihoox test project")
+    stage(ctx, project, "project.jhp")
+    stage(ctx, project, "build.jhp")
+    for dir in ["src", "tools", "root"] {
+        for file in files(ctx, str(dir)) { stage(ctx, project, file) }
+    }
+    cd(ctx, project)
+    set_env(ctx, "JIHOOX_COMPILER", ctx.compiler)
+    jihoop(ctx, ["build", "--offline", ctx.opt])
+    let efi: str = "out/esp/EFI/BOOT/BOOTX64.EFI"
+    let fs: str = "out/esp/EFI/BOOT/JIHOOX.FS"
+    expect_image(efi, "uefi")
+    let prior = read(ctx, efi)
+    let archive = read(ctx, fs)
+    expect(contains(archive, prior))
+    mkdir(ctx, "root/boot")
+    write(ctx, "root/boot/opt", "reserved")
+    let other = if ctx.opt == "-O3" { "-O0" } else { "-O3" }
+    expect_command(ctx, [ctx.compiler, "build", "--offline", other],
+        1, AnyOutput, includes("guest root overlaps"))
+    expect(read(ctx, efi) == prior)
+    expect(read(ctx, fs) == archive)
+}

@@ -1,0 +1,22 @@
+import std.build { Context, publish, run }
+import "tools/media.jhp" as media
+
+const ESP: str = "out/esp"
+
+// Build the bootable volume with a matching Jihoop compiler and library.
+pub fn build(ctx: *Context) {
+    publish(ctx, "out", ["esp"], [ctx.compiler, "tools/stage.jhp", "esp", ctx.opt])
+    println("Ready in out/esp/EFI/BOOT")
+}
+
+// Start the interactive kernel. Pass additional QEMU arguments after --.
+pub fn boot(ctx: *Context) {
+    build(ctx)
+    run(ctx, media.machine(ctx, ESP, "512M", ctx.args))
+}
+
+// Publish a standalone FAT disk only after mtools has copied both files.
+pub fn image(ctx: *Context) {
+    publish(ctx, "out", ["esp", "jihoox.img"], [ctx.compiler, "tools/stage.jhp", "image", ctx.opt])
+    println("Ready in out/jihoox.img")
+}

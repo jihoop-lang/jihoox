@@ -1,0 +1,73 @@
+// Static little-endian ELF64. The archive does not promise word alignment.
+// Read unaligned structures through byte arrays so the compiler can always
+// use their natural layout for the local copies.
+import std.bytes { copy_into }
+import "../memory/regions.jhp" { IMAGE, LIMIT, PAGE }
+
+struct Header {
+    ident: [16]u8
+    kind: u16, machine: u16, version: u32
+    entry: i64, phoff: i64, shoff: i64
+    flags: u32, size: u16, step: u16, count: u16
+    shstep: u16, shcount: u16, names: u16
+}
+
+pub struct Segment {
+    kind: u32, flags: u32
+    offset: i64, address: i64, physical: i64
+    size: i64, memory: i64, alignment: i64
+}
+
+pub struct Image {
+    entry: i64
+    private headers: []u8
+    count: i64
+}
+
+// The loader calls this only on an accepted image, while its data is live.
+pub fn segment(image: *Image, index: i64) -> Segment {
+    var result = zeroed(Segment)
+    if index < 0 || index >= image.count { return result }
+    let data = image.headers
+    let start = index * 56
+    if data.len < 56 || start < 0 || start > data.len - 56 { return result }
+    copy_into(slice_from(&result as *u8, 56), data[start..start + 56]);
+    result
+}
+
+// Reject page sharing between segments, W+X, interpreter requests and
+// addresses outside the user executable window before allocating a frame.
+pub fn inspect(data: []u8) -> Image {
+    let bad = zeroed(Image)
+    if data.len < 64 || size_of(Header) != 64 || size_of(Segment) != 56 { return bad }
+    var h = zeroed(Header)
+    copy_into(slice_from(&h as *u8, 64), data[..64]);
+    if str(h.ident[..7]) != "\x7fELF\x02\x01\x01" || h.kind != 2 || h.machine != 62 ||
+        h.version != 1 || h.size != 64 || h.step != 56 || h.count == 0 || h.count > 64 ||
+        h.phoff < 64 || h.phoff > data.len - h.count as i64 * 56 { return bad }
+
+    let start = h.phoff
+    if start < 0 || start > data.len { return bad }
+    var image = Image { entry: h.entry, headers: data[start..], count: h.count as i64 }
+    var last = IMAGE
+    var executable = false
+    for i in 0..image.count {
+        let seg = segment(&image, i)
+        if seg.kind == 0x6474e551 { // PT_GNU_STACK
+            if (seg.flags & 1) != 0 { return bad }
+            continue
+        }
+        if seg.kind == 0 { continue }
+        if seg.kind != 1 || seg.flags > 7 || (seg.flags & 4) == 0 || (seg.flags & 3) == 3 ||
+            seg.size < 0 || seg.memory < seg.size || seg.offset < 0 || seg.offset > data.len - seg.size ||
+            seg.address < last || seg.address > LIMIT - seg.memory || seg.alignment != PAGE ||
+            (seg.address & (PAGE - 1)) != (seg.offset & (PAGE - 1)) { return bad }
+        if seg.memory == 0 { continue }
+        if (seg.flags & 1) != 0 && h.entry >= seg.address && h.entry < seg.address + seg.size {
+            executable = true
+        }
+        last = (seg.address + seg.memory + PAGE - 1) & -PAGE
+    }
+    if !executable { return bad }
+    image
+}

@@ -1,0 +1,83 @@
+// Drive the regular boot image through the emulated keyboard. The monitor
+// receives only keys and quit. All assertions read the guest's COM1 output.
+import libjihoop.platform { Pipe, os_pipe, os_write_pipe, os_close, os_millis }
+import std.task { Context, command }
+import std.string { to_c, view }
+import std.text { contains, replace }
+import std.testing { expect, expect_equal, fail }
+import std.file as file
+import std.process as process
+import "../../tools/media.jhp" as media
+
+struct Session {
+    child: process.Child
+    monitor: i64
+    serial: *u8
+    deadline: i64
+    log: str
+}
+
+fn await_text(ctx: *Context, vm: *Session, text: str) -> bool {
+    var status = zeroed(process.Exit)
+    while os_millis() < vm.deadline {
+        if process.wait(&vm.child, 50, &status) != 0 { return false }
+        let data = file.read(ctx.mem, vm.serial, 65536)
+        if data == null { continue }
+        vm.log = str(view(data))
+        if contains(vm.log, "[panic]") || contains(vm.log, "[fail]") { return false }
+        if contains(vm.log, text) { return true }
+    }
+    false
+}
+
+fn send(ctx: *Context, vm: *Session, message: str) -> bool {
+    os_write_pipe(vm.monitor, to_c(ctx.mem, message), message.len) == message.len
+}
+
+fn exercise(ctx: *Context, vm: *Session) -> bool {
+    if !await_text(ctx, vm, "E Eval") { return false }
+    if !send(ctx, vm, "sendkey e\nsendkey 6\nsendkey shift-8\nsendkey 8\nsendkey backspace\nsendkey 7\nsendkey ret\n") ||
+        !await_text(ctx, vm, "eval> 6*8\x08 \x087\n42\n") { return false }
+    if !send(ctx, vm, "sendkey e\nsendkey 1\nsendkey slash\nsendkey 0\nsendkey ret\n") ||
+        !await_text(ctx, vm, "Exit status 1\n") { return false }
+    if !send(ctx, vm, "sendkey r\nsendkey ret\n") || !await_text(ctx, vm, "Name> ") ||
+        !send(ctx, vm, "sendkey shift-j\nsendkey i\nsendkey h\nsendkey o\nsendkey o\nsendkey ret\n") ||
+        !await_text(ctx, vm, "Welcome to Jihoox, Jihoo\n") { return false }
+    send(ctx, vm, "sendkey k\n") && await_text(ctx, vm, "Identical kernel image")
+}
+
+// After a PS/2 edit and a compiler error the normal FAT boot can still rebuild itself.
+pub fn test_disk(ctx: *Context) {
+    let esp = format(ctx.mem, f"{ctx.tmp}/Boot files")
+    let disk = format(ctx.mem, f"{ctx.tmp}/Jihoox volume.img")
+    let serial = format(ctx.mem, f"{ctx.tmp}/COM1.log")
+    let log = replace(ctx.mem, serial, ",", ",,")
+    media.prepare(ctx, esp, false)
+    media.disk(ctx, esp, disk)
+    var cmd = command(ctx, media.qemu(ctx, disk, "512M",
+            ["-display", "none", "-monitor", "stdio", "-serial", format(ctx.mem, f"file:{log}")]))
+    var input = zeroed(Pipe)
+    expect_equal(os_pipe(&input), 0)
+    cmd.stdin = input.read_fd
+    cmd.stdout = process.scratch(ctx.mem, cmd.env)
+    expect(cmd.stdout >= 0)
+    cmd.group = true
+    var vm = zeroed(Session)
+    vm.monitor = input.write_fd
+    vm.serial = to_c(ctx.mem, serial)
+    vm.deadline = os_millis() + 90000
+    expect_equal(process.start(ctx.mem, &cmd, &vm.child), 0)
+    os_close(input.read_fd)
+    os_close(cmd.stdout)
+    let passed = exercise(ctx, &vm)
+    var status = zeroed(process.Exit)
+    let stopped = vm.child.pid > 0 && send(ctx, &vm, "quit\n") && process.wait(&vm.child, 5000, &status) == 1
+    os_close(input.write_fd)
+    if vm.child.pid > 0 {
+        process.terminate(&vm.child, true)
+        process.wait(&vm.child, -1, &status)
+    }
+    if !passed || !stopped || status.code != 0 || status.signal != 0 {
+        fail(format(ctx.mem, f"Interactive boot failed\n{vm.log}"))
+    }
+}

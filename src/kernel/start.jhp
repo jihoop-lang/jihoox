@@ -1,0 +1,191 @@
+import libjihoop.uefi as efi
+import "../boot/uefi.jhp" { handoff }
+import "../boot/info.jhp" { BootInfo }
+import "../drivers/framebuffer.jhp" as fb
+import "../drivers/serial.jhp" as serial
+import "../drivers/keyboard.jhp" as keyboard
+import "../drivers/keys.jhp" as keys
+import "../arch/x86_64/cpu.jhp" as cpu
+import "../arch/x86_64/pic.jhp" as pic
+import "../arch/x86_64/trap.jhp" as trap
+import "../fs/ramfs.jhp" as fs
+import "../memory/paging.jhp" as paging
+import "../memory/physical.jhp" as phys
+import "../process/user.jhp" as user
+import "schedule.jhp" as sched
+import "terminal.jhp" as terminal
+import "log.jhp" { Log, write, number, hex, panic }
+
+struct Kernel {
+    info: BootInfo
+    pages: phys.Allocator
+    kernel: paging.Space
+    tables: trap.Tables
+    log: Log
+    disk: *fs.Volume
+    ticks: i64
+    input: keys.Keys
+    polls: i64
+    queue: sched.Queue
+    frames: [sched.COUNT]*trap.Frame
+    program: user.Process
+    top: i64
+    next_pid: i64
+}
+
+fn frame_pages(k: *Kernel, count: i64) -> i64 {
+    let p = phys.alloc(&k.pages, count)
+    if p == 0 { panic(&k.log, "Out of physical memory") }
+    p
+}
+
+fn update(k: *Kernel) {
+    fb.memory(&k.log.console, k.pages.available, k.pages.total - k.pages.available)
+}
+
+// A real kernel thread with its own stack. The PIT wakes it even when
+// the foreground process is busy compiling and never reads the keyboard.
+fn poll_input(context: *u8) -> never {
+    let k = context as *Kernel
+    while true {
+        cpu.disable()
+        for i in 0..64 {
+            let byte = serial.read()
+            if byte == 0 { break }
+            keys.serial(&k.input, byte)
+        }
+        k.polls += 1
+        k.queue.ready[sched.INPUT] = false
+        cpu.schedule()
+    }
+}
+
+fn switch(k: *Kernel, f: *trap.Frame) -> *trap.Frame {
+    let from = k.queue.current
+    let to = sched.next(&k.queue)
+    if from < 0 || from >= sched.COUNT || to < 0 || to >= sched.COUNT {
+        panic(&k.log, "No runnable thread")
+    }
+    k.frames[from] = f
+    let next = k.frames[to]
+    if next == null { panic(&k.log, "Missing saved context") }
+    if from != to {
+        if to == sched.PROGRAM { cpu.activate(k.program.space.root) }
+        else if from == sched.PROGRAM { cpu.activate(k.kernel.root) }
+    }
+    next
+}
+
+fn finish(k: *Kernel, f: *trap.Frame, status: i64) -> *trap.Frame {
+    k.program.status = status
+    k.program.exited = true
+    k.queue.ready[sched.PROGRAM] = false
+    k.queue.ready[sched.INIT] = true
+    switch(k, f)
+}
+
+fn dispatch(f: *trap.Frame, context: *u8) -> *trap.Frame {
+    let k = context as *Kernel
+    let user_mode = f.cs == trap.USER_CODE && k.queue.current == sched.PROGRAM
+    if f.vector >= 32 && f.vector < 48 {
+        if f.vector == 32 {
+            k.ticks += 1
+            k.queue.ready[sched.INPUT] = true
+            if user_mode && k.ticks % 10 == 0 { update(k) }
+        }
+        if f.vector == 33 { keyboard.interrupt(&k.input) }
+        pic.acknowledge(f.vector)
+        if user_mode && keys.interrupted(&k.input) { return finish(k, f, 130) }
+        if f.vector == 32 { return switch(k, f) }
+        return f
+    }
+    if f.vector == trap.YIELD { return switch(k, f) }
+    if user_mode && f.vector == trap.SYSCALL {
+        user.handle(&k.program, f, k.ticks)
+        if !k.program.exited { return f }
+        return finish(k, f, k.program.status)
+    }
+    if user_mode && f.vector == 14 && (f.error & 0x1d) == 4 &&
+        paging.fault(&k.program.space, cpu.fault_address()) { return f }
+    write(&k.log, "Exception ")
+    number(&k.log, f.vector)
+    write(&k.log, " RIP ")
+    hex(&k.log, f.rip)
+    write(&k.log, " error ")
+    hex(&k.log, f.error)
+    if f.vector == 14 {
+        write(&k.log, " CR2 ")
+        hex(&k.log, cpu.fault_address())
+    }
+    write(&k.log, "\n")
+    if user_mode { return finish(k, f, 128 + f.vector) }
+    panic(&k.log, "Unhandled exception")
+}
+
+include "init.jhp"
+
+fn kernel_main(context: *u8) -> never {
+    let k = context as *Kernel
+    let log = &k.log
+    fb.init(&log.console, &k.info)
+    write(log, "[ok] Boot services terminated\n")
+    if k.info.screen.base != null { write(log, "[ok] Framebuffer online\n") }
+    if k.info.rsdp != null { write(log, "[ok] ACPI root discovered\n") }
+    write(log, "[ok] Physical memory   ")
+    number(log, k.pages.total >> 8)
+    write(log, " MiB available at handoff\n")
+    if !paging.kernel(&k.kernel, &k.pages, &k.info) { panic(log, "Cannot map the boot image") }
+    cpu.prepare()
+    cpu.activate(k.kernel.root)
+    write(log, "[ok] Kernel page tables active\n")
+    let top = frame_pages(k, 64) + 64 * phys.PAGE_SIZE
+    k.top = top
+    let emergency = frame_pages(k, 16) + 16 * phys.PAGE_SIZE
+    if !trap.install(&k.tables, top, emergency, context, c_callback(dispatch)) {
+        panic(log, "Invalid interrupt frame layout")
+    }
+    k.queue.ready[sched.INIT] = true
+    cpu.schedule()
+    write(log, "[ok] GDT, IDT and interrupt return\n")
+    let worker = frame_pages(k, 16) + 16 * phys.PAGE_SIZE
+    let pc = c_callback(poll_input) as *u8 as i64
+    let frame = trap.new_frame(worker - 48, pc, worker - 40, false)
+    frame.rcx = context as i64
+    frame.flags = 2
+    k.frames[sched.INPUT] = frame
+    if keyboard.init() { write(log, "[ok] PS/2 keyboard online\n") }
+    pic.init()
+    while k.ticks == 0 || k.polls == 0 { cpu.wait(); cpu.disable() }
+    write(log, "[ok] Timer and input thread\n")
+    let scratch = frame_pages(k, 4096)
+    k.disk = fs.mount(k.info.fs, k.info.fs_size as i64, scratch as *u8, 4096 * phys.PAGE_SIZE)
+    if k.disk == null { panic(log, "Cannot mount the boot archive") }
+    log.testing = str(fs.file(k.disk, "/boot/mode")) == "verify"
+    write(log, "[ok] Mounted Jihoox RAM disk\n")
+    update(k)
+    init(k)
+}
+
+pub fn boot(image: *u8, system: *efi.SystemTable) -> u64 {
+    var info = zeroed(BootInfo)
+    let status = handoff(image, system, &info)
+    if status != efi.SUCCESS { return status }
+    cpu.disable()
+    serial.init()
+    serial.write("Jihoox entered after ExitBootServices\n")
+    var pages = zeroed(phys.Allocator)
+    if !phys.init(&pages, &info) {
+        serial.write("[panic] Invalid physical memory map\n")
+        cpu.stop()
+    }
+    let addr = phys.alloc(&pages, (size_of(Kernel) + 4095) / 4096)
+    let stack = phys.alloc(&pages, 128)
+    if addr == 0 || stack == 0 {
+        serial.write("[panic] No space for the kernel stack\n")
+        cpu.stop()
+    }
+    let k = addr as *Kernel
+    k.info = info
+    k.pages = pages
+    cpu.start(stack + 128 * phys.PAGE_SIZE, k as *u8, c_callback(kernel_main))
+}

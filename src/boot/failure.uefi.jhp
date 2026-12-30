@@ -1,0 +1,14 @@
+// The firmware console may already be gone. Use the hardware UART directly.
+import "../arch/x86_64/cpu.jhp" as cpu
+import "../drivers/serial.jhp" as serial
+import "../kernel/log.jhp" { Log, write, hex }
+
+pub fn failed_exit(status: u64) -> never {
+    cpu.disable()
+    serial.init()
+    var log = zeroed(Log)
+    write(&log, "[panic] ExitBootServices failed with ")
+    hex(&log, status as i64)
+    write(&log, "\n")
+    cpu.stop()
+}

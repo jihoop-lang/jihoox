@@ -1,0 +1,219 @@
+// Four-level x86-64 page tables. A supervisor-only identity map gives the
+// kernel access to every physical page it allocates. User mappings never
+// overlay that window. The U/S bit distinguishes process-owned subtrees
+// from the shared supervisor tables when a process exits.
+import "physical.jhp" as phys
+import "regions.jhp" as region
+import "../arch/x86_64/cpu.jhp" as cpu
+import "../arch/x86_64/trap.jhp" { LOCAL_ADDRESS }
+import "../boot/info.jhp" { BootInfo }
+
+const P = 1
+const RW = 2
+const USER = 4
+const LARGE = 128
+const NX: i64 = -9223372036854775808
+const MASK: i64 = 0x000ffffffffff000
+const HUGE: i64 = 0x200000
+const DIRECT_END: i64 = phys.IDENTITY_END
+
+pub struct Space {
+    pages: *phys.Allocator
+    root: i64
+    anonymous: region.Map
+    private resident: i64
+    peak: i64
+    faults: i64
+}
+
+fn table(entry: i64) -> *i64 { (entry & MASK) as *i64 }
+
+fn descend(s: *Space, parent: *i64, index: i64, flags: i64, create: bool) -> *i64 {
+    let entry = parent[index]
+    if (entry & LARGE) != 0 { return null }
+    if (entry & P) != 0 {
+        if (entry & USER) != (flags & USER) { return null }
+        return table(entry)
+    }
+    if !create { return null }
+    let page = phys.alloc(s.pages, 1)
+    if page == 0 { return null }
+    parent[index] = page | RW | P | flags
+    page as *i64
+}
+
+fn directory(s: *Space, address: i64, flags: i64, create: bool) -> *i64 {
+    let pdp = descend(s, table(s.root), (address >> 39) & 511, flags, create)
+    if pdp == null { return null }
+    descend(s, pdp, (address >> 30) & 511, flags, create)
+}
+
+fn leaf(s: *Space, address: i64, flags: i64, create: bool) -> *i64 {
+    let dir = directory(s, address, flags, create)
+    if dir == null { return null }
+    let entries = descend(s, dir, (address >> 21) & 511, flags, create)
+    if entries == null { return null }
+    entries + ((address >> 12) & 511)
+}
+
+// The PE loader keeps headers and sections at their virtual offsets.
+// Mark executable pages according to the loaded section table. All other
+// direct mappings start non-executable, including page tables and stacks.
+fn protect_image(s: *Space, info: *BootInfo) -> bool {
+    let image = info.image_base as i64 as *u8
+    let size = info.image_size as i64
+    if size < 4096 || *(image as *u16) != 0x5a4d { return false }
+    let pe = *((image + 60) as *u32) as i64
+    if pe > size - 24 || *((image + pe) as *u32) != 0x4550 { return false }
+    let count = *((image + pe + 6) as *u16) as i64
+    let first = pe + 24 + *((image + pe + 20) as *u16) as i64
+    if first > size - count * 40 { return false }
+    var text = false
+    for i in 0..count {
+        let header = image + first + i * 40
+        let length = *((header + 8) as *u32) as i64
+        let base = *((header + 12) as *u32) as i64
+        let flags = *((header + 36) as *u32)
+        let exec = (flags & 0x20000000) != 0
+        let write = (flags & 0x80000000) != 0
+        if (base & 4095) != 0 || base > size - length || (exec && write) { return false }
+        if exec { text = true }
+        var offset = base
+        while offset < base + length {
+            let address = info.image_base as i64 + offset
+            let pte = leaf(s, address, 0, false)
+            if pte == null { return false }
+            *pte = address | P | (if write { RW } else { 0 }) | (if exec { 0 } else { NX })
+            offset += region.PAGE
+        }
+    }
+    text
+}
+
+pub fn kernel(s: *Space, pages: *phys.Allocator, info: *BootInfo) -> bool {
+    if !phys.direct(info.image_base, info.image_size) || !phys.direct(info.fs as i64 as u64, info.fs_size) ||
+        !phys.direct(info.map as i64 as u64, info.bytes) { return false }
+    let video = info.screen.base as i64
+    if video != 0 && !phys.direct(video as u64, info.screen.size) { return false }
+    s.pages = pages
+    s.root = phys.alloc(pages, 1)
+    if s.root == 0 { return false }
+    let first = info.image_base as i64
+    let last = first + info.image_size as i64
+    var base = region.LIMIT
+    while base < DIRECT_END {
+        let dir = directory(s, base, 0, true)
+        if dir == null { return false }
+        let index = (base >> 21) & 511
+        if base < last && base + HUGE > first {
+            let pt = descend(s, dir, index, 0, true)
+            if pt == null { return false }
+            for i in 0..512 { pt[i] = (base + i * region.PAGE) | P | RW | NX }
+        } else {
+            let display = video != 0 && base < video + info.screen.size as i64 && base + HUGE > video
+            dir[index] = base | P | RW | LARGE | NX | (if display { 0x18 } else { 0 })
+        }
+        base += HUGE
+    }
+    if !protect_image(s, info) { return false }
+    let local = leaf(s, LOCAL_ADDRESS, 0, true)
+    let page = phys.alloc(pages, 1)
+    if local == null || page == 0 { return false }
+    *local = page | P | RW | NX
+    true
+}
+
+fn release(pages: *phys.Allocator, frame: i64, level: i64) -> bool {
+    let entries = table(frame)
+    var ok = true
+    for i in 0..512 {
+        let child = entries[i]
+        if (child & USER) == 0 { continue }
+        if level == 1 {
+            if !phys.free(pages, child & MASK, 1) { ok = false }
+        } else if !release(pages, child & MASK, level - 1) { ok = false }
+    }
+    phys.free(pages, frame & MASK, 1) && ok
+}
+
+// Switch away before tearing down a process. Shared kernel trees are borrowed.
+pub fn destroy(s: *Space) -> bool {
+    if s.root == 0 { return true }
+    let ok = release(s.pages, s.root, 4)
+    s.root = 0
+    ok
+}
+
+pub fn user(s: *Space, kernel: *Space) -> bool {
+    *s = zeroed(Space)
+    s.pages = kernel.pages
+    s.root = phys.alloc(s.pages, 1)
+    if s.root == 0 { return false }
+    let dir = directory(s, region.IMAGE, USER, true)
+    if dir == null { destroy(s); return false }
+    let source = table(kernel.root)
+    let target = table(s.root)
+    target[511] = source[511]
+    let pdp = table(target[0])
+    let shared = table(source[0])
+    for i in 1..4 { pdp[i] = shared[i] }
+    let low = table(shared[0])
+    for i in 8..512 { dir[i] = low[i] }
+    true
+}
+
+// Return the supervisor alias for loading an inactive image.
+pub fn allocate(s: *Space, address: i64, write: bool, exec: bool) -> *u8 {
+    if (address & 4095) != 0 || !region.window(address, region.PAGE) || (write && exec) { return null }
+    let pte = leaf(s, address, USER, true)
+    if pte == null || *pte != 0 { return null }
+    let page = phys.alloc(s.pages, 1)
+    if page == 0 { return null }
+    *pte = page | USER | P | (if write { RW } else { 0 }) | (if exec { 0 } else { NX })
+    s.resident += 1
+    if s.resident > s.peak { s.peak = s.resident }
+    page as *u8
+}
+
+pub fn fault(s: *Space, address: i64) -> bool {
+    if !region.anonymous(&s.anonymous, address) { return false }
+    if allocate(s, address & -4096, true, false) == null { return false }
+    s.faults += 1
+    cpu.invalidate(address)
+    true
+}
+
+// The kernel may be the first to touch an anonymous page on read(2).
+// Check the complete range and its write permissions before copying.
+pub fn access(s: *Space, address: i64, bytes: i64, write: bool) -> bool {
+    if bytes == 0 { return true }
+    if !region.window(address, bytes) { return false }
+    var at = address & -4096
+    while at < address + bytes {
+        let pte = leaf(s, at, USER, false)
+        if pte == null || (*pte & P) == 0 {
+            if !fault(s, at) { return false }
+        } else if (*pte & USER) == 0 || (write && (*pte & RW) == 0) { return false }
+        at += region.PAGE
+    }
+    true
+}
+
+pub fn unmap(s: *Space, start: i64, bytes: i64) -> i64 {
+    let result = region.unreserve(&s.anonymous, start, bytes)
+    if result != 0 { return result }
+    let end = start + region.round(bytes)
+    var at = start
+    while at < end {
+        let pte = leaf(s, at, USER, false)
+        if pte != null && (*pte & USER) != 0 {
+            let page = *pte & MASK
+            *pte = 0
+            cpu.invalidate(at)
+            if !phys.free(s.pages, page, 1) { return -5 }
+            s.resident -= 1
+        }
+        at += region.PAGE
+    }
+    0
+}

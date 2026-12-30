@@ -1,0 +1,173 @@
+// The guest runs the compiler's existing static Linux x86-64 image. These
+// native syscalls are the subset used by libjihoop and the guest examples.
+import libjihoop.numbers as linux
+import "../arch/x86_64/cpu.jhp" as cpu
+import "../arch/x86_64/trap.jhp" as trap
+import "../arch/x86_64/pic.jhp" { HZ }
+import "../fs/ramfs.jhp" as fs
+import "../memory/paging.jhp" as vm
+import "../memory/regions.jhp" as regions
+import "../kernel/log.jhp" { Log, write, number, panic }
+import "../kernel/terminal.jhp" as terminal
+import "../drivers/keys.jhp" as keys
+import "loader.jhp" as loader
+import "stack.jhp" { MAX_WORDS }
+
+pub struct Process {
+    pid: i64
+    files: fs.Process
+    space: vm.Space
+    kernel: *vm.Space
+    log: *Log
+    stdin: terminal.Reader
+    status: i64
+    exited: bool
+    replaced: bool
+    calls: i64
+    faults: i64
+}
+
+fn allowed(ctx: *u8, address: i64, bytes: i64, writing: bool) -> bool {
+    let p = ctx as *Process
+    vm.access(&p.space, address, bytes, writing)
+}
+
+fn output(ctx: *u8, fd: i64, data: []u8) -> i64 {
+    let p = ctx as *Process
+    write(p.log, str(data))
+    data.len
+}
+
+fn input(ctx: *u8, dest: [var]u8) -> i64 {
+    let p = ctx as *Process
+    let n = terminal.read(p.log, &p.stdin, dest)
+    if n == -4 {
+        p.status = 130
+        p.exited = true
+    }
+    n
+}
+
+pub fn launch(p: *Process, kernel: *vm.Space, volume: *fs.Volume, log: *Log,
+    keyboard: *keys.Keys, pid: i64, argv: []str, top: i64) -> *trap.Frame {
+    if argv.len < 1 { return null }
+    let file = fs.file(volume, argv[0])
+    *p = zeroed(Process)
+    let start = loader.prepare(&p.space, kernel, file, argv, ["PATH=/bin", "HOME=/", "LC_ALL=C"])
+    if start.pc == 0 { return null }
+    p.log = log
+    p.pid = pid
+    p.kernel = kernel
+    p.stdin.keyboard = keyboard
+    fs.init(&p.files, volume, argv[0])
+    p.files.context = p as *u8
+    p.files.access = allowed
+    p.files.input = input
+    p.files.output = output
+    trap.new_frame(top, start.pc, start.sp, true)
+}
+
+pub fn reap(p: *Process) {
+    p.faults += p.space.faults
+    fs.finish(&p.files)
+    if !vm.destroy(&p.space) { panic(p.log, "Invalid process page ownership") }
+}
+
+// Validate argv and envp in the old address space. Strings can intersect
+// more than one user page, so validate the next page only when needed.
+fn words(s: *vm.Space, vector: i64, dest: [var]str) -> i64 {
+    if vector == 0 { return 0 }
+    if !regions.window(vector, 8) { return -14 }
+    var remaining = regions.PAGE
+    for i in 0..dest.len + 1 {
+        let at = vector + i * 8
+        if !vm.access(s, at, 8, false) { return -14 }
+        let base = *(at as *i64)
+        if base == 0 { return i }
+        if i >= dest.len { return -7 }
+        var n = 0
+        while true {
+            if n >= remaining { return -7 }
+            if (n == 0 || ((base + n) & 4095) == 0) && !vm.access(s, base + n, 1, false) {
+                return -14
+            }
+            if (base as *u8)[n] == 0 { break }
+            n += 1
+        }
+        if n < 0 || n > regions.PAGE { return -7 }
+        dest[i] = str(slice_from(base as *u8, n))
+        remaining -= n + 1
+    }
+    -7
+}
+
+fn replace(p: *Process, f: *trap.Frame) -> i64 {
+    if f.r8 != 4096 { return -22 } // AT_EMPTY_PATH
+    if !vm.access(&p.space, f.rsi, 1, false) { return -14 }
+    if *(f.rsi as *u8) != 0 { return -2 }
+    let file = fs.executable(&p.files, f.rdi)
+    if file.len == 0 { return -13 }
+    var argv = zeroed([MAX_WORDS]str)
+    var env = zeroed([MAX_WORDS]str)
+    let argc = words(&p.space, f.rdx, argv[..])
+    if argc < 0 { return argc }
+    if argc < 1 || argc > argv.len { return -22 }
+    let count = words(&p.space, f.r10, env[..])
+    if count < 0 { return count }
+    if count > env.len { return -7 }
+    var next = zeroed(vm.Space)
+    let start = loader.prepare(&next, p.kernel, file, argv[..argc], env[..count])
+    if start.pc == 0 { return -8 }
+    if !fs.exec_fd(&p.files, f.rdi) { vm.destroy(&next); return -9 }
+    cpu.activate(next.root)
+    p.faults += p.space.faults
+    if !vm.destroy(&p.space) { panic(p.log, "Invalid exec page ownership") }
+    p.space = next
+    p.replaced = true
+    trap.new_frame(f as i64 + size_of(trap.Frame), start.pc, start.sp, true);
+    0
+}
+
+fn service(p: *Process, f: *trap.Frame, ticks: i64) -> i64 {
+    let nr = f.rax
+    let a = f.rdi
+    let b = f.rsi
+    let c = f.rdx
+    let d = f.r10
+    let e = f.r8
+    if nr == 60 || nr == 231 { // exit, exit_group
+        p.status = a & 255
+        p.exited = true
+        return 0
+    }
+    if nr == linux.LINUX_NR_GETPID || nr == linux.LINUX_NR_GETTID { return p.pid }
+    if nr == linux.LINUX_NR_GETPPID { return 1 }
+    if nr == linux.LINUX_NR_MMAP {
+        // Private, anonymous, read/write. No fixed or executable mappings.
+        if a != 0 || c != 3 || d != 0x22 || e != -1 || f.r9 != 0 { return -22 }
+        return regions.reserve(&p.space.anonymous, b)
+    }
+    if nr == linux.LINUX_NR_MUNMAP { return vm.unmap(&p.space, a, b) }
+    if nr == linux.LINUX_NR_EXECVEAT { return replace(p, f) }
+    if nr == linux.LINUX_NR_CLOCK_GETTIME {
+        if a != 1 { return -22 } // CLOCK_MONOTONIC
+        if !vm.access(&p.space, b, 16, true) { return -14 }
+        let time = b as *i64
+        time[0] = ticks / HZ
+        time[1] = (ticks % HZ) * (1000000000 / HZ)
+        return 0
+    }
+    fs.call(&p.files, nr, a, b, c, d, e)
+}
+
+pub fn handle(p: *Process, f: *trap.Frame, ticks: i64) {
+    p.calls += 1
+    let nr = f.rax
+    let value = service(p, f, ticks)
+    if value == -38 {
+        write(p.log, "Unsupported system call ")
+        number(p.log, nr)
+        write(p.log, "\n")
+    }
+    f.rax = value
+}

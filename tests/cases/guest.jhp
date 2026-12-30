@@ -1,0 +1,39 @@
+import std.build { Context, output, read }
+import std.testing { expect_image, fail }
+import std.text { contains }
+import "../../tools/media.jhp" as media
+
+fn boot(ctx: *Context, memory: str, extra: []str, graphics: bool) {
+    let esp = format(ctx.mem, f"{ctx.tmp}/Jihoox ESP")
+    media.prepare(ctx, esp, true)
+    let file = format(ctx.mem, f"{esp}/EFI/BOOT/BOOTX64.EFI")
+    expect_image(file, "uefi")
+    let size = read(ctx, file).len
+    let options = media.machine(ctx, esp, memory, extra)
+    ctx.timeout_ms = 90000
+    let result = output(ctx, options)
+    let text = result.stdout
+    if result.code != 33 || contains(text, "[panic]") || contains(text, "[fail]") ||
+        contains(text, "Unsupported system call") || contains(text, "Framebuffer online") != graphics {
+        fail(format(ctx.mem, f"QEMU exited with {result.code}\n{text}{result.stderr}"))
+    }
+    for line in ["Jihoox entered after ExitBootServices", "Kernel page tables active",
+        "GDT, IDT and interrupt return", "Timer and input thread", "Mounted Jihoox RAM disk",
+        "jihoop --version\njihoop ", "Compiled inside Jihoox", "Hello from Jihoox\n6 * 6 + 6 = 42\n",
+        "Process exited with 42", "Jihoox read back 12 bytes", "All process pages reclaimed",
+        "Fresh page cleared, neighbors preserved across a timer tick",
+        "Exception 6 RIP ", "\n83\n[ok] Recovered from user exception",
+        format(ctx.mem, f"Identical kernel image   {size} bytes")] {
+        if !contains(text, line) { fail(format(ctx.mem, f"Missing '{line}' in guest output\n{text}")) }
+    }
+}
+
+// Boot the graphics kernel and reproduce the host kernel image from guest source.
+pub fn test_compiler(ctx: *Context) {
+    boot(ctx, "512M", ["-display", "none", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"], true)
+}
+
+// Complete the same user workloads over COM1 without a graphics adapter.
+pub fn test_headless(ctx: *Context) {
+    boot(ctx, "256M", ["-display", "none", "-vga", "none", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"], false)
+}

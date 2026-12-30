@@ -1,0 +1,153 @@
+import std.testing { expect, expect_equal }
+import std.arena { arena, release, alloc_array }
+import libjihoop.uefi as efi
+import "../../src/drivers/framebuffer.jhp" as fb
+import "../../src/boot/info.jhp" { BootInfo, Screen }
+
+fn attach(info: *BootInfo, base: *u32, width: u32, height: u32, stride: u32) {
+    info.screen = Screen {
+        base, width, height, stride, size: stride as u64 * height as u64 * 4, bgr: true
+    }
+}
+
+// Refuse absent or undersized buffers and preserve padding in either pixel order.
+pub fn test_stride() {
+    var c = zeroed(fb.Console)
+    var info = zeroed(BootInfo)
+    fb.init(&c, &info)
+    fb.write(&c, "headless")
+    fb.memory(&c, 1, 1)
+    var pixels = zeroed([77]u32)
+    attach(&info, &pixels[0], 6, 11, 7)
+    info.screen.size -= 1
+    fb.init(&c, &info)
+    fb.put(&c, 'A')
+    for p in pixels { expect_equal(p, 0u32) }
+    info.screen.size += 1
+    fb.init(&c, &info)
+    fb.put(&c, 'A')
+    let bgr = pixels
+    info.screen.bgr = false
+    fb.init(&c, &info)
+    fb.put(&c, 'A')
+    for i in 0..pixels.len {
+        if i % 7 == 6 {
+            expect_equal(bgr[i], 0u32)
+            expect_equal(pixels[i], 0u32)
+        } else {
+            let p = bgr[i]
+            expect(p != 0)
+            expect_equal(pixels[i], ((p & 255) << 16) | (p & 0xff00) | (p >> 16))
+        }
+    }
+    expect(pixels[0] != pixels[1])
+}
+
+// Wrap at the cell boundary, scroll the two-line screen and honor line editing.
+pub fn test_scroll() {
+    var pixels = zeroed([286]u32)
+    var info = zeroed(BootInfo)
+    attach(&info, &pixels[0], 12, 22, 13)
+    var c = zeroed(fb.Console)
+    fb.init(&c, &info)
+    fb.write(&c, "ABCDE")
+    let wrapped = pixels
+    for i in 0..pixels.len { if i % 13 == 12 { expect_equal(pixels[i], 0u32) } }
+    fb.init(&c, &info)
+    fb.write(&c, "CD\r\nE")
+    expect(pixels == wrapped)
+    fb.init(&c, &info)
+    fb.write(&c, "CD\nZ\rEF\x08")
+    expect(pixels == wrapped)
+}
+
+// Color only a complete status prefix and keep non-ASCII output in one cell.
+pub fn test_text() {
+    var pixels = zeroed([528]u32)
+    var info = zeroed(BootInfo)
+    attach(&info, &pixels[0], 48, 11, 48)
+    var c = zeroed(fb.Console)
+    fb.init(&c, &info)
+    fb.write(&c, "[ok")
+    let plain = pixels[1]
+    fb.write(&c, "]")
+    let okay = pixels[1]
+    fb.write(&c, "\r[run]")
+    let run = pixels[1]
+    fb.write(&c, "\r[panic]")
+    let panic = pixels[1]
+    expect(plain != okay && okay != run && run != panic)
+    fb.write(&c, "\r[fail]")
+    expect_equal(pixels[1], panic)
+    fb.init(&c, &info)
+    fb.write(&c, "A\t한B")
+    let tabbed = pixels
+    fb.init(&c, &info)
+    fb.write(&c, "A   ?B")
+    expect(pixels == tabbed)
+}
+
+// The memory map follows physical positions and survives log scrolling and new counters.
+pub fn test_map() {
+    let mem = arena()
+    defer release(mem)
+    let pixels = alloc_array(u32, mem, 384 * 180)
+    var info = zeroed(BootInfo)
+    attach(&info, pixels, 384, 180, 384)
+    var descriptors = zeroed([3]efi.MemoryDescriptor)
+    descriptors[0].kind = efi.LOADER_DATA
+    descriptors[0].physical_start = 0x200000
+    descriptors[0].pages = 256
+    descriptors[1].kind = efi.CONVENTIONAL_MEMORY
+    descriptors[1].pages = 256
+    descriptors[2].kind = efi.CONVENTIONAL_MEMORY
+    descriptors[2].physical_start = 0x100000
+    descriptors[2].pages = 256
+    descriptors[2].attributes = efi.MEMORY_RUNTIME
+    info.map = (&descriptors[0]) as *u8
+    info.bytes = size_of([3]efi.MemoryDescriptor) as u64
+    info.stride = size_of(efi.MemoryDescriptor) as u64
+    var c = zeroed(fb.Console)
+    fb.init(&c, &info)
+    let strip = pixels + (55 * 384 + 12)
+    let free = strip[60]
+    let reserved = strip[180]
+    let loader = strip[300]
+    expect(free != loader && reserved != loader && free != reserved)
+    fb.memory(&c, 100, 0)
+    let before = *((pixels + 156 * 384) as *[9216]u32)
+    for i in 0..30 { fb.write(&c, "Boot\n") }
+    expect(before == *((pixels + 156 * 384) as *[9216]u32))
+    fb.memory(&c, 50, 50)
+    expect(before != *((pixels + 156 * 384) as *[9216]u32))
+    expect_equal(strip[60], free)
+    expect_equal(strip[180], reserved)
+    expect_equal(strip[300], loader)
+}
+
+// Preserve shortcuts while counters and output change. Skip them if they cannot fit.
+pub fn test_hint() {
+    let mem = arena()
+    defer release(mem)
+    let pixels = alloc_array(u32, mem, 640 * 180)
+    var info = zeroed(BootInfo)
+    var c = zeroed(fb.Console)
+    let hint: str = "Enter  Build    E  Eval    K  Kernel    V  Version    F  Files"
+    expect(!fb.hint(&c, hint))
+    attach(&info, pixels, 640, 180, 640)
+    fb.init(&c, &info)
+    let row = (pixels + 164 * 640 + 240) as *[400]u32
+    let background = *row
+    expect(fb.hint(&c, hint))
+    let shown = *row
+    expect(shown != background)
+    fb.memory(&c, 1000000, 16000)
+    for i in 0..10 { fb.write(&c, "Hello\n") }
+    expect(*row == shown)
+    expect(!fb.hint(&c, ""))
+    expect(*row == background)
+    attach(&info, pixels, 512, 180, 512)
+    fb.init(&c, &info)
+    expect(!fb.hint(&c, hint))
+    expect(fb.hint(&c, "V  Version"))
+}

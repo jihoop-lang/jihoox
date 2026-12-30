@@ -1,4 +1,31 @@
-# Working across the Jihoop Project
+# Working on Jihoox
+
+Read the [shared workspace guide](../.github/AGENTS.md) and [README](README.md).
+The rules below also apply when the sibling checkout is unavailable.
+
+- Keep the x86-64 firmware adapter in `src/boot`. Keep reusable protocol
+  definitions in Jihoop's `libjihoop.uefi`. After a successful handoff the
+  kernel owns all state and must never call a firmware service or return.
+- Keep architecture-specific entry blocks in `src/arch/x86_64`. Review
+  offsets against the saved frame, TSS and local page layouts together.
+  Use Jihoop inline assembly only at a hardware or ABI boundary.
+- The scheduler assumes one CPU, two kernel threads and one user process.
+  Keep interrupts masked while changing the queue, page tables or heap.
+  The RAM filesystem owns a separate heap and borrows the boot archive.
+  Validate user buffers before touching them, including across page breaks.
+- Build the matching Jihoop stage 1 if the sibling compiler changes.
+  `jihoop check --offline --target uefi` checks the entry. Use
+  `jihoop test --groups` and select affected cases such as
+  `jihoop test --offline -O3 regions/holes elf/image`.
+- `jihoop test memory_proof/user` requires jproof. Boot or syscall changes
+  should run `jihoop test --offline -O3 guest/compiler` with QEMU and OVMF.
+  Select `guest/headless` for the serial path and `interactive/disk` for
+  keyboard or FAT image changes. The latter also requires mtools.
+- Keep the interactive and test kernels byte-identical for a given build.
+  Select verification through archive metadata. Never install to a real
+  volume in a build or test. Leave generated disks and tools in `out/`.
+
+## Working across the Jihoop Project
 
 This workspace contains independent Git repositories. Read the README and
 local instructions in each repository you touch. Check its Git status and

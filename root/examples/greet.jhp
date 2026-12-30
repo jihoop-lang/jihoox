@@ -1,0 +1,15 @@
+import std.input { read_line_into, Ok, Err }
+
+// read_line_into requests one byte at a time from the same terminal as init.
+fn main() -> i64 {
+    var name = zeroed([80]u8)
+    print("Name> ")
+    match read_line_into(name[..]) {
+        Ok(n) => {
+            if n < 0 || n > name.len { return 1 }
+            println("Welcome to Jihoox,", str(name[..n]))
+            0
+        }
+        Err(_) => { println("No input"); 1 }
+    }
+}

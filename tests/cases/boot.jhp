@@ -1,0 +1,293 @@
+import std.testing { expect_equal, expect }
+import libjihoop.uefi as efi
+import libjihoop.platform { os_map, os_unmap }
+import "../../src/boot/info.jhp" { BootInfo, count, descriptor }
+import "../../src/boot/uefi.jhp" { handoff, screen_for }
+import "../../src/fs/archive.jhp" { MAX_IMAGE }
+
+// The kernel can only use a direct 32-bit framebuffer, including row padding.
+pub fn test_display() {
+    var info = zeroed(efi.GraphicsModeInfo)
+    info.width = 3
+    info.height = 2
+    info.pixels_per_scan_line = 4
+    info.pixel_format = efi.PIXEL_BGR
+    var mode = zeroed(efi.GraphicsMode)
+    mode.info = &info
+    mode.size_of_info = size_of(efi.GraphicsModeInfo) as u64
+    mode.frame_buffer_base = 0xc0000000
+    mode.frame_buffer_size = size_of([8]u32) as u64
+    let screen = screen_for(&mode)
+    expect(screen.bgr && screen.base as i64 == 0xc0000000)
+    expect_equal(screen.stride, 4u32)
+    info.pixel_format = efi.PIXEL_RGB
+    expect(!screen_for(&mode).bgr)
+    info.pixel_format = 3
+    expect(screen_for(&mode).base == null)
+    info.pixel_format = efi.PIXEL_BGR
+    info.pixels_per_scan_line = 2
+    expect(screen_for(&mode).base == null)
+    info.pixels_per_scan_line = 4
+    mode.frame_buffer_size -= 1
+    expect(screen_for(&mode).base == null)
+    mode.frame_buffer_size += 1
+    mode.frame_buffer_base = 0xffffffe0
+    expect(screen_for(&mode).base != null)
+    mode.frame_buffer_base += 4
+    expect(screen_for(&mode).base == null)
+    mode.frame_buffer_base = 0x100000000
+    expect(screen_for(&mode).base == null)
+    mode.frame_buffer_base = 0x400000
+    expect(screen_for(&mode).base == null)
+    mode.frame_buffer_base = 0xc0000000
+    mode.size_of_info -= 1
+    expect(screen_for(&mode).base == null)
+    expect(screen_for(null).base == null)
+}
+
+// Reject partial entries, wrapped addresses, and missing or misaligned strides.
+pub fn test_descriptors() {
+    var words = zeroed([12]u64)
+    var info = zeroed(BootInfo)
+    info.map = (&words[0]) as *u8
+    info.bytes = 96
+    for stride in [0u64, 32, 47, 52, 64] {
+        info.stride = stride
+        expect_equal(count(&info), 0u64)
+    }
+    info.stride = 48
+    expect_equal(count(&info), 2u64)
+    expect(descriptor(&info, 1) as *u64 == &words[6])
+    info.bytes = 95
+    expect_equal(count(&info), 0u64)
+    info.bytes = 96
+    info.map = (-8) as *u8
+    expect_equal(count(&info), 0u64)
+    info.map = null
+    expect_equal(count(&info), 0u64)
+}
+
+struct File {
+    protocol: efi.File, child: *File, size: u64, pos: u64, closed: bool
+}
+
+struct Volume { protocol: efi.SimpleFileSystem, root: File, file: File }
+
+struct Image {
+    protocol: efi.LoadedImage, volume: Volume, exits: u64
+    boot: efi.BootServices, system: efi.SystemTable
+}
+
+fn protocol(handle: *u8, guid: *efi.Guid, output: **u8) -> u64 {
+    if *guid != efi.LOADED_IMAGE_GUID && *guid != efi.SIMPLE_FILE_SYSTEM_GUID { return efi.NOT_FOUND }
+    *output = handle
+    efi.SUCCESS
+}
+
+fn open_volume(volume: *efi.SimpleFileSystem, root: **efi.File) -> u64 {
+    *root = &(volume as *Volume).root.protocol
+    efi.SUCCESS
+}
+
+fn open(root: *efi.File, file: **efi.File, path: *u16, mode: u64, attributes: u64) -> u64 {
+    let expected: str = "\\EFI\\BOOT\\JIHOOX.FS"
+    for i, ch in expected { expect_equal(path[i], ch as u16) }
+    expect_equal(path[expected.len], 0u16)
+    expect_equal(mode, efi.FILE_MODE_READ)
+    expect_equal(attributes, 0u64)
+    let child = (root as *File).child
+    if child == null { return efi.NOT_FOUND }
+    *file = &child.protocol
+    efi.SUCCESS
+}
+
+fn close(file: *efi.File) -> u64 {
+    let f = file as *File
+    expect(!f.closed)
+    f.closed = true
+    efi.SUCCESS
+}
+
+fn seek(file: *efi.File, position: u64) -> u64 {
+    let f = file as *File
+    f.pos = if position == efi.FILE_END { f.size } else { position }
+    efi.SUCCESS
+}
+
+fn tell(file: *efi.File, position: *u64) -> u64 {
+    *position = (file as *File).pos
+    efi.SUCCESS
+}
+
+// Force short reads and a premature EOF if the advertised size exceeds 5.
+fn read(file: *efi.File, size: *u64, data: *u8) -> u64 {
+    let f = file as *File
+    var n = 0u64
+    while n < *size && n < 2 && f.pos < 5 {
+        data[n as i64] = f.pos as u8
+        f.pos += 1
+        n += 1
+    }
+    *size = n
+    efi.SUCCESS
+}
+
+fn allocate(how: u32, kind: u32, pages: u64, address: *u64) -> u64 {
+    expect_equal(how, efi.ALLOCATE_MAX_ADDRESS)
+    expect_equal(*address, 0xffffffffu64)
+    expect_equal(kind, efi.LOADER_DATA)
+    expect(pages > 0 && pages <= 4)
+    let p = os_map(pages as i64 * 4096)
+    expect(p > 0)
+    *address = p as u64
+    efi.SUCCESS
+}
+
+fn release(address: u64, pages: u64) -> u64 {
+    expect(pages > 0 && pages <= 4)
+    os_unmap(address as i64 as *u8, pages as i64 * 4096)
+    efi.SUCCESS
+}
+
+// Make the initial map grow after the first allocation, then change its
+// key, stride and length on the second attempt to exit boot services.
+fn get_map(bytes: *u64, map: *efi.MemoryDescriptor, key: *u64, stride: *u64, version: *u32) -> u64 {
+    *version = 1
+    *stride = 48
+    if map == null { *bytes = 48; return efi.BUFFER_TOO_SMALL }
+    if *bytes < 9600 { *bytes = 9600; return efi.BUFFER_TOO_SMALL }
+    map.pages += 1
+    *key = map.pages
+    if map.pages == 2 { *stride = 56 }
+    *bytes = *stride
+    efi.SUCCESS
+}
+
+fn leave(image: *u8, key: u64) -> u64 {
+    let i = image as *Image
+    expect(i.volume.root.closed && i.volume.file.closed)
+    i.exits += 1
+    expect_equal(key, i.exits)
+    if key == 1 { efi.INVALID_PARAMETER } else { efi.SUCCESS }
+}
+
+fn firmware(i: *Image) {
+    i.protocol.image_base = 0x5000000 as *u8
+    i.protocol.image_size = size_of(Image) as u64
+    i.protocol.device_handle = (&i.volume.protocol) as *u8
+    i.volume.protocol.open_volume = c_callback(open_volume)
+    i.volume.root.protocol.open = c_callback(open)
+    i.volume.root.protocol.close = c_callback(close)
+    i.volume.root.child = &i.volume.file
+    i.volume.file.protocol.close = c_callback(close)
+    i.volume.file.protocol.set_position = c_callback(seek)
+    i.volume.file.protocol.get_position = c_callback(tell)
+    i.volume.file.protocol.read = c_callback(read)
+    i.volume.file.size = 5
+    i.boot.handle_protocol = c_callback(protocol)
+    i.boot.allocate_pages = c_callback(allocate)
+    i.boot.free_pages = c_callback(release)
+    i.boot.get_memory_map = c_callback(get_map)
+    i.boot.exit_boot_services = c_callback(leave)
+    i.system.header.signature = efi.SYSTEM_TABLE_SIGNATURE
+    i.system.boot_services = &i.boot
+}
+
+// Read the boot volume completely, close the files and retry a stale map key.
+pub fn test_handoff() {
+    var image = zeroed(Image)
+    firmware(&image)
+    var info = zeroed(BootInfo)
+    expect_equal(handoff((&image) as *u8, &image.system, &info), efi.SUCCESS)
+    expect_equal(image.exits, 2u64)
+    expect_equal(info.bytes, 56u64)
+    expect_equal(info.stride, 56u64)
+    expect_equal(count(&info), 1u64)
+    expect_equal(info.image_base, 0x5000000u64)
+    expect_equal(info.image_size, size_of(Image) as u64)
+    expect_equal(info.fs_size, 5u64)
+    for i in 0..5 { expect_equal(info.fs[i], i as u8) }
+    expect(info.screen.base == null)
+    expect_equal(release(info.map as i64 as u64, 4), efi.SUCCESS)
+    expect_equal(release(info.fs as i64 as u64, 1), efi.SUCCESS)
+}
+
+// Reject an image crossing the kernel's identity window before opening the archive.
+pub fn test_image_range() {
+    var image = zeroed(Image)
+    firmware(&image)
+    var info = zeroed(BootInfo)
+    for base in [0x400000, 0xffffffff, 0x100000000] {
+        image.protocol.image_base = base as *u8
+        expect_equal(handoff((&image) as *u8, &image.system, &info), efi.LOAD_ERROR)
+        expect(!image.volume.root.closed && !image.volume.file.closed)
+        expect_equal(image.exits, 0u64)
+    }
+}
+
+fn changing_map(bytes: *u64, map: *efi.MemoryDescriptor, key: *u64, stride: *u64, version: *u32) -> u64 {
+    *version = 1
+    *stride = 48
+    if map == null { *bytes = 48; return efi.BUFFER_TOO_SMALL }
+    if *bytes < 12288 && map.pages != 0 { *bytes = 12288; return efi.BUFFER_TOO_SMALL }
+    *key = if *bytes < 12288 { 1 } else { 2 }
+    *bytes = 48
+    map.pages = 1
+    efi.SUCCESS
+}
+
+// UEFI 2.9 allows growing a map that no longer fits after a rejected exit.
+pub fn test_retry_growth() {
+    var image = zeroed(Image)
+    firmware(&image)
+    image.boot.header.revision = 0x0002005a
+    image.boot.get_memory_map = c_callback(changing_map)
+    var info = zeroed(BootInfo)
+    expect_equal(handoff((&image) as *u8, &image.system, &info), efi.SUCCESS)
+    expect_equal(image.exits, 2u64)
+    expect_equal(count(&info), 1u64)
+    expect_equal(release(info.map as i64 as u64, 4), efi.SUCCESS)
+    expect_equal(release(info.fs as i64 as u64, 1), efi.SUCCESS)
+}
+
+// Missing, truncated and oversized archives close any open files before returning.
+pub fn test_archive_errors() {
+    for size in [0u64, 6, MAX_IMAGE as u64 + 1] {
+        var image = zeroed(Image)
+        firmware(&image)
+        image.volume.file.size = size
+        var info = zeroed(BootInfo)
+        expect_equal(handoff((&image) as *u8, &image.system, &info), efi.LOAD_ERROR)
+        expect(info.fs == null && info.map == null)
+        expect(image.volume.root.closed && image.volume.file.closed)
+        expect_equal(image.exits, 0u64)
+    }
+    var image = zeroed(Image)
+    firmware(&image)
+    image.volume.root.child = null
+    var info = zeroed(BootInfo)
+    expect_equal(handoff((&image) as *u8, &image.system, &info), efi.NOT_FOUND)
+    expect(image.volume.root.closed && !image.volume.file.closed)
+    expect_equal(image.exits, 0u64)
+}
+
+fn invalid_map(bytes: *u64, map: *efi.MemoryDescriptor, key: *u64, stride: *u64, version: *u32) -> u64 {
+    *bytes = 48
+    *version = 1
+    *stride = 48
+    if map == null { return efi.BUFFER_TOO_SMALL }
+    *bytes = 47
+    efi.SUCCESS
+}
+
+// A truncated map aborts before ExitBootServices and releases both buffers.
+pub fn test_map_error() {
+    var image = zeroed(Image)
+    firmware(&image)
+    image.boot.get_memory_map = c_callback(invalid_map)
+    var info = zeroed(BootInfo)
+    expect_equal(handoff((&image) as *u8, &image.system, &info), efi.LOAD_ERROR)
+    expect_equal(image.exits, 0u64)
+    expect(info.map == null && info.fs == null)
+    expect_equal(info.fs_size, 0u64)
+}

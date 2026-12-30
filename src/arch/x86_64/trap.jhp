@@ -1,0 +1,226 @@
+// The hardware and software entry paths end with the same five-word
+// return frame. An interrupt from ring 3 switches to the task's RSP0.
+// SYSCALL needs to make the switch itself before using the stack.
+import "cpu.jhp" as cpu
+
+pub const KERNEL_CODE = 8
+pub const KERNEL_DATA = 16
+pub const USER_DATA = 27
+pub const USER_CODE = 35
+pub const SYSCALL = 128
+pub const YIELD = 129
+
+pub struct Frame {
+    fx: [64]i64
+    r15: i64, r14: i64, r13: i64, r12: i64, r11: i64, r10: i64, r9: i64, r8: i64
+    rdi: i64, rsi: i64, rbp: i64, rbx: i64, rdx: i64, rcx: i64, rax: i64
+    vector: i64, error: i64
+    rip: i64, cs: i64, flags: i64, rsp: i64, ss: i64
+}
+
+// This supervisor-only page is shared by every address space on the CPU.
+// The four fixed references below need no spare register on entry.
+pub const LOCAL_ADDRESS: i64 = -4096
+pub struct Local {
+    user_stack: i64 // [-4096]
+    system_stack: i64 // [-4088]
+    common: *u8 // [-4080]
+    dispatch: cfn(*Frame, *u8) -> *Frame // [-4072]
+    context: *u8 // [-4064]
+}
+
+pub struct Gate {
+    low: u16, selector: u16, ist: u8, flags: u8, middle: u16, high: u32, reserved: u32
+}
+
+pub struct Tables {
+    gdt: [7]i64
+    tss: [104]u8
+    idt: [256]Gate
+}
+
+pub fn new_frame(top: i64, pc: i64, stack: i64, user: bool) -> *Frame {
+    let f = (top - size_of(Frame)) as *Frame
+    *f = zeroed(Frame)
+    f.fx[0] = 0x37f // x87 control word
+    f.fx[3] = 0x1f80 // MXCSR
+    f.rip = pc
+    f.rsp = stack
+    f.cs = if user { USER_CODE } else { KERNEL_CODE }
+    f.ss = if user { USER_DATA } else { KERNEL_DATA }
+    f.flags = 0x202
+    f
+}
+
+fn syscall_entry() -> *u8 {
+    asm entry {
+        mov [-4096], rsp
+        mov rsp, [-4088]
+        push 27
+        push [-4096]
+        push r11
+        push 35
+        push rcx
+        push 0
+        push 128
+        jmp [-4080]
+    }
+}
+
+// Interrupt entry aligns RSP to 16 bytes. The return frame, vector/error
+// and 15 saved registers occupy 22 words. Keep FXSAVE aligned and reserve
+// the 32-byte x64 home area below it for the Jihoop callback.
+fn common_entry() -> *u8 {
+    asm entry {
+        cld
+        push rax
+        push rcx
+        push rdx
+        push rbx
+        push rbp
+        push rsi
+        push rdi
+        push r8
+        push r9
+        push r10
+        push r11
+        push r12
+        push r13
+        push r14
+        push r15
+        sub rsp, 512
+        fxsave64 [rsp]
+        mov rcx, rsp
+        mov rdx, [-4064]
+        sub rsp, 32
+        call [-4072]
+        mov rsp, rax
+        fxrstor64 [rsp]
+        add rsp, 512
+        pop r15
+        pop r14
+        pop r13
+        pop r12
+        pop r11
+        pop r10
+        pop r9
+        pop r8
+        pop rdi
+        pop rsi
+        pop rbp
+        pop rbx
+        pop rdx
+        pop rcx
+        pop rax
+        add rsp, 16
+        iretq
+    }
+}
+
+// Hardware supplies the error code for #DF, #TS, #NP, #SS, #GP, #PF,
+// #AC, #CP, #VC and #SX. Synthesize a zero for all other vectors.
+fn handler(n: i64) -> *u8 {
+    if n == 0 { return asm entry { push 0; push 0; jmp [-4080] } }
+    if n == 1 { return asm entry { push 0; push 1; jmp [-4080] } }
+    if n == 2 { return asm entry { push 0; push 2; jmp [-4080] } }
+    if n == 3 { return asm entry { push 0; push 3; jmp [-4080] } }
+    if n == 4 { return asm entry { push 0; push 4; jmp [-4080] } }
+    if n == 5 { return asm entry { push 0; push 5; jmp [-4080] } }
+    if n == 6 { return asm entry { push 0; push 6; jmp [-4080] } }
+    if n == 7 { return asm entry { push 0; push 7; jmp [-4080] } }
+    if n == 8 { return asm entry { push 8; jmp [-4080] } }
+    if n == 9 { return asm entry { push 0; push 9; jmp [-4080] } }
+    if n == 10 { return asm entry { push 10; jmp [-4080] } }
+    if n == 11 { return asm entry { push 11; jmp [-4080] } }
+    if n == 12 { return asm entry { push 12; jmp [-4080] } }
+    if n == 13 { return asm entry { push 13; jmp [-4080] } }
+    if n == 14 { return asm entry { push 14; jmp [-4080] } }
+    if n == 15 { return asm entry { push 0; push 15; jmp [-4080] } }
+    if n == 16 { return asm entry { push 0; push 16; jmp [-4080] } }
+    if n == 17 { return asm entry { push 17; jmp [-4080] } }
+    if n == 18 { return asm entry { push 0; push 18; jmp [-4080] } }
+    if n == 19 { return asm entry { push 0; push 19; jmp [-4080] } }
+    if n == 20 { return asm entry { push 0; push 20; jmp [-4080] } }
+    if n == 21 { return asm entry { push 21; jmp [-4080] } }
+    if n == 22 { return asm entry { push 0; push 22; jmp [-4080] } }
+    if n == 23 { return asm entry { push 0; push 23; jmp [-4080] } }
+    if n == 24 { return asm entry { push 0; push 24; jmp [-4080] } }
+    if n == 25 { return asm entry { push 0; push 25; jmp [-4080] } }
+    if n == 26 { return asm entry { push 0; push 26; jmp [-4080] } }
+    if n == 27 { return asm entry { push 0; push 27; jmp [-4080] } }
+    if n == 28 { return asm entry { push 0; push 28; jmp [-4080] } }
+    if n == 29 { return asm entry { push 29; jmp [-4080] } }
+    if n == 30 { return asm entry { push 30; jmp [-4080] } }
+    if n == 31 { return asm entry { push 0; push 31; jmp [-4080] } }
+    if n == 32 { return asm entry { push 0; push 32; jmp [-4080] } }
+    if n == 33 { return asm entry { push 0; push 33; jmp [-4080] } }
+    if n == 39 { return asm entry { push 0; push 39; jmp [-4080] } }
+    if n == 47 { return asm entry { push 0; push 47; jmp [-4080] } }
+    if n == 129 { return asm entry { push 0; push 129; jmp [-4080] } }
+    asm entry { push 0; push 255; jmp [-4080] }
+}
+
+fn load_gdt(t: *Tables, emergency_top: i64) {
+    t.gdt[1] = 0x00af9a000000ffff // Ring 0, 64-bit code
+    t.gdt[2] = 0x00cf92000000ffff // Ring 0, data
+    t.gdt[3] = 0x00cff2000000ffff // Ring 3, data
+    t.gdt[4] = 0x00affa000000ffff // Ring 3, 64-bit code
+    let base = &t.tss[0] as i64
+    t.gdt[5] = 103 | ((base & 0xffffff) << 16) | (0x89 << 40) | ((base & 0xff000000) << 32)
+    t.gdt[6] = base >> 32
+    *(&t.tss[36] as *i64) = emergency_top // IST1 for double fault
+    *(&t.tss[102] as *u16) = 104 // No user I/O permission bitmap
+    var gdtr = zeroed([10]u8)
+    *(&gdtr[0] as *u16) = 55
+    *(&gdtr[2] as *i64) = &t.gdt[0] as i64
+    asm { in rax = &gdtr[0]; lgdt [rax] }
+    // Replace the cached firmware CS with our 64-bit code descriptor.
+    let reload = asm entry {
+        mov rax, 16
+        mov ds, ax
+        mov es, ax
+        mov ss, ax
+        pop rax
+        push 8
+        push rax
+        retfq
+    }
+    let invoke = reload as cfn()
+    invoke()
+    asm { in rax = 40; ltr ax }
+}
+
+pub fn set_stack(t: *Tables, top: i64) {
+    *(&t.tss[4] as *i64) = top
+    let local = LOCAL_ADDRESS as *Local
+    local.system_stack = top
+}
+
+pub fn install(t: *Tables, top: i64, emergency_top: i64,
+    context: *u8, callback: cfn(*Frame, *u8) -> *Frame) -> bool {
+    if size_of(Frame) != 688 || offset_of(Frame, vector) != 632 || size_of(Gate) != 16 ||
+        offset_of(Local, context) != 32 { return false }
+    let local = LOCAL_ADDRESS as *Local
+    local.common = common_entry()
+    local.dispatch = callback
+    local.context = context
+    set_stack(t, top)
+    for n in 0..t.idt.len {
+        let target = handler(n) as i64
+        t.idt[n] = Gate {
+            low: target as u16, selector: KERNEL_CODE as u16,
+            ist: (n == 8) as u8, flags: 0x8e,
+            middle: (target >> 16) as u16, high: (target >> 32) as u32, reserved: 0
+        }
+    }
+    var idtr = zeroed([10]u8)
+    *(&idtr[0] as *u16) = 4095
+    *(&idtr[2] as *i64) = &t.idt[0] as i64
+    load_gdt(t, emergency_top)
+    asm { in rax = &idtr[0]; lidt [rax] }
+    cpu.write_msr(0xc0000081, (16 << 48) | (KERNEL_CODE << 32)) // STAR
+    cpu.write_msr(0xc0000082, syscall_entry() as i64) // LSTAR
+    cpu.write_msr(0xc0000084, 0x47700) // FMASK clears TF, IF, DF, IOPL, NT and AC
+    cpu.write_msr(cpu.EFER, cpu.read_msr(cpu.EFER) | 1)
+    true
+}

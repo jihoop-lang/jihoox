@@ -1,0 +1,128 @@
+// A node belongs to exactly one directory. The root is its own parent,
+// which keeps ".." at the root even for a relative path at a directory fd.
+fn directory(n: *Node) -> bool { (n.mode & 0xf000) == OS_DIRECTORY }
+
+fn child(dir: *Node, name: str) -> *Node {
+    var n = dir.first
+    while n != null {
+        if n.name == name { return n }
+        n = n.next
+    }
+    null
+}
+
+fn set_name(n: *Node, name: str) -> bool {
+    if name.len == 0 || name.len > n.storage.len { return false }
+    copy_into(n.storage[..], name);
+    n.name = str(n.storage[..name.len])
+    true
+}
+
+fn attach(n: *Node, dir: *Node) {
+    n.parent = dir
+    n.next = dir.first
+    dir.first = n
+}
+
+fn inode(v: *Volume, mode: i64) -> *Node {
+    let n = heap.alloc(v.mem, size_of(Node)) as *Node
+    if n == null { return null }
+    n.inode = v.next_inode
+    v.next_inode += 1
+    n.mode = mode
+    n
+}
+
+fn create(v: *Volume, dir: *Node, name: str, mode: i64) -> *Node {
+    let n = inode(v, mode)
+    if n == null { return null }
+    if !set_name(n, name) { heap.free(v.mem, n as *u8); return null }
+    attach(n, dir)
+    n
+}
+
+fn detach(n: *Node) {
+    var link = &n.parent.first
+    while *link != n { link = &(*link).next }
+    *link = n.next
+    n.next = null
+    n.parent = null
+}
+
+fn truncate(v: *Volume, n: *Node) {
+    if n.capacity != 0 { heap.free(v.mem, n.data); }
+    n.data = null
+    n.len = 0
+    n.capacity = 0
+}
+
+fn retain(n: *Node) -> *Node {
+    if n != null { n.refs += 1 }
+    n
+}
+
+fn release(v: *Volume, n: *Node) {
+    if n == null { return }
+    n.refs -= 1
+    if n.refs == 0 && n.parent == null {
+        truncate(v, n)
+        heap.free(v.mem, n as *u8);
+    }
+}
+
+fn remove(v: *Volume, n: *Node) {
+    retain(n)
+    detach(n)
+    release(v, n)
+}
+
+// A successful walk can end at an absent leaf, for open(O_CREAT) and
+// mkdir. Only mount supplies a volume to create missing parent directories.
+struct Location { dir: *Node, node: *Node, leaf: str, trailing: bool, error: i64 }
+
+fn problem(code: i64) -> Location {
+    var result = zeroed(Location)
+    result.error = code
+    result
+}
+
+fn walk(start: *Node, path: str, parents: *Volume) -> Location {
+    if path.len == 0 { return problem(-2) }
+    if path.len >= archive.PATH_MAX { return problem(-36) }
+    var dir = start
+    var rest = path
+    while rest.len > 0 {
+        if rest[0] == '/' { rest = rest[1..]; continue }
+        if !directory(dir) { return problem(-20) }
+        var i = 0
+        while i < rest.len && rest[i] != '/' { i += 1 }
+        if i < 0 || i > rest.len || i > archive.NAME_MAX { return problem(-36) }
+        let name = rest[..i]
+        let trailing = i < rest.len
+        rest = rest[i..]
+        while rest.len > 0 && rest[0] == '/' { rest = rest[1..] }
+        if name == "." { continue }
+        if name == ".." { dir = dir.parent; continue }
+        var node = child(dir, name)
+        if trailing && node != null && !directory(node) { return problem(-20) }
+        if rest.len == 0 { return Location { dir, node, leaf: name, trailing, error: 0 } }
+        if node == null {
+            if parents == null { return problem(-2) }
+            node = create(parents, dir, name, OS_DIRECTORY | 0o755)
+            if node == null { return problem(-28) }
+        }
+        dir = node
+    }
+    Location { dir: dir.parent, node: dir, leaf: "", trailing: false, error: 0 }
+}
+
+fn insert(v: *Volume, path: str, data: *u8, len: i64) -> bool {
+    let at = walk(&v.root, path, v)
+    if at.error != 0 || at.node != null { return false }
+    let mode = if path.len > 5 && path[..5] == "/bin/" { 0o755 } else { 0o644 }
+    let n = create(v, at.dir, at.leaf, OS_REGULAR | mode)
+    if n == null { return false }
+    n.data = data
+    n.len = len
+    true
+}

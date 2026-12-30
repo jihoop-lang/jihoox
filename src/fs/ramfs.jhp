@@ -1,0 +1,173 @@
+// One mount persists across programs. Each process holds its own directory,
+// open file positions and console callbacks. The kernel serializes calls.
+import libjihoop.numbers as linux
+import libjihoop.file { OS_REGULAR, OS_DIRECTORY }
+import std.bytes { copy_bytes, copy_into, ascii_digit }
+import "../memory/heap.jhp" as heap
+import "archive.jhp" as archive
+import "bounds.jhp" { bounded_end }
+
+// A borrowed archive payload has capacity zero. The first write makes
+// a private heap copy. Unlink drops the name but open handles keep the node.
+struct Node {
+    parent: *Node
+    first: *Node
+    next: *Node
+    inode: i64
+    mode: i64
+    refs: i64
+    data: *u8
+    len: i64
+    capacity: i64
+    anonymous: bool
+    name: str
+    storage: [archive.NAME_MAX]u8
+}
+
+pub struct Volume {
+    private mem: *heap.Heap
+    private next_inode: i64
+    private root: Node
+    private console: Node
+}
+
+struct Handle { node: *Node, flags: i64, pos: i64 }
+
+pub struct Process {
+    context: *u8
+    access: fn(*u8, i64, i64, bool) -> bool
+    input: fn(*u8, [var]u8) -> i64
+    output: fn(*u8, i64, []u8) -> i64
+    private volume: *Volume
+    private exe: *Node
+    private cwd: *Node
+    private handles: [64]Handle
+}
+
+include "nodes.jhp"
+
+// The image must stay mapped. Metadata and all subsequent writes use the
+// separate, exclusively owned scratch region. Discard it on mount failure.
+pub fn mount(data: *u8, size: i64, arena: *u8, capacity: i64) -> *Volume {
+    let mem = heap.init(arena, capacity)
+    let v = heap.alloc(mem, size_of(Volume)) as *Volume
+    if v == null { return null }
+    v.mem = mem
+    v.root.parent = &v.root
+    v.root.mode = OS_DIRECTORY | 0o755
+    v.root.inode = 1
+    v.console.parent = &v.root
+    v.console.mode = 0x2000 | 0o600
+    v.console.inode = 2
+    v.next_inode = 3
+    if !archive.unpack(data, size, v, insert) { return null }
+    v
+}
+
+// Borrow a regular file until the next mutation. An empty view cannot
+// be a valid ELF executable and also represents a failed lookup.
+pub fn file(v: *Volume, path: str) -> []u8 {
+    if v == null { return "" }
+    contents(walk(&v.root, path, null).node)
+}
+
+fn contents(node: *Node) -> []u8 {
+    if node == null || directory(node) || node.data == null || node.len <= 0 { return "" }
+    slice_from(node.data, node.len)
+}
+
+// Boot and exec pass a kernel pathname here. Keep an inode reference so
+// /proc/self/exe never needs to trust the process's argv or a user pointer.
+pub fn init(p: *Process, volume: *Volume, exe: str) {
+    *p = zeroed(Process)
+    p.volume = volume
+    p.cwd = retain(&volume.root)
+    p.exe = retain(walk(p.cwd, exe, null).node)
+    for fd in 0..3 {
+        p.handles[fd].node = retain(&volume.console)
+        if fd != 0 { p.handles[fd].flags = 1 }
+    }
+}
+
+pub fn finish(p: *Process) {
+    for i in 0..p.handles.len { release(p.volume, p.handles[i].node) }
+    release(p.volume, p.cwd)
+    release(p.volume, p.exe)
+    *p = zeroed(Process)
+}
+
+// execveat first borrows the bytes to validate and map the executable.
+// Only commit the change to the process after those steps succeed.
+pub fn executable(p: *Process, fd: i64) -> []u8 {
+    let h = handle(p, fd)
+    if h == null || (h.node.mode & 0o111) == 0 { return "" }
+    contents(h.node)
+}
+
+pub fn exec_fd(p: *Process, fd: i64) -> bool {
+    let h = handle(p, fd)
+    if h == null || executable(p, fd).len == 0 { return false }
+    let exe = retain(h.node)
+    release(p.volume, p.exe)
+    p.exe = exe
+    for i in 0..p.handles.len {
+        if (p.handles[i].flags & O_CLOEXEC) != 0 { close(p, &p.handles[i]); }
+    }
+    true
+}
+
+fn allowed(p: *Process, address: i64, count: i64, write: bool) -> bool {
+    address > 0 && bounded_end(address, count, 0x7fffffffffffffff) >= 0 &&
+        p.access != null && p.access(p.context, address, count, write)
+}
+
+include "paths.jhp"
+include "io.jhp"
+include "metadata.jhp"
+
+// Return negative Linux errno values. Only the small ABI used by Jihoop
+// tools and programs is implemented. In particular, -38 denotes ENOSYS.
+pub fn call(p: *Process, nr: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
+    if nr == linux.LINUX_NR_MEMFD_CREATE { return memfd(p, a, b) }
+    if nr == linux.LINUX_NR_OPENAT { return open(p, a, b, c, d) }
+    if nr == linux.LINUX_NR_MKDIRAT { return mkdir(p, a, b, c) }
+    if nr == linux.LINUX_NR_UNLINKAT { return unlink(p, a, b, c) }
+    if nr == linux.LINUX_NR_RENAMEAT { return rename(p, a, b, c, d, 0) }
+    if nr == linux.LINUX_NR_RENAMEAT2 { return rename(p, a, b, c, d, e) }
+    if nr == linux.LINUX_NR_CHDIR { return chdir(p, a) }
+    if nr == linux.LINUX_NR_GETCWD { return export_path(p, p.cwd, a, b, true) }
+    if nr == linux.LINUX_NR_READLINKAT { return readlink(p, b, c, d) }
+    if nr == linux.LINUX_NR_NEWFSTATAT {
+        if d != 0 && d != 0x100 { return -22 } // AT_SYMLINK_NOFOLLOW
+        let at = locate(p, a, b)
+        if at.error != 0 { return at.error }
+        return stat(p, at.node, c)
+    }
+    if nr == linux.LINUX_NR_FACCESSAT {
+        let at = locate(p, a, b)
+        if at.error != 0 { return at.error }
+        if at.node == null { return -2 }
+        if c < 0 || c > 7 { return -22 }
+        if (c & 1) != 0 && (at.node.mode & 0o111) == 0 { return -13 }
+        return 0
+    }
+    var h = handle(p, a)
+    if nr == linux.LINUX_NR_CLOSE { return close(p, h) }
+    if nr == linux.LINUX_NR_FSTAT {
+        if h == null { return -9 }
+        return stat(p, h.node, b)
+    }
+    if h != null && (h.flags & O_PATH) != 0 { h = null }
+    if nr == linux.LINUX_NR_READ { return read(p, h, b, c, 0, true) }
+    if nr == linux.LINUX_NR_PREAD64 { return read(p, h, b, c, d, false) }
+    if nr == linux.LINUX_NR_WRITE { return write(p, h, a, b, c) }
+    if nr == linux.LINUX_NR_LSEEK { return seek(p, h, b, c) }
+    if nr == linux.LINUX_NR_GETDENTS64 { return entries(p, h, b, c) }
+    if nr == linux.LINUX_NR_FCHMOD {
+        if h == null { return -9 }
+        h.node.mode = (h.node.mode & 0xf000) | (b & 0o777)
+        return 0
+    }
+    if nr == linux.LINUX_NR_IOCTL { return if h == null { -9 } else { -25 } }
+    -38
+}

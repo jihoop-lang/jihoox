@@ -1,0 +1,32 @@
+// Keep two pages live while returning the middle page and allocating
+// another one. The replacement must be cleared even if a frame is reused.
+import libjihoop.platform { os_map, os_unmap, os_millis }
+
+const PAGE: i64 = 4096
+
+fn main() -> i64 {
+    let addr = os_map(3 * PAGE)
+    if addr <= 0 { return 1 }
+    let p = addr as *u8
+    defer os_unmap(p, PAGE)
+    defer os_unmap(p + 2 * PAGE, PAGE)
+    p[0] = 11
+    p[PAGE] = 22
+    p[2 * PAGE] = 33
+    os_unmap(p + PAGE, PAGE)
+    let replacement = os_map(PAGE)
+    if replacement <= 0 { return 2 }
+    let fresh = replacement as *u8
+    defer os_unmap(fresh, PAGE)
+    for i in 0..PAGE { if fresh[i] != 0 { return 3 } }
+    fresh[PAGE - 1] = 44
+
+    // A clock tick must wake the kernel input worker even while a process
+    // is busy. Resume here with the original address space and registers.
+    let start = os_millis()
+    if start < 0 { return 4 }
+    while os_millis() == start { asm { pause } }
+    if p[0] != 11 || p[2 * PAGE] != 33 || fresh[PAGE - 1] != 44 { return 5 }
+    println("Fresh page cleared, neighbors preserved across a timer tick")
+    0
+}

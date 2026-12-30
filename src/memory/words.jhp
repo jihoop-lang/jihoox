@@ -1,0 +1,5 @@
+import std.verified.update { fill }
+
+// Callers construct the view over an aligned payload they own. The proof
+// covers the writes within that view, not the physical backing storage.
+pub fn clear(dst: [var]i64) { fill(dst, 0) }

@@ -1,0 +1,24 @@
+// Each CPU has an init thread, an input worker and one foreground process.
+// Interrupts are masked while updating the run queue or switching stacks.
+pub const INIT: i64 = 0
+pub const INPUT: i64 = 1
+pub const PROGRAM: i64 = 2
+pub const COUNT: i64 = 3
+
+pub struct Queue {
+    current: i64
+    ready: [COUNT]bool
+}
+
+pub fn next(q: *Queue) -> i64 {
+    let current = q.current
+    if current < 0 || current >= COUNT { return -1 }
+    for step in 1..COUNT + 1 {
+        let candidate = (current + step) % COUNT
+        if candidate >= 0 && candidate < COUNT && q.ready[candidate] {
+            q.current = candidate
+            return candidate
+        }
+    }
+    -1
+}

@@ -1,0 +1,48 @@
+import std.testing { expect, expect_equal }
+import "../../src/memory/regions.jhp" *
+
+// Reject overflowing lengths, gaps into the identity map and the stack guard.
+pub fn test_windows() {
+    expect(!window(-1, 1) && !window(0, 1) && !window(IMAGE, -1))
+    expect(window(IMAGE, LIMIT - IMAGE))
+    expect(!window(LIMIT - 1, 2) && !window(LIMIT, 0))
+    expect(!window(ANON - 1, 2) && !window(END - 2, 3))
+    expect(window(ANON, END - ANON))
+    expect(!window(STACK - 1, 1) && window(TOP - 1, 1))
+    expect(!window(TOP, 0) && !window(TOP - 1, 0x7fffffffffffffff))
+    expect_equal(round(0x7fffffffffffffff), 0)
+}
+
+// Splitting, bridging and removing across a hole preserve the outer pages.
+pub fn test_holes() {
+    var m = zeroed(Map)
+    expect_equal(reserve(&m, 0), -22)
+    expect_equal(reserve(&m, PAGE + 1), ANON)
+    expect_equal(reserve(&m, 3 * PAGE), ANON + 2 * PAGE)
+    expect_equal(unreserve(&m, ANON + PAGE, PAGE + 1), 0)
+    expect(anonymous(&m, ANON) && !anonymous(&m, ANON + PAGE))
+    expect(anonymous(&m, ANON + 3 * PAGE) && anonymous(&m, TOP - 1))
+    expect_equal(reserve(&m, 2 * PAGE), ANON + PAGE)
+    expect_equal(unreserve(&m, ANON + 1, PAGE), -22)
+    expect_equal(unreserve(&m, END, 1), -22)
+    expect_equal(unreserve(&m, ANON + 2 * PAGE, PAGE), 0)
+    expect_equal(unreserve(&m, ANON + PAGE, 3 * PAGE), 0)
+    expect(anonymous(&m, ANON) && anonymous(&m, ANON + 4 * PAGE))
+    expect(!anonymous(&m, ANON + PAGE) && !anonymous(&m, ANON + 3 * PAGE))
+    expect_equal(unreserve(&m, ANON, 5 * PAGE), 0)
+    expect_equal(reserve(&m, END - ANON), ANON)
+    expect_equal(reserve(&m, 1), -12)
+}
+
+// Running out of descriptors leaves the requested split and all neighbors intact.
+pub fn test_capacity() {
+    var m = zeroed(Map)
+    expect_equal(reserve(&m, 260 * PAGE), ANON)
+    for i in 0..127 { expect_equal(unreserve(&m, ANON + (2 * i + 1) * PAGE, 1), 0) }
+    let mid = ANON + 255 * PAGE
+    expect_equal(unreserve(&m, mid, 1), -12)
+    expect(anonymous(&m, mid))
+    expect_equal(reserve(&m, 1), ANON + PAGE)
+    expect_equal(unreserve(&m, mid, 1), 0)
+    expect(!anonymous(&m, mid))
+}

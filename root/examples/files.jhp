@@ -1,0 +1,24 @@
+// Pass a fresh path. A successful run removes only the file it created.
+import std.arena { arena, join, release }
+import std.file { read, write_new }
+import std.string { view }
+import libjihoop.platform { os_remove }
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    if argc != 2 { println("Pass a new file path"); return 2 }
+    let path = argv[1]
+    let payload = "Jihoox\0files"
+    if !write_new(path, payload, payload.len) { println("Cannot create file"); return 1 }
+
+    let mem = arena()
+    defer release(mem)
+    let replaced = write_new(path, "x", 1)
+    let saved = read(mem, path, payload.len)
+    let child = read(mem, join(mem, path, "/child"), payload.len)
+    if os_remove(path) != 0 || replaced || saved == null || str(view(saved)) != payload || child != null {
+        println("File check failed")
+        return 1
+    }
+    println("Jihoox read back", saved.len, "bytes")
+    0
+}

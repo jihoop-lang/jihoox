@@ -1,0 +1,229 @@
+import std.testing { expect, expect_equal }
+import libjihoop.platform { os_map, os_unmap }
+import libjihoop.uefi as efi
+import "../../src/boot/info.jhp" { BootInfo }
+import "../../src/memory/physical.jhp" as physical
+
+const P: i64 = physical.PAGE_SIZE
+
+// A deliberately padded table. A consumer using size_of(MemoryDescriptor)
+// as its stride will see a bogus descriptor after the first entry.
+struct Entry { region: efi.MemoryDescriptor, extra: u64 }
+
+fn ram(base: i64, pages: i64) -> Entry {
+    var entry = zeroed(Entry)
+    entry.region.kind = efi.CONVENTIONAL_MEMORY
+    entry.region.physical_start = base as u64
+    entry.region.pages = pages as u64
+    entry.extra = 0xffffffffffffffff
+    entry
+}
+
+fn boot(data: *Entry, n: i64) -> BootInfo {
+    var info = zeroed(BootInfo)
+    info.map = data as *u8
+    info.stride = size_of(Entry) as u64
+    info.bytes = info.stride * n as u64
+    info.version = 1
+    info
+}
+
+// The identity window accepts its last byte and excludes wrapped ranges.
+pub fn test_direct() {
+    let lo = physical.IDENTITY_START as u64
+    let hi = physical.IDENTITY_END as u64
+    expect(physical.direct(lo, hi - lo))
+    expect(physical.direct(hi - 1, 1))
+    expect(!physical.direct(lo - 1, 1))
+    expect(!physical.direct(hi, 0))
+    expect(!physical.direct(hi - 1, 2))
+    expect(!physical.direct(lo, 0xffffffffffffffff))
+    expect(!physical.direct(0xffffffffffffffff, 1))
+}
+
+// Clip unsorted ranges at both ends and skip loader, runtime and missing pages.
+pub fn test_window() {
+    let base = os_map(14 * P)
+    expect(base > 0)
+    defer os_unmap(base as *u8, 14 * P)
+    let data = base as *u8
+    for i in 0..14 { data[i * P] = 42 }
+    var entries = [ram(base + 8 * P, 6), ram(base + 5 * P, 1), ram(base, 5), ram(base + 6 * P, 1), ram(-P, 1)]
+    entries[1].region.kind = efi.LOADER_DATA
+    entries[3].region.attributes = efi.MEMORY_RUNTIME
+    var info = boot(&entries[0], entries.len)
+    var pages = zeroed(physical.Allocator)
+    expect(physical.init_range(&pages, &info, base + P, base + 13 * P))
+    // One of the nine eligible frames holds the table. All other frames
+    // in the shorter run must fit in one contiguous allocation.
+    expect_equal(pages.total, 8)
+    expect_equal(physical.alloc(&pages, 3), base + P)
+    expect_equal(physical.alloc(&pages, 5), base + 8 * P)
+    expect_equal(pages.available, 0)
+    for i in [0, 5, 6, 7, 13] {
+        expect_equal(data[i * P], 42u8)
+        expect(!physical.free(&pages, base + i * P, 1))
+    }
+    expect(!physical.free(&pages, base + 4 * P, 1))
+    expect(!physical.free(&pages, base + 3 * P, 6))
+    expect(!physical.init_range(&pages, &info, base + P, base + 13 * P))
+    expect_equal(pages.available, 0)
+    expect_equal(physical.alloc(&pages, 1), 0)
+}
+
+// A subrange may be released, rejoined across a search hint and reused cleared.
+pub fn test_recycle() {
+    let base = os_map(9 * P)
+    expect(base > 0)
+    defer os_unmap(base as *u8, 9 * P)
+    var entry = ram(base, 9)
+    var info = boot(&entry, 1)
+    var pages = zeroed(physical.Allocator)
+    expect(physical.init_range(&pages, &info, base, base + 9 * P))
+    expect_equal(physical.alloc(&pages, 8), base)
+    let data = base as *u8
+    for i in 0..8 * P { data[i] = 0x55 }
+    expect(physical.free(&pages, base + 2 * P, 2))
+    expect(!physical.free(&pages, base + P, 2))
+    expect(!physical.free(&pages, base + 2 * P, 1))
+    expect(physical.free(&pages, base + 4 * P, 2))
+    expect_equal(pages.available, 4)
+    expect_equal(physical.alloc(&pages, 4), base + 2 * P)
+    for i in 0..8 * P {
+        let inside = 2 * P <= i && i < 6 * P
+        expect_equal(data[i], if inside { 0u8 } else { 0x55u8 })
+    }
+    expect(physical.free(&pages, base, 8))
+    expect_equal(pages.available, pages.total)
+}
+
+// Fragmented space or a bad size leaves both ownership and the free count intact.
+pub fn test_exhaustion() {
+    let base = os_map(9 * P)
+    expect(base > 0)
+    defer os_unmap(base as *u8, 9 * P)
+    var entry = ram(base, 9)
+    var info = boot(&entry, 1)
+    var pages = zeroed(physical.Allocator)
+    expect(physical.init_range(&pages, &info, base, base + 9 * P))
+    for i in 0..8 { expect_equal(physical.alloc(&pages, 1), base + i * P) }
+    for i in 0..4 { expect(physical.free(&pages, base + 2 * i * P, 1)) }
+    for bad in [0, -1, 2, 5, 9223372036854775807] {
+        expect_equal(physical.alloc(&pages, bad), 0)
+        expect(!physical.free(&pages, base + P, bad))
+    }
+    for address in [0, -P, base - P, base + P + 1, base + 9 * P, 9223372036854775807] {
+        expect(!physical.free(&pages, address, 1))
+    }
+    expect_equal(pages.available, 4)
+    for i in 0..4 { expect(physical.free(&pages, base + (2 * i + 1) * P, 1)) }
+    expect_equal(physical.alloc(&pages, 8), base)
+}
+
+// A malformed or conflicting map must fail before metadata touches guest RAM.
+pub fn test_reject_map() {
+    let base = os_map(8 * P)
+    expect(base > 0)
+    defer os_unmap(base as *u8, 8 * P)
+    let data = base as *u8
+    for i in 0..8 { data[i * P] = 83 }
+    var entries = [ram(base, 8), ram(base + P, 1)]
+    entries[1].region.kind = efi.LOADER_DATA
+    var info = boot(&entries[0], entries.len)
+    var pages = zeroed(physical.Allocator)
+    let limit = base + 8 * P
+    expect(!physical.init_range(&pages, &info, base, limit))
+    entries[1] = ram(-P, 2)
+    expect(!physical.init_range(&pages, &info, base, limit))
+    entries[1] = ram(limit, 0)
+    expect(!physical.init_range(&pages, &info, base, limit))
+    entries[1] = ram(limit + 1, 2)
+    expect(!physical.init_range(&pages, &info, base, limit))
+    info = boot(&entries[0], 1)
+    info.version = 2
+    expect(!physical.init_range(&pages, &info, base, limit))
+    info.version = 1
+    info.fs = (base - 1) as *u8
+    info.fs_size = 2
+    expect(!physical.init_range(&pages, &info, base, limit))
+    info.fs_size = 0
+    info.image_base = (limit - 1) as u64
+    info.image_size = 1
+    expect(!physical.init_range(&pages, &info, base, limit))
+    expect_equal(pages.total, 0)
+    expect_equal(physical.alloc(&pages, 1), 0)
+    for i in 0..8 { expect_equal(data[i * P], 83u8) }
+}
+
+// Empty, excluded and metadata-only windows yield no allocatable memory.
+pub fn test_limits() {
+    var entries = [ram(0, 4096), ram(0x100000000, 1), ram(-P, 1)]
+    var info = boot(&entries[0], entries.len)
+    var pages = zeroed(physical.Allocator)
+    expect(!physical.init(&pages, &info))
+    expect(!physical.init(&pages, null))
+    entries[0] = ram(0x1000000, 1)
+    expect(!physical.init(&pages, &info))
+    entries[1] = ram(0x2000000, 1)
+    expect(!physical.init(&pages, &info))
+    expect(!physical.init_range(&pages, &info, 0, 8 * P))
+    expect(!physical.init_range(&pages, &info, P + 1, 8 * P))
+    expect(!physical.init_range(&pages, &info, 8 * P, P))
+    expect(!physical.init_range(&pages, &info, P, 0x100000000 + 2 * P))
+    expect_equal(pages.available, 0)
+}
+
+// A 16 MiB heap and nine metadata pages exactly exhaust this allocation.
+pub fn test_heap_run() {
+    let n = 4105
+    let base = os_map(n * P)
+    expect(base > 0)
+    defer os_unmap(base as *u8, n * P)
+    var entry = ram(base, n)
+    var info = boot(&entry, 1)
+    var pages = zeroed(physical.Allocator)
+    expect(physical.init_range(&pages, &info, base, base + n * P))
+    expect_equal(pages.total, 4096)
+    expect_equal(physical.alloc(&pages, 4096), base)
+    expect_equal(physical.alloc(&pages, 1), 0)
+    expect(physical.free(&pages, base + 4095 * P, 1))
+    expect_equal(physical.alloc(&pages, 1), base + 4095 * P)
+    expect_equal(pages.available, 0)
+}
+
+// Every pattern of holes in six pages admits exactly the runs that fit.
+pub fn test_search() {
+    let base = os_map(7 * P)
+    expect(base > 0)
+    defer os_unmap(base as *u8, 7 * P)
+    var entry = ram(base, 7)
+    var info = boot(&entry, 1)
+    var pages = zeroed(physical.Allocator)
+    expect(physical.init_range(&pages, &info, base, base + 7 * P))
+    for mask in 0..64 {
+        expect_equal(physical.alloc(&pages, 6), base)
+        for i in 0..6 {
+            if (mask & (1 << i)) != 0 { expect(physical.free(&pages, base + i * P, 1)) }
+        }
+        let available = pages.available
+        for n in 1..7 {
+            let run = (1 << n) - 1
+            var fits = false
+            for start in 0..7 - n {
+                if ((mask >> start) & run) == run { fits = true }
+            }
+            let address = physical.alloc(&pages, n)
+            expect_equal(address != 0, fits)
+            if fits {
+                expect(address >= base && address <= base + (6 - n) * P && address % P == 0)
+                let start = (address - base) / P
+                expect_equal((mask >> start) & run, run)
+                expect(physical.free(&pages, address, n))
+            }
+            expect_equal(pages.available, available)
+        }
+        for i in 0..6 {
+            if (mask & (1 << i)) == 0 { expect(physical.free(&pages, base + i * P, 1)) }
+        }
+    }
+}

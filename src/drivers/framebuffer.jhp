@@ -1,0 +1,301 @@
+// A heap-free, ASCII text console. All positions use physical pixels and
+// all palette constants are 0xRRGGBB, regardless of the GOP byte order.
+import libjihoop.uefi as efi
+import std.bytes { copy_bytes, format_int_text, IntBuffer }
+import "../boot/info.jhp" { BootInfo, Screen, usable, count, descriptor }
+
+const INK: u32 = 0xd8e6f2
+const DIM: u32 = 0x9fb6ca
+const MINT: u32 = 0x58e4c4
+const BLUE: u32 = 0x80baff
+const VIOLET: u32 = 0xc3a3ff
+const CORAL: u32 = 0xff8a80
+const SLATE: u32 = 0x405675
+const PAPER: u32 = 0x0a121f
+const STRIP: u32 = 0x101f31
+const KEY: u32 = 0x193d46
+const CELL = 6
+const LINE = 11
+// Each count fits seven decimal digits in the 4 GiB identity window.
+const COUNTERS = (11 + 7 + 5 + 7 + 5) * CELL + 16
+
+// Printable ASCII from space to tilde, in order. Each glyph has eight
+// rows of five bits. Row values 0..31 use digits 0..9 and letters A..V.
+// A space or newline separates neighboring glyphs.
+const FONT: str = `00000000 44444040 AAA00000 AAVAVAA0 4FKE5U40 OP248J30 EIICLID0 44400000
+24888420 84222480 0A4V4A00 004V4000 00000448 000V0000 00000CC0 112448G0
+EHJLPHE0 4C4444E0 EH1248V0 U11E11U0 26AIV220 VGGU11U0 EGGUHHE0 V1244880
+EHHEHHE0 EHHF11E0 04400440 04400448 02484200 00V0V000 08424800 EH124040
+EHNLNGE0 EHHVHHH0 UHHUHHU0 EHGGGHE0 SIHHHIS0 VGGUGGV0 VGGUGGG0 EHGNHHE0
+HHHVHHH0 E44444E0 71111HE0 HIKOKIH0 GGGGGGV0 HRLLHHH0 HPPLJJH0 EHHHHHE0
+UHHUGGG0 EHHHLID0 UHHUKIH0 FGGE11U0 V4444440 HHHHHHE0 HHHHHA40 HHHLLLA0
+HHA4AHH0 HHA44440 V1248GV0 E88888E0 GG844210 E22222E0 4AH00000 000000V0
+84000000 00E1FHF0 GGUHHHU0 00FGGGF0 11FHHHF0 00EHVGE0 694E4440 00FHHF1E
+GGUHHHH0 40C444E0 2062222C GGIKOKI0 C44444E0 00QLLLL0 00UHHHH0 00EHHHE0
+00UHHUGG 00FHHF11 00MPGGG0 00FGE1U0 44E44430 00HHHHF0 00HHHA40 00HHLLA0
+00HA4AH0 00HHHF1E 00V248V0 34484430 44444440 O44244O0 009M0000`
+
+pub struct Console {
+    private screen: Screen
+    private scale: i64
+    private left: i64, private top: i64
+    private cols: i64, private rows: i64
+    private col: i64, private row: i64
+    private prefix: [7]u8
+}
+
+fn pixel(c: *Console, rgb: u32) -> u32 {
+    if c.screen.bgr { return rgb }
+    ((rgb & 255) << 16) | (rgb & 0xff00) | (rgb >> 16)
+}
+
+fn box(c: *Console, x: i64, y: i64, width: i64, height: i64, rgb: u32) {
+    if x < 0 || y < 0 || x + width > c.screen.width as i64 || y + height > c.screen.height as i64 { return }
+    let color = pixel(c, rgb)
+    let stride = c.screen.stride as i64
+    for line in y..y + height {
+        let start = c.screen.base + (line * stride + x)
+        for i in 0..width { start[i] = color }
+    }
+}
+
+fn glyph(c: *Console, x: i64, y: i64, size: i64, ch: u8, rgb: u32) {
+    if ch <= 32 || ch > 126 { return }
+    let start = (ch as i64 - 32) * 9
+    for row in 0..8 {
+        let p = start + row
+        if p < 0 || p >= FONT.len { return }
+        let digit = FONT[p] as i64
+        let bits = if digit >= 65 { digit - 55 } else { digit - 48 }
+        for col in 0..5 {
+            if (bits & (16 >> col)) != 0 {
+                box(c, x + col * size, y + row * size, size, size, rgb)
+            }
+        }
+    }
+}
+
+fn label(c: *Console, x: i64, y: i64, text: str, rgb: u32) -> i64 {
+    let s = c.scale
+    for i, ch in text { glyph(c, x + i * CELL * s, y, s, ch, rgb) }
+    x + text.len * CELL * s
+}
+
+fn number(c: *Console, x: i64, y: i64, n: i64) -> i64 {
+    var buf = zeroed(IntBuffer)
+    label(c, x, y, format_int_text(&buf, n), INK)
+}
+
+fn key(c: *Console, x: i64, y: i64, color: u32, name: str) -> i64 {
+    let s = c.scale
+    box(c, x, y + s, 5 * s, 5 * s, color)
+    label(c, x + 9 * s, y, name, DIM) + 12 * s
+}
+
+// Visualize physical addresses up to the last usable or loader frame
+// below 4 GiB. Above that point PCI apertures can dwarf the RAM itself.
+fn extent(d: *efi.MemoryDescriptor) -> i64 {
+    let start = d.physical_start >> 12
+    if start >= 0x100000 || d.pages == 0 || (d.attributes & efi.MEMORY_RUNTIME) != 0 { return 0 }
+    if d.kind != efi.LOADER_CODE && d.kind != efi.LOADER_DATA && d.kind != efi.CONVENTIONAL_MEMORY { return 0 }
+    if d.pages > 0x100000u64 - start { return 0x100000 }
+    (start + d.pages) as i64
+}
+
+fn boot_map(c: *Console, info: *BootInfo) {
+    let s = c.scale
+    let x = c.left
+    let width = c.screen.width as i64 - x * 2
+    let y = 41 * s
+    let entries = count(info) as i64
+    var last = 0
+    for i in 0..entries {
+        let end = extent(descriptor(info, i as u64))
+        if end > last { last = end }
+    }
+    if last <= 0 { return }
+    var at = label(c, x, y, "BOOT MAP", INK) + 16 * s
+    at = key(c, at, y, MINT, "Usable")
+    at = key(c, at, y, VIOLET, "Loader")
+    key(c, at, y, SLATE, "Reserved");
+    var buf = zeroed(IntBuffer)
+    let end_mib = format_int_text(&buf, (last + 255) / 256)
+    at = label(c, x + width - (end_mib.len + 8) * CELL * s, y, "0 - ", DIM)
+    at = label(c, at, y, end_mib, INK)
+    label(c, at, y, " MiB", DIM);
+
+    // Endpoints are exclusive. Draw loader allocations on top so a small
+    // image remains visible even when one pixel covers several frames.
+    let top = y + 13 * s
+    box(c, x, top, width, 6 * s, SLATE)
+    for color in [MINT, VIOLET] {
+        for i in 0..entries {
+            let d = descriptor(info, i as u64)
+            let end = extent(d)
+            if end == 0 || (d.kind == efi.CONVENTIONAL_MEMORY) != (color == MINT) { continue }
+            let start = (d.physical_start >> 12) as i64
+            let lo = start * width / last
+            let hi = (end * width + last - 1) / last
+            box(c, x + lo, top, hi - lo, 6 * s, color)
+        }
+    }
+}
+
+fn header(c: *Console, info: *BootInfo) {
+    let s = c.scale
+    let x = c.left
+    let width = c.screen.width as i64
+    box(c, 0, 0, width, 70 * s, STRIP)
+    // Two diagonal strokes form the small X beside the wordmark.
+    for i in 0..14 {
+        box(c, x + i * s, (13 + i) * s, 4 * s, s, BLUE)
+        box(c, x + (13 - i) * s, (13 + i) * s, 4 * s, s, MINT)
+    }
+    let name: str = "JIHOOX"
+    for i, ch in name { glyph(c, x + (26 + i * 13) * s, 13 * s, 2 * s, ch, INK) }
+    box(c, x + 118 * s, 14 * s, s, 12 * s, SLATE)
+    label(c, x + 129 * s, 17 * s, "x86_64  /  UEFI", DIM);
+    var a = zeroed(IntBuffer)
+    var b = zeroed(IntBuffer)
+    let w = format_int_text(&a, width)
+    let h = format_int_text(&b, c.screen.height as i64)
+    var at = width - x - (w.len + h.len + 3) * CELL * s
+    at = label(c, at, 17 * s, w, INK)
+    at = label(c, at, 17 * s, " x ", DIM)
+    label(c, at, 17 * s, h, INK);
+    boot_map(c, info)
+}
+
+// Live counters come from the allocator. Keep them separate from the
+// original EFI layout, which remains fixed for the lifetime of the boot.
+pub fn memory(c: *Console, free_pages: i64, used_pages: i64) {
+    if c.top == 0 { return }
+    let s = c.scale
+    let bottom = c.screen.height as i64
+    let y = bottom - 16 * s
+    box(c, 0, bottom - 24 * s, c.left + COUNTERS * s, 24 * s, STRIP)
+    var at = label(c, c.left, y, "4 KiB PAGES", BLUE) + 8 * s
+    at = number(c, at, y, used_pages)
+    at = label(c, at, y, " used", DIM) + 8 * s
+    at = number(c, at, y, free_pages)
+    label(c, at, y, " free", DIM);
+}
+
+// The first word and each word after four spaces are keys. Keep the row
+// fixed during scrolling. On narrow displays the caller can log it instead.
+pub fn hint(c: *Console, text: str) -> bool {
+    let s = c.scale
+    if c.top == 0 || s <= 0 { return false }
+    let width = c.screen.width as i64
+    let bottom = c.screen.height as i64
+    let split = c.left + COUNTERS * s
+    box(c, split, bottom - 24 * s, width - split, 24 * s, STRIP)
+    let room = width - c.left - split - 12 * s
+    if text.len == 0 || text.len > room / CELL / s { return false }
+    let start = width - c.left - text.len * CELL * s
+    let y = bottom - 16 * s
+    var gap = 4
+    var key = false
+    for i, ch in text {
+        if ch == ' ' { gap += 1; continue }
+        if gap > 0 { key = gap >= 4 }
+        let x = start + i * CELL * s
+        if key {
+            let pad = if gap > 0 { 3 } else { 0 }
+            box(c, x - pad * s, y - 3 * s, (CELL + pad + 2) * s, 13 * s, KEY)
+        }
+        glyph(c, x, y, s, ch, if key { MINT } else { INK })
+        gap = 0
+    }
+    true
+}
+
+pub fn init(c: *Console, info: *BootInfo) {
+    *c = zeroed(Console)
+    if !usable(&info.screen) { return }
+    let width = info.screen.width as i64
+    let height = info.screen.height as i64
+    if width < CELL || height < LINE { return }
+    var s = 1
+    while s < 6 && (s + 1) * 504 <= width && (s + 1) * 300 <= height { s += 1 }
+    c.screen = info.screen
+    c.scale = s
+    box(c, 0, 0, width, height, PAPER)
+    var bottom = height
+    if width >= 360 * s && height >= 160 * s {
+        c.left = 12 * s
+        c.top = 81 * s
+        bottom -= 32 * s
+        header(c, info)
+        box(c, 0, height - 24 * s, width, 24 * s, STRIP)
+    }
+    if s == 0 { return }
+    c.cols = (width - c.left * 2) / CELL / s
+    c.rows = (bottom - c.top) / LINE / s
+}
+
+fn newline(c: *Console) {
+    c.col = 0
+    if c.row + 1 < c.rows { c.row += 1; return }
+    let pixels = c.screen.base
+    let stride = c.screen.stride as i64
+    let width = c.cols * CELL * c.scale
+    let step = LINE * c.scale
+    let bottom = c.top + (c.rows - 1) * step
+    for y in c.top..bottom {
+        let dst = pixels + (y * stride + c.left)
+        let src = dst + step * stride
+        copy_bytes(dst as *u8, src as *u8, width * 4)
+    }
+    box(c, c.left, bottom, width, step, PAPER)
+}
+
+// Repaint a recognized kernel tag once the closing bracket arrives.
+// Normal application output and partial tags appear immediately.
+fn highlight(c: *Console, byte: u8, y: i64) {
+    let i = c.col
+    if i < 0 || i >= c.prefix.len { return }
+    c.prefix[i] = byte
+    if byte != ']' { return }
+    let tag = str(c.prefix[..i + 1])
+    var color = MINT
+    if tag == "[panic]" || tag == "[fail]" { color = CORAL }
+    else if tag == "[run]" { color = BLUE }
+    else if tag != "[ok]" { return }
+    label(c, c.left, y, tag, color);
+}
+
+fn emit(c: *Console, byte: u8) {
+    if c.col == c.cols { newline(c) }
+    let x = c.left + c.col * CELL * c.scale
+    let y = c.top + c.row * LINE * c.scale
+    box(c, x, y, CELL * c.scale, LINE * c.scale, PAPER)
+    glyph(c, x, y, c.scale, byte, INK)
+    highlight(c, byte, y)
+    c.col += 1
+}
+
+pub fn put(c: *Console, byte: u8) {
+    if c.screen.base == null { return }
+    if byte == 10 { newline(c); return }
+    if byte == 13 { c.col = 0; return }
+    if byte == 8 {
+        if c.col > 0 {
+            c.col -= 1
+            emit(c, ' ')
+            c.col -= 1
+        }
+        return
+    }
+    if byte == 9 {
+        let n = 4 - c.col % 4
+        for i in 0..n { emit(c, ' ') }
+        return
+    }
+    if byte < 32 || (byte >= 127 && byte < 192) { return }
+    emit(c, if byte > 126 { '?' } else { byte })
+}
+
+pub fn write(c: *Console, text: str) {
+    for byte in text { put(c, byte) }
+}

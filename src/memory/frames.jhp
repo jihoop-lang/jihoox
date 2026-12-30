@@ -1,0 +1,129 @@
+// One signed word per frame. The exclusive slice bounds every write.
+// Verification uses 0 for reserved memory, 1 for free and 2 for live.
+import std.verified.update { fill }
+pub import "layout.jhp" { PAGE_SIZE }
+
+pub const RESERVED: i64 = 0
+pub const FREE: i64 = 1
+const LIVE: i64 = 2
+const LAST_FRAME: i64 = 9223372036854775807 / PAGE_SIZE
+
+verified fn find_run(a: []i64, n: i64, cursor: i64) -> i64
+    ensures 0 <= result <= a.len
+    ensures result == a.len || (n > 0 && result + n <= a.len)
+    ensures forall(j, result, a.len, j >= result + n || a[j] == 1)
+{
+    if n <= 0 || cursor < 0 || cursor > a.len || n > a.len - cursor { return a.len }
+    var start = cursor
+    var end = cursor
+    while end < a.len
+        invariant 0 <= start <= end <= a.len
+        invariant end - start < n
+        invariant forall(j, start, end, a[j] == 1)
+        decreases a.len - end
+    {
+        if a[end] != FREE { start = end + 1 }
+        end += 1
+        if end - start == n { return start }
+    }
+    a.len
+}
+
+// Search from the hint first. A retry must include the original suffix,
+// since a large free run might straddle the hint. Failure returns a.len
+// and preserves every entry.
+verified fn claim(a: [var]i64, n: i64, cursor: i64) -> i64
+    ensures 0 <= result <= a.len
+    ensures result == a.len || (n > 0 && result + n <= a.len)
+    ensures forall(j, 0, result, a[j] == old(a[j]))
+    ensures forall(j, result, a.len, j >= result + n || (old(a[j]) == 1 && a[j] == 2))
+    ensures forall(j, result, a.len, j < result + n || a[j] == old(a[j]))
+{
+    var start = find_run(a, n, cursor)
+    if start == a.len && cursor != 0 { start = find_run(a, n, 0) }
+    if start == a.len { return start }
+    fill(a[start..start + n], LIVE)
+    start
+}
+
+verified fn give_back(a: [var]i64) -> i64
+    ensures result == 0 || result == a.len
+    ensures forall(j, 0, a.len, result == 0 || (old(a[j]) == 2 && a[j] == 1))
+    ensures forall(j, 0, a.len, result != 0 || a[j] == old(a[j]))
+{
+    var i = 0
+    while i < a.len
+        invariant 0 <= i <= a.len
+        invariant forall(j, 0, i, a[j] == 2)
+        decreases a.len - i
+    {
+        if a[i] != LIVE { return 0 }
+        i += 1
+    }
+    fill(a, FREE)
+    a.len
+}
+
+// Address conversion is exact. In particular each returned address is a
+// positive multiple of 4096, even at the top of the mapped window.
+verified fn address(first: i64, index: i64) -> i64
+    requires first > 0 && index >= 0 && first + index <= 2251799813685247
+    ensures result > 0 && result == 4096 * (first + index)
+{
+    PAGE_SIZE * (first + index)
+}
+
+verified fn allocate(states: [var]i64, first: i64, count: i64, cursor: i64) -> i64
+    ensures result >= 0
+    ensures result == 0 || (count > 0 && result >= first * 4096 && result + count * 4096 <= (first + states.len) * 4096)
+    ensures forall(j, 0, states.len, result != 0 || states[j] == old(states[j]))
+{
+    if first <= 0 || first > LAST_FRAME - states.len { return 0 }
+    let start = claim(states, count, cursor)
+    if start == states.len { return 0 }
+    address(first, start)
+}
+
+// Neither a reserved page nor an outstanding allocation can be claimed.
+theorem protectedFrame(n: Int64, a: Int64 -> Int64, pages: Int64, cursor: Int64,
+    ok: int_requires(claim)(n, a, pages, cursor), i: Int64, live: Path(Bool, 0 <= i && i < n && a(i) != 1, true))
+    -> Path(Bool, (i < fst(int_model(claim)(n, a, pages, cursor)) || i >= fst(int_model(claim)(n, a, pages, cursor)) + pages) &&
+    snd(int_model(claim)(n, a, pages, cursor))(i) == a(i), true) by contract
+
+// Any frame returned on the first call lies outside the second result,
+// even when the cursor changes and the search wraps around.
+theorem disjointClaims(n: Int64, a: Int64 -> Int64, k: Int64, m: Int64, c: Int64, d: Int64,
+    ok: int_requires(claim)(n, a, k, c),
+    ok2: int_requires(claim)(n, snd(int_model(claim)(n, a, k, c)), m, d),
+    i: Int64, hit: Path(Bool, 0 <= i && i < n && fst(int_model(claim)(n, a, k, c)) <= i &&
+        i < fst(int_model(claim)(n, a, k, c)) + k, true))
+    -> Path(Bool, i < fst(int_model(claim)(n, snd(int_model(claim)(n, a, k, c)), m, d)) ||
+    i >= fst(int_model(claim)(n, snd(int_model(claim)(n, a, k, c)), m, d)) + m, true) by {
+    contract at [i]
+}
+
+// A failed claim leaves every frame in its original state.
+theorem unchangedOnFailure(n: Int64, a: Int64 -> Int64, first: Int64, count: Int64, cursor: Int64,
+    ok: int_requires(allocate)(n, a, first, count, cursor), i: Int64, live: Path(Bool, 0 <= i && i < n, true),
+    failed: Path(Bool, fst(int_model(allocate)(n, a, first, count, cursor)) == 0, true))
+    -> snd(int_model(allocate)(n, a, first, count, cursor))(i) == a(i) by contract
+
+theorem invalidRelease(n: Int64, a: Int64 -> Int64, ok: int_requires(give_back)(n, a),
+    i: Int64, bad: Path(Bool, 0 <= i && i < n && a(i) != 2, true),
+    j: Int64, live: Path(Bool, 0 <= j && j < n, true))
+    -> Path(Bool, fst(int_model(give_back)(n, a)) == 0 && snd(int_model(give_back)(n, a))(j) == a(j), true) by {
+    contract at [i, j]
+}
+
+// The allocator supplies a valid, exclusively held table. Update the
+// search hint only after a successful reservation.
+pub fn take(states: [var]i64, first: i64, count: i64, cursor: *i64) -> i64 {
+    let base = allocate(states, first, count, *cursor)
+    if base != 0 { *cursor = base / PAGE_SIZE - first + count }
+    base
+}
+
+pub fn release(states: [var]i64, start: i64, count: i64) -> bool {
+    if start < 0 || start >= states.len || count <= 0 || count > states.len - start { return false }
+    give_back(states[start..start + count]) == count
+}

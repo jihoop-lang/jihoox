@@ -1,0 +1,81 @@
+import std.testing { expect, expect_equal }
+import "../../src/drivers/keys.jhp" as keys
+import "../../src/kernel/schedule.jhp" as sched
+
+// Translate make and break codes, simultaneous shifts, Caps Lock and keypad Enter.
+pub fn test_scancodes() {
+    var q = zeroed(keys.Keys)
+    for code in [18, 0x92, 42, 54, 0xaa, 47, 3, 0xb6, 58, 30, 42, 30, 2, 0xaa, 14,
+        0xe0, 75, 0xe0, 28, 1] {
+        keys.scan(&q, code as u8)
+    }
+    let wanted: str = "eV@Aa!\x08\n\x1b"
+    for ch in wanted { expect_equal(keys.pop(&q), ch) }
+    expect_equal(keys.pop(&q), 0u8)
+}
+
+// A full queue drops the newest byte and can be reused across wraparound.
+pub fn test_queue() {
+    var q = zeroed(keys.Keys)
+    for i in 0..3 {
+        keys.push(&q, 0)
+        for n in 0..keys.CAPACITY { keys.push(&q, (1 + n % 127) as u8) }
+        keys.push(&q, 255)
+        for n in 0..keys.CAPACITY { expect_equal(keys.pop(&q), (1 + n % 127) as u8) }
+        expect_equal(keys.pop(&q), 0u8)
+    }
+}
+
+// Esc and Ctrl+C can interrupt a busy process even with a full input queue.
+pub fn test_cancel() {
+    var q = zeroed(keys.Keys)
+    expect(!keys.interrupted(&q))
+    keys.push(&q, 'x')
+    expect(!keys.interrupted(&q))
+    keys.push(&q, 27)
+    keys.push(&q, 'v')
+    expect(keys.interrupted(&q))
+    expect_equal(keys.pop(&q), 'v')
+    for i in 0..keys.CAPACITY { keys.push(&q, 'a') }
+    expect(!keys.interrupted(&q))
+    keys.push(&q, 3)
+    expect(keys.interrupted(&q))
+    expect_equal(keys.pop(&q), 0u8)
+    expect(!keys.interrupted(&q))
+}
+
+// Both Ctrl keys work independently. Serial CRLF produces exactly one Enter.
+pub fn test_controls() {
+    var q = zeroed(keys.Keys)
+    for code in [29, 0xe0, 29, 0x9d, 46, 32, 0xe0, 0x9d, 46] { keys.scan(&q, code as u8) }
+    for byte in "a\r\nb\rc\n" { keys.serial(&q, byte) }
+    keys.serial(&q, 13)
+    keys.scan(&q, 28)
+    let wanted: str = "\x03\x04ca\nb\nc\n\n\n"
+    for byte in wanted { expect_equal(keys.pop(&q), byte) }
+    expect_equal(keys.pop(&q), 0u8)
+}
+
+// Every nonempty runnable set gets one turn per ready task before repeating.
+pub fn test_round_robin() {
+    for current in 0..sched.COUNT {
+        for mask in 0..8 {
+            var q = zeroed(sched.Queue)
+            q.current = current
+            var count = 0
+            for i in 0..sched.COUNT {
+                q.ready[i] = (mask & (1 << i)) != 0
+                if q.ready[i] { count += 1 }
+            }
+            if count == 0 { expect_equal(sched.next(&q), -1); continue }
+            var seen = 0
+            for step in 0..count {
+                let next = sched.next(&q)
+                expect(next >= 0 && next < sched.COUNT)
+                expect_equal(seen & (1 << next), 0)
+                seen = seen | (1 << next)
+            }
+            expect_equal(seen, mask)
+        }
+    }
+}

@@ -1,0 +1,17 @@
+import std.bytes { equal }
+
+// Jihoox loads the executable produced by this compilation from its RAM disk.
+verified fn square(n: i64) -> i64
+    requires 0 <= n && n <= 100
+    ensures result == n * n
+{
+    n * n
+}
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    if argc != 2 || !equal(argv[1], "Jihoox") { return 1 }
+    let answer = square(6) + 6
+    println("Hello from", argv[1])
+    println("6 * 6 + 6 =", answer)
+    answer
+}

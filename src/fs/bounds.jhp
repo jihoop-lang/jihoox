@@ -1,0 +1,10 @@
+// Archive offsets, file positions and user addresses all take byte
+// counts. Check the subtraction first so even malformed inputs cannot
+// overflow the addition. A valid empty range may end at the limit.
+pub verified fn bounded_end(start: i64, size: i64, limit: i64) -> i64
+    ensures result == -1 || (0 <= start <= result <= limit && result - start == size)
+    ensures result >= 0 || start < 0 || size < 0 || start > limit || size > limit - start
+{
+    if start < 0 || size < 0 || start > limit || size > limit - start { return -1 }
+    start + size
+}

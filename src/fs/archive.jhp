@@ -1,0 +1,57 @@
+import "bounds.jhp" { bounded_end }
+
+// JIHOOX.FS uses little-endian u32 words and counted byte strings. The
+// header holds "JXFS", version and entry count. Each file follows as two
+// lengths (path, payload), the absolute path and the exact file bytes.
+// Parent directories are implicit. No host ownership or timestamps leak in.
+pub const MAGIC = 0x5346584a
+pub const VERSION = 1
+pub const MAX_IMAGE = 16777216
+pub const PATH_MAX = 4096
+pub const NAME_MAX = 255
+
+// Requiring one spelling of each name makes duplicate detection unambiguous.
+pub fn canonical(path: str) -> bool {
+    if path.len < 2 || path.len >= PATH_MAX || path[0] != '/' { return false }
+    var start = 1
+    for i in 1..path.len {
+        if path[i] == 0 { return false }
+        if path[i] == '/' {
+            if i <= start || i - start > NAME_MAX { return false }
+            let name = path[start..i]
+            if name == "." || name == ".." { return false }
+            start = i + 1
+        }
+    }
+    if start >= path.len || path.len - start > NAME_MAX { return false }
+    let leaf = path[start..]
+    leaf != "." && leaf != ".."
+}
+
+fn word(p: *u8) -> i64 {
+    (p[0] as i64) | (p[1] as i64 << 8) | (p[2] as i64 << 16) | (p[3] as i64 << 24)
+}
+
+// The caller lends the image to every inserted file for the lifetime of
+// the mount. Reject truncated records before following either length.
+pub fn unpack(comptime T: type, data: *u8, size: i64, context: *T,
+    comptime insert: fn(*T, str, *u8, i64) -> bool) -> bool {
+    if data == null || size < 12 || size > MAX_IMAGE { return false }
+    if word(data) != MAGIC || word(data + 4) != VERSION { return false }
+    let count = word(data + 8)
+    var pos = 12
+    for i in 0..count {
+        let start = bounded_end(pos, 8, size)
+        if start < 0 { return false }
+        let names = word(data + pos)
+        let bytes = word(data + pos + 4)
+        let payload = bounded_end(start, names, size)
+        let end = bounded_end(payload, bytes, size)
+        let p = data + start
+        if p == null || names < 2 || end < 0 { return false }
+        let path = str(slice_from(p, names))
+        if !canonical(path) || !insert(context, path, data + payload, bytes) { return false }
+        pos = end
+    }
+    pos == size
+}

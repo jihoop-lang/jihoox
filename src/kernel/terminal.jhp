@@ -1,0 +1,70 @@
+// Line editing is shared by init and the foreground process. The user
+// process keeps unread bytes across short read(0) calls. No user pointer
+// outlives a system call or goes into the interrupt-driven input queue.
+import std.bytes { copy_into }
+import "../drivers/keys.jhp" as keys
+import "../drivers/framebuffer.jhp" as fb
+import "../drivers/serial.jhp" as serial
+import "../arch/x86_64/cpu.jhp" as cpu
+import "log.jhp" { Log, write }
+
+pub const CAPACITY = 73
+pub struct Reader {
+    keyboard: *keys.Keys
+    private data: [CAPACITY]u8
+    private start: i64
+    private end: i64
+}
+
+// The queue is inspected with interrupts disabled. STI and HLT must be
+// adjacent so a key arriving as the CPU goes idle cannot be missed.
+pub fn key(input: *keys.Keys) -> u8 {
+    while true {
+        let ch = keys.pop(input)
+        if ch != 0 { return ch }
+        cpu.wait()
+        cpu.disable()
+    }
+}
+
+pub fn line(log: *Log, input: *keys.Keys, buf: [var]u8) -> i64 {
+    var n = 0
+    while true {
+        let ch = key(input)
+        if ch == 27 || ch == 3 { write(log, "\n"); return -4 }
+        if ch == 4 { write(log, "\n"); return n }
+        if ch == 10 {
+            write(log, "\n")
+            if n < 0 || n >= buf.len { return -5 }
+            buf[n] = 10
+            return n + 1
+        }
+        if (ch == 8 || ch == 127) && n > 0 {
+            n -= 1
+            serial.write("\x08 \x08")
+            fb.put(&log.console, 8)
+        }
+        if ch >= 32 && ch <= 126 && n >= 0 && n < buf.len - 1 {
+            buf[n] = ch
+            n += 1
+            serial.put(ch)
+            fb.put(&log.console, ch)
+        }
+    }
+}
+
+pub fn read(log: *Log, r: *Reader, dest: [var]u8) -> i64 {
+    if dest.len == 0 { return 0 }
+    if r.start == r.end {
+        let n = line(log, r.keyboard, r.data[..])
+        if n <= 0 { return n }
+        r.start = 0
+        r.end = n
+    }
+    let first = r.start
+    let last = if dest.len < r.end - first { first + dest.len } else { r.end }
+    if first < 0 || first > last || last > r.data.len ||
+        !copy_into(dest, r.data[first..last]) { return -5 }
+    r.start = last
+    last - first
+}

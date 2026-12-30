@@ -1,0 +1,70 @@
+// Every block is effectful. Port accesses cannot be moved through memory I/O.
+pub fn out8(port: i64, value: i64) {
+    asm { in rdx = port; in rax = value; outb dx, al }
+}
+
+pub fn in8(port: i64) -> u8 {
+    asm { in rdx = port; inb al, dx; out rax } as u8
+}
+
+// QEMU's optional isa-debug-exit device, attached only by the guest tests.
+pub fn report(status: i64) {
+    asm { in rdx = 0xf4; in rax = status; outl dx, eax }
+}
+
+pub fn disable() { asm { cli } }
+pub fn enable() { asm { sti } }
+pub fn wait() { asm { sti; hlt } }
+pub fn schedule() { asm { int 129 } }
+
+pub fn stop() -> never {
+    while true { asm { cli; hlt } }
+}
+
+pub fn read_msr(index: i64) -> i64 {
+    asm { in rcx = index; rdmsr; shl rdx, 32; or rax, rdx; out rax }
+}
+
+pub fn write_msr(index: i64, value: i64) {
+    asm {
+        in rcx = index
+        in rax = value
+        in rdx = value >> 32
+        wrmsr
+    }
+}
+
+pub fn fault_address() -> i64 { asm { mov rax, cr2; out rax } }
+pub fn activate(root: i64) { asm { in rax = root; mov cr3, rax } }
+pub fn invalidate(page: i64) { asm { in rax = page; invlpg [rax] } }
+
+pub const EFER: i64 = 0xc0000080
+
+// The boot ABI supplies long mode, a four-level identity map and SSE2.
+// Keep write protection active in ring 0. Save x87 and SSE at each trap.
+pub fn prepare() {
+    write_msr(EFER, read_msr(EFER) | (1 << 11)) // NXE
+    asm {
+        mov rax, cr0
+        and rax, -13
+        or rax, 0x10002
+        mov cr0, rax
+        mov rax, cr4
+        or rax, 0x600
+        mov cr4, rax
+    }
+}
+
+// Leave the firmware stack while it is still mapped. The first two arguments
+// to an x64 cfn are in RCX and RDX. The callback itself arrives in R8.
+pub fn start(top: i64, context: *u8, run: cfn(*u8) -> never) -> never {
+    let switch = asm entry {
+        mov rsp, rcx
+        sub rsp, 32
+        mov rcx, rdx
+        call r8
+        ud2
+    }
+    let invoke = switch as cfn(i64, *u8, cfn(*u8) -> never) -> never
+    invoke(top, context, run)
+}

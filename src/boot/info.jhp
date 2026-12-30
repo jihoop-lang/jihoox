@@ -1,0 +1,38 @@
+import libjihoop.uefi { MemoryDescriptor }
+
+// Framebuffer size is in bytes, stride is in pixels. A null base means no display.
+pub struct Screen {
+    base: *u32, size: u64, width: u32, height: u32, stride: u32, bgr: bool
+}
+
+pub fn usable(screen: *Screen) -> bool {
+    let address = screen.base as i64 as u64
+    return address != 0 && address % 4 == 0 && screen.width > 0 && screen.height > 0 &&
+        screen.stride >= screen.width && screen.size <= 0xffffffffffffffffu64 - address &&
+        screen.size / 4 >= screen.stride as u64 * screen.height as u64
+}
+
+// This record survives ExitBootServices. Never retain a firmware protocol.
+pub struct BootInfo {
+    map: *u8, bytes: u64, stride: u64, version: u32
+    rsdp: *u8
+    fs: *u8, fs_size: u64
+    image_base: u64, image_size: u64
+    screen: Screen
+}
+
+// Only inspect complete descriptors. The firmware's stride includes any
+// padding or extensions beyond the known MemoryDescriptor fields.
+pub fn count(info: *BootInfo) -> u64 {
+    if info == null || info.map == null || (info.map as i64 as u64) % 8 != 0 ||
+        info.stride % 8 != 0 ||
+        info.bytes > 0xffffffffffffffffu64 - (info.map as i64 as u64) { return 0 }
+    let step = info.stride
+    if step == 0 || step < size_of(MemoryDescriptor) as u64 || info.bytes % step != 0 { return 0 }
+    info.bytes / step
+}
+
+// Requires index < count(info).
+pub fn descriptor(info: *BootInfo, index: u64) -> *MemoryDescriptor {
+    (info.map + (info.stride * index) as i64) as *MemoryDescriptor
+}

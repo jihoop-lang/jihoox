@@ -1,0 +1,97 @@
+// The owner supplies an exclusive, directly mapped span of pages. Headers
+// stay in address order so release can validate a pointer and merge both
+// neighbors without ever interpreting caller data as a block header.
+import "words.jhp" { clear }
+
+struct Block { next: *Block, live: bool }
+
+pub struct Heap {
+    private first: *Block
+    private hint: *Block
+    private limit: i64
+    available: i64
+}
+
+const ALIGN: i64 = 16
+const HEADER: i64 = (size_of(Block) + ALIGN - 1) & -ALIGN
+const PREFIX: i64 = (size_of(Heap) + ALIGN - 1) & -ALIGN
+
+// Initialize in place, dropping any unaligned bytes at the edges. Available
+// counts free payload bytes, excluding headers and alignment padding.
+pub fn init(area: *u8, bytes: i64) -> *Heap {
+    let base = area as i64
+    if base <= 0 || bytes < PREFIX + HEADER + ALIGN || bytes > 9223372036854775807 - base { return null }
+    let start = (base + ALIGN - 1) & -ALIGN
+    let limit = (base + bytes) & -ALIGN
+    if limit - start < PREFIX + HEADER + ALIGN { return null }
+    let heap = start as *Heap
+    let first = (start + PREFIX) as *Block
+    first.next = null
+    first.live = false
+    heap.first = first
+    heap.hint = first
+    heap.limit = limit
+    heap.available = limit - start - PREFIX - HEADER
+    heap
+}
+
+fn payload(heap: *Heap, block: *Block) -> i64 {
+    let end = if block.next == null { heap.limit } else { block.next as i64 }
+    end - (block as i64) - HEADER
+}
+
+// Next fit. A remainder must fit a header and one aligned allocation.
+pub fn alloc(heap: *Heap, bytes: i64) -> *u8 {
+    if heap == null || bytes <= 0 || bytes > heap.available { return null }
+    let need = (bytes + ALIGN - 1) & -ALIGN
+    if need <= 0 { return null }
+    var block = heap.hint
+    while true {
+        if !block.live {
+            let size = payload(heap, block)
+            if size >= need {
+                let addr = (block as i64) + HEADER
+                if addr == 0 { return null }
+                if size - need >= HEADER + ALIGN {
+                    let tail = (addr + need) as *Block
+                    tail.next = block.next
+                    tail.live = false
+                    block.next = tail
+                    heap.available -= need + HEADER
+                } else { heap.available -= size }
+                block.live = true
+                heap.hint = if block.next == null { heap.first } else { block.next }
+                clear(slice_from(addr as *i64, need / 8))
+                return addr as *u8
+            }
+        }
+        block = if block.next == null { heap.first } else { block.next }
+        if block == heap.hint { return null }
+    }
+}
+
+// Return false without modifying the heap for an interior, foreign or
+// already released pointer. The caller serializes access to this heap.
+pub fn free(heap: *Heap, ptr: *u8) -> bool {
+    if heap == null || ptr == null || ((ptr as i64) & (ALIGN - 1)) != 0 { return false }
+    var prev: *Block = null
+    var block = heap.first
+    while block != null && (block as i64) + HEADER < ptr as i64 {
+        prev = block
+        block = block.next
+    }
+    if block == null || (block as i64) + HEADER != ptr as i64 || !block.live { return false }
+    heap.available += payload(heap, block)
+    block.live = false
+    if block.next != null && !block.next.live {
+        block.next = block.next.next
+        heap.available += HEADER
+    }
+    if prev != null && !prev.live {
+        prev.next = block.next
+        heap.available += HEADER
+        block = prev
+    }
+    heap.hint = block
+    true
+}

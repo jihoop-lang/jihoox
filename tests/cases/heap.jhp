@@ -1,0 +1,90 @@
+import std.testing { expect, expect_equal }
+import "../../src/memory/heap.jhp" as heap
+
+// Unaligned spans preserve both guards and serve zero-filled aligned payloads.
+pub fn test_alignment() {
+    var raw = zeroed([257]u8)
+    for i in 0..raw.len { raw[i] = 0xcc }
+    let h = heap.init(&raw[1], raw.len - 2)
+    expect(h != null)
+    let capacity = h.available
+    let a = heap.alloc(h, 1)
+    let b = heap.alloc(h, 17)
+    expect(a != null && b != null && a != b)
+    expect_equal((a as i64) % 16, 0)
+    expect_equal((b as i64) % 16, 0)
+    expect_equal(a[0], 0u8)
+    a[0] = 71
+    for i in 0..17 {
+        expect_equal(b[i], 0u8)
+        b[i] = 42
+    }
+    expect(heap.free(h, b))
+    let c = heap.alloc(h, 17)
+    expect(c == b)
+    for i in 0..17 { expect_equal(c[i], 0u8) }
+    expect_equal(a[0], 71u8)
+    expect(heap.free(h, a) && heap.free(h, c))
+    expect_equal(h.available, capacity)
+    expect_equal(raw[0], 0xccu8)
+    expect_equal(raw[256], 0xccu8)
+}
+
+// Freeing between two holes recovers both headers and leaves the tail alone.
+pub fn test_merge() {
+    var raw = zeroed([512]u8)
+    let h = heap.init(&raw[0], raw.len)
+    let capacity = h.available
+    let first = heap.alloc(h, 16)
+    let middle = heap.alloc(h, 32)
+    let last = heap.alloc(h, 48)
+    let tail = heap.alloc(h, h.available)
+    expect(first != null && middle != null && last != null && tail != null)
+    tail[0] = 97
+    expect_equal(h.available, 0)
+    expect(heap.alloc(h, 1) == null)
+    expect(heap.free(h, first) && heap.free(h, last))
+    expect_equal(h.available, 64)
+    expect(heap.alloc(h, 64) == null)
+    expect(heap.free(h, middle))
+    expect(!heap.free(h, middle))
+    let joined = heap.alloc(h, h.available)
+    expect(joined == first)
+    expect_equal(h.available, 0)
+    expect_equal(tail[0], 97u8)
+    expect(heap.free(h, tail) && heap.free(h, joined))
+    expect_equal(h.available, capacity)
+    // A tail too small to split also returns to the heap.
+    let near = heap.alloc(h, capacity - 16)
+    expect(near == first)
+    expect_equal(h.available, 0)
+    expect(heap.free(h, near))
+    expect_equal(h.available, capacity)
+}
+
+// Invalid requests and interior, foreign or repeated releases change nothing.
+pub fn test_errors() {
+    var raw = zeroed([512]u8)
+    expect(heap.init(null, 256) == null)
+    expect(heap.init(&raw[0], 32) == null)
+    expect(heap.init(&raw[0], 9223372036854775807) == null)
+    let left = heap.init(&raw[0], 256)
+    let right = heap.init(&raw[256], 256)
+    expect(left != null && right != null)
+    let capacity = left.available
+    let live = heap.alloc(left, 48)
+    expect(live != null)
+    let remaining = left.available
+    for n in [0, -1, 9223372036854775807, remaining + 1] {
+        expect(heap.alloc(left, n) == null)
+    }
+    expect(!heap.free(left, null))
+    expect(!heap.free(left, live + 1))
+    expect(!heap.free(left, live + 16))
+    expect(!heap.free(left, &raw[0]))
+    expect(!heap.free(right, live))
+    expect_equal(left.available, remaining)
+    expect(heap.free(left, live))
+    expect(!heap.free(left, live))
+    expect_equal(left.available, capacity)
+}

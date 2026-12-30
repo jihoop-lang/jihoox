@@ -1,0 +1,151 @@
+// Run a foreground process while the init thread sleeps. Reaping happens
+// on the original kernel stack and with the kernel page tables active.
+fn run(k: *Kernel, argv: []str) -> i64 {
+    let before = k.pages.available
+    k.next_pid += 1
+    let f = user.launch(&k.program, &k.kernel, k.disk, &k.log, &k.input, k.next_pid, argv, k.top)
+    if f == null {
+        write(&k.log, "[fail] Cannot load program\n")
+        return -1
+    }
+    k.frames[sched.PROGRAM] = f
+    k.queue.ready[sched.PROGRAM] = true
+    k.queue.ready[sched.INIT] = false
+    cpu.schedule()
+    if !k.program.exited { panic(&k.log, "Unexpected init wakeup") }
+    user.reap(&k.program)
+    if k.pages.available != before { panic(&k.log, "Process left physical pages allocated") }
+    update(k)
+    k.program.status
+}
+
+fn version(k: *Kernel) -> bool {
+    write(&k.log, "[run] jihoop --version\n")
+    run(k, ["/bin/jihoop", "--version"]) == 0
+}
+
+fn compile(k: *Kernel) -> bool {
+    let log = &k.log
+    write(log, "[run] jihoop build /examples/hello.jhp -o /hello\n")
+    let result = run(k, ["/bin/jihoop", "build", "--offline", "-O3", "/examples/hello.jhp", "-o", "/hello"])
+    if result != 0 { return false }
+    write(log, "[ok] Compiled inside Jihoox\n")
+    write(log, "[run] /hello Jihoox\n")
+    if run(k, ["/hello", "Jihoox"]) != 42 { return false }
+    write(log, "[ok] Process exited with 42\n")
+    true
+}
+
+fn files(k: *Kernel) -> bool {
+    write(&k.log, "[run] jihoop run /examples/files.jhp\n")
+    run(k, ["/bin/jihoop", "run", "--offline", "/examples/files.jhp", "--", "/examples/sample.bin"]) == 0 &&
+        k.program.replaced
+}
+
+fn rebuild(k: *Kernel) -> bool {
+    let log = &k.log
+    let opt = str(fs.file(k.disk, "/boot/opt"))
+    if opt != "-O0" && opt != "-O3" { return false }
+    write(log, "[run] Rebuilding Jihoox from /src/main.jhp\n")
+    let polls = k.polls
+    if run(k, ["/bin/jihoop", "build", "--offline", opt, "--target", "x86_64-uefi",
+            "/src/main.jhp", "-o", "/rebuilt.efi"]) != 0 { return false }
+    write(log, "      ")
+    number(log, k.program.calls)
+    write(log, " syscalls   ")
+    number(log, k.program.faults)
+    write(log, " demand pages   ")
+    number(log, k.program.space.peak * phys.PAGE_SIZE / 1024)
+    write(log, " KiB peak   ")
+    number(log, k.polls - polls)
+    write(log, " input polls\n")
+    let actual = fs.file(k.disk, "/rebuilt.efi")
+    let original = fs.file(k.disk, "/boot/original.efi")
+    if actual.len == 0 || str(actual) != str(original) {
+        write(log, "[fail] Rebuilt image differs from the boot image\n")
+        return false
+    }
+    write(log, "[ok] Identical kernel image   ")
+    number(log, actual.len)
+    write(log, " bytes\n")
+    true
+}
+
+fn hint(log: *Log, text: str) {
+    if fb.hint(&log.console, text) {
+        serial.write(text)
+        serial.write("\n")
+    } else {
+        write(log, text)
+        write(log, "\n")
+    }
+}
+
+// The expression or filename is a single argv entry, including spaces.
+// The guest compiler reads it, emits an ELF and executes it via execveat.
+fn prompt(k: *Kernel, file: bool) {
+    let log = &k.log
+    hint(log, "Enter Run    Esc Cancel")
+    if file { write(log, "Source path (Enter for /examples/greet.jhp)\nfile> ") }
+    else { write(log, "eval> ") }
+    var line = zeroed([terminal.CAPACITY]u8)
+    var n = terminal.line(log, &k.input, line[..])
+    if n <= 0 || n > line.len { return }
+    if line[n - 1] == 10 { n -= 1 }
+    if n < 0 || n > line.len { return }
+    let text = str(line[..n])
+    var status = 0
+    if file {
+        let path = if text == "" { "/examples/greet.jhp" } else { text }
+        if path.len == 0 || path[0] != '/' { write(log, "Use an absolute guest path\n"); return }
+        status = run(k, ["/bin/jihoop", "run", "--offline", path])
+    } else {
+        if n == 0 { return }
+        status = run(k, ["/bin/jihoop", "eval", text])
+    }
+    if status != 0 {
+        write(log, "Exit status ")
+        number(log, status)
+        write(log, "\n")
+    }
+}
+
+const SHORTCUTS: str = "Enter Build    E Eval    R Run    K Kernel    V Ver    F Files"
+
+fn init(k: *Kernel) -> never {
+    let log = &k.log
+    k.next_pid = 1
+    if version(k) && compile(k) && files(k) {
+        write(log, "[ok] All process pages reclaimed\n")
+    } else if log.testing { panic(log, "Guest program failed") }
+    else { write(log, "[fail] Guest program failed\n") }
+    if log.testing {
+        let polls = k.polls
+        if run(k, ["/bin/jihoop", "run", "--offline", "/examples/memory.jhp"]) != 0 ||
+            k.program.faults == 0 || k.polls == polls {
+            panic(log, "Guest paging or preemption failed")
+        }
+        if run(k, ["/bin/jihoop", "run", "--offline", "-e", "fn main() -> i64 { asm { ud2 } }"]) != 134 {
+            panic(log, "Expected a user invalid opcode exception")
+        }
+        if run(k, ["/bin/jihoop", "eval", "let n = 9; n * n + 2"]) != 0 {
+            panic(log, "Evaluation after exception failed")
+        }
+        write(log, "[ok] Recovered from user exception\n")
+        if !rebuild(k) { panic(log, "Kernel rebuild failed") }
+        cpu.report(16)
+        cpu.stop()
+    }
+    hint(log, SHORTCUTS)
+    while true {
+        let ch = terminal.key(&k.input)
+        var ok = true
+        if ch == 10 || ch == 13 { ok = compile(k) }
+        if ch == 'v' || ch == 'V' { ok = version(k) }
+        if ch == 'f' || ch == 'F' { ok = files(k) }
+        if ch == 'k' || ch == 'K' { ok = rebuild(k) }
+        if ch == 'e' || ch == 'E' { prompt(k, false); hint(log, SHORTCUTS) }
+        if ch == 'r' || ch == 'R' { prompt(k, true); hint(log, SHORTCUTS) }
+        if !ok { write(log, "[fail] Guest program failed\n") }
+    }
+}

@@ -1,0 +1,53 @@
+// Linux x86-64 entry stack. Construct one page through its kernel alias.
+// All pointers above argc are guest virtual addresses. Include AT_PAGESZ
+// and the AT_NULL terminator after the two pointer vectors.
+import std.bytes { copy_into }
+import "../memory/regions.jhp" { TOP, PAGE }
+
+pub const MAX_WORDS: i64 = 64
+
+fn payload(words: []str) -> i64 {
+    var total = 0
+    for word in words {
+        if word.len >= PAGE - total { return -1 }
+        for ch in word { if ch == 0 { return -1 } }
+        total += word.len + 1
+    }
+    total
+}
+
+fn put(dst: *u8, vector: *i64, start: i64, words: []str) -> i64 {
+    var offset = start
+    for i, word in words {
+        vector[i] = TOP - PAGE + offset
+        let dest = dst + offset
+        let n = word.len
+        if n < 0 || n > PAGE || dest == null || !copy_into(slice_from(dest, n), word) { return -1 }
+        offset += word.len
+        dst[offset] = 0
+        offset += 1
+    }
+    vector[words.len] = 0
+    offset
+}
+
+pub fn build(page: [var]u8, argv: []str, env: []str) -> i64 {
+    if page.len != PAGE || (page.data as i64 & 7) != 0 ||
+        argv.len < 1 || argv.len > MAX_WORDS || env.len > MAX_WORDS { return 0 }
+    let arguments = payload(argv)
+    let variables = payload(env)
+    if arguments < 0 || variables < 0 { return 0 }
+    let header = (7 + argv.len + env.len) * 8
+    let start = (PAGE - header - arguments - variables) & -16
+    if start < 0 { return 0 }
+    let words = (page.data + start) as *i64
+    words[0] = argv.len
+    let offset = put(page.data, words + 1, start + header, argv)
+    if offset < 0 || put(page.data, words + 2 + argv.len, offset, env) < 0 { return 0 }
+    let aux = words + 3 + argv.len + env.len
+    aux[0] = 6
+    aux[1] = PAGE
+    aux[2] = 0
+    aux[3] = 0
+    TOP - PAGE + start
+}

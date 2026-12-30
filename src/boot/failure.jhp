@@ -1,0 +1,6 @@
+// Native host checks simulate firmware but cannot halt the host CPU.
+import std.io { fatal }
+
+pub fn failed_exit(status: u64) -> never {
+    fatal("ExitBootServices failed after shutdown started")
+}

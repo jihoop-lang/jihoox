@@ -1,0 +1,144 @@
+const O_WRONLY = 1
+const O_RDWR = 2
+const O_ACCMODE = 3
+const O_CREAT = 0x40
+const O_EXCL = 0x80
+const O_TRUNC = 0x200
+const O_APPEND = 0x400
+const O_NONBLOCK = 0x800
+const O_CLOEXEC = 0x80000
+const O_PATH = 0x200000
+const FILE_MAX = archive.MAX_IMAGE
+
+fn handle(p: *Process, fd: i64) -> *Handle {
+    if fd < 0 || fd >= p.handles.len || p.handles[fd].node == null { return null }
+    &p.handles[fd]
+}
+
+// jihoop run writes an ELF to an unnamed file, then executes that fd.
+// No directory entry is ever published. The last reference owns its bytes.
+fn memfd(p: *Process, address: i64, flags: i64) -> i64 {
+    if flags != 0 && flags != 1 { return -22 } // MFD_CLOEXEC
+    var name: str = ""
+    let status = pathname(p, address, &name)
+    if status != 0 { return status }
+    if name.len > archive.NAME_MAX - 6 { return -22 }
+    for fd in 0..p.handles.len {
+        if p.handles[fd].node != null { continue }
+        let n = inode(p.volume, OS_REGULAR | 0o700)
+        if n == null { return -28 }
+        n.anonymous = true
+        if name.len != 0 && !set_name(n, name) {
+            heap.free(p.volume.mem, n as *u8)
+            return -22
+        }
+        let options = if flags == 1 { O_RDWR | O_CLOEXEC } else { O_RDWR }
+        p.handles[fd] = Handle { node: retain(n), flags: options, pos: 0 }
+        return fd
+    }
+    -24
+}
+
+fn open(p: *Process, dirfd: i64, path: i64, flags: i64, mode: i64) -> i64 {
+    let supported = O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_NONBLOCK |
+        linux.LINUX_O_DIRECTORY | linux.LINUX_O_NOFOLLOW | O_CLOEXEC | O_PATH
+    if (flags & supported) != flags || (flags & O_ACCMODE) == O_ACCMODE { return -22 }
+    if (flags & O_TRUNC) != 0 && (flags & O_ACCMODE) == 0 { return -22 }
+    let at = locate(p, dirfd, path)
+    if at.error != 0 { return at.error }
+    var n = at.node
+    if n == null {
+        if (flags & O_CREAT) == 0 || (flags & O_PATH) != 0 { return -2 }
+        if at.trailing || (flags & linux.LINUX_O_DIRECTORY) != 0 { return -20 }
+    } else {
+        if (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL) { return -17 }
+        if (flags & linux.LINUX_O_DIRECTORY) != 0 && !directory(n) { return -20 }
+        if directory(n) && (flags & O_ACCMODE) != 0 { return -21 }
+    }
+    for fd in 0..p.handles.len {
+        if p.handles[fd].node != null { continue }
+        if n == null {
+            n = create(p.volume, at.dir, at.leaf, OS_REGULAR | (mode & 0o777))
+            if n == null { return -28 }
+        }
+        if (flags & O_TRUNC) != 0 && (flags & O_PATH) == 0 { truncate(p.volume, n) }
+        p.handles[fd] = Handle { node: retain(n), flags, pos: 0 }
+        return fd
+    }
+    -24
+}
+
+fn close(p: *Process, h: *Handle) -> i64 {
+    if h == null { return -9 }
+    release(p.volume, h.node)
+    *h = zeroed(Handle)
+    0
+}
+
+fn read(p: *Process, h: *Handle, address: i64, count: i64, offset: i64, advance: bool) -> i64 {
+    if h == null || (h.flags & O_ACCMODE) == O_WRONLY { return -9 }
+    let pos = if advance { h.pos } else { offset }
+    if count < 0 || pos < 0 { return -22 }
+    if directory(h.node) { return -21 }
+    if count == 0 { return 0 }
+    if h.node == &p.volume.console {
+        if !advance { return -29 }
+        if p.input == null { return 0 }
+        if !allowed(p, address, count, true) || address == 0 { return -14 }
+        return p.input(p.context, slice_from(address as *u8, count))
+    }
+    let available = h.node.len - pos
+    if available <= 0 { return 0 }
+    let bytes = if count < available { count } else { available }
+    if !allowed(p, address, bytes, true) { return -14 }
+    copy_bytes(address as *u8, h.node.data + pos, bytes)
+    if advance { h.pos += bytes }
+    bytes
+}
+
+// Never expose stale data between EOF and a write after seek. Heap
+// allocations start zeroed, and truncation releases the previous payload.
+fn reserve(v: *Volume, n: *Node, end: i64) -> bool {
+    if n.capacity >= end { return true }
+    var capacity = 128
+    while capacity < end || capacity < n.len { capacity *= 2 }
+    let data = heap.alloc(v.mem, capacity)
+    if data == null { return false }
+    if n.len != 0 { copy_bytes(data, n.data, n.len) }
+    if n.capacity != 0 { heap.free(v.mem, n.data); }
+    n.data = data
+    n.capacity = capacity
+    true
+}
+
+fn write(p: *Process, h: *Handle, fd: i64, address: i64, count: i64) -> i64 {
+    if h == null || (h.flags & O_ACCMODE) == 0 { return -9 }
+    if count < 0 { return -22 }
+    if count == 0 { return 0 }
+    let n = h.node
+    if n == &p.volume.console {
+        if p.output == null { return -5 }
+        if !allowed(p, address, count, false) || address == 0 { return -14 }
+        return p.output(p.context, fd, slice_from(address as *u8, count))
+    }
+    let at = if (h.flags & O_APPEND) != 0 { n.len } else { h.pos }
+    let end = bounded_end(at, count, FILE_MAX)
+    if end < 0 { return -27 }
+    if !allowed(p, address, count, false) { return -14 }
+    if !reserve(p.volume, n, end) { return -28 }
+    copy_bytes(n.data + at, address as *u8, count)
+    h.pos = end
+    if h.pos > n.len { n.len = h.pos }
+    count
+}
+
+fn seek(p: *Process, h: *Handle, offset: i64, origin: i64) -> i64 {
+    if h == null { return -9 }
+    if h.node == &p.volume.console { return -29 }
+    if origin < 0 || origin > 2 { return -22 }
+    let base = if origin == 1 { h.pos } else if origin == 2 { h.node.len } else { 0 }
+    if offset < -base { return -22 }
+    if offset > FILE_MAX - base { return -27 }
+    h.pos = base + offset
+    h.pos
+}

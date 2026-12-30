@@ -1,0 +1,171 @@
+// A single owner serializes changes to the frame table. The default
+// identity window leaves the low 16 MiB to the loader and user mappings.
+// Only ordinary RAM is eligible. In particular, the image, loader data,
+// firmware stack, ACPI tables and runtime services stay reserved.
+import libjihoop.uefi as efi
+import std.verified.update { fill }
+import "../boot/info.jhp" as boot
+import "frames.jhp" as frames
+import "words.jhp" { clear }
+pub import "layout.jhp" { PAGE_SIZE, IDENTITY_START, IDENTITY_END }
+
+const WORDS: i64 = PAGE_SIZE / size_of(i64)
+const MAX_PAGES: i64 = IDENTITY_END / PAGE_SIZE
+
+// A boot resource must start inside the identity window and fit in its
+// entirety. The end may coincide with the limit but must never wrap.
+pub verified fn direct(base: u64, bytes: u64) -> bool
+    ensures result == (base >= 0x01000000 && base < 0x100000000 && base + bytes >= base && base + bytes <= 0x100000000)
+{
+    base >= IDENTITY_START as u64 && base < IDENTITY_END as u64 && bytes <= IDENTITY_END as u64 - base
+}
+
+pub struct Allocator {
+    private first: i64
+    private states: [var]i64
+    private cursor: i64
+    total: i64
+    available: i64
+}
+
+// Use frame numbers for exclusive endpoints. The last 4 KiB of a u64
+// address space has a valid descriptor even though the byte end wraps.
+struct Range { first: i64, end: i64 }
+
+fn usable(d: *efi.MemoryDescriptor, lo: i64, hi: i64) -> Range {
+    if d.kind != efi.CONVENTIONAL_MEMORY || (d.attributes & efi.MEMORY_RUNTIME) != 0 {
+        return zeroed(Range)
+    }
+    let first = (d.physical_start >> 12) as i64
+    let end = first + d.pages as i64
+    Range { first: if first < lo { lo } else { first }, end: if end > hi { hi } else { end } }
+}
+
+fn overlaps(r: Range, address: u64, bytes: u64) -> bool {
+    if bytes == 0 || address >= (r.end * PAGE_SIZE) as u64 { return false }
+    let first = (r.first * PAGE_SIZE) as u64
+    address >= first || bytes > first - address
+}
+
+// Reject contradictory descriptors before writing even the frame table.
+// Firmware may deliver the entries out of order or padded to a larger stride.
+fn valid(info: *boot.BootInfo, count: u64) -> bool {
+    var i = 0u64
+    while i < count {
+        let d = boot.descriptor(info, i)
+        let first = d.physical_start >> 12
+        if (d.physical_start & 4095) != 0 || d.pages == 0 || d.pages > 0x10000000000000u64 - first { return false }
+        var j = 0u64
+        while j < i {
+            let other = boot.descriptor(info, j)
+            let earlier = other.physical_start >> 12
+            if first < earlier + other.pages && earlier < first + d.pages { return false }
+            j += 1
+        }
+        i += 1
+    }
+    true
+}
+
+fn initialize(states: [var]i64, info: *boot.BootInfo, count: u64, first: i64, metadata: i64, size: i64) -> bool {
+    fill(states, frames.RESERVED)
+    var i = 0u64
+    while i < count {
+        let r = usable(boot.descriptor(info, i), first, first + states.len)
+        let lo = r.first - first
+        let hi = r.end - first
+        if lo < hi {
+            if lo < 0 || hi > states.len { return false }
+            fill(states[lo..hi], frames.FREE)
+        }
+        i += 1
+    }
+    let offset = metadata - first
+    let end = offset + size
+    if offset < 0 || end < offset || end > states.len { return false }
+    fill(states[offset..end], frames.RESERVED)
+    true
+}
+
+// Open an identity-mapped window of at most 4 GiB. A host test can use a
+// real aligned allocation as its window and present synthetic descriptors.
+// The caller must supply an empty allocator and a live, final firmware map.
+pub fn init_range(pages: *Allocator, info: *boot.BootInfo, base: i64, limit: i64) -> bool {
+    if pages == null || pages.total != 0 || base <= 0 || limit <= base ||
+        base % PAGE_SIZE != 0 || limit % PAGE_SIZE != 0 || limit - base > MAX_PAGES * PAGE_SIZE { return false }
+    let count = boot.count(info)
+    if count == 0 || info.version != 1 || !valid(info, count) { return false }
+    let lo = base / PAGE_SIZE
+    let hi = limit / PAGE_SIZE
+    var first = hi
+    var end = lo
+    var total = 0
+    var i = 0u64
+    while i < count {
+        let r = usable(boot.descriptor(info, i), lo, hi)
+        if r.first < r.end {
+            if overlaps(r, info.map as i64 as u64, info.bytes) ||
+                overlaps(r, info.fs as i64 as u64, info.fs_size) ||
+                overlaps(r, info.image_base, info.image_size) ||
+                overlaps(r, info.screen.base as i64 as u64, info.screen.size) { return false }
+            if r.first < first { first = r.first }
+            if r.end > end { end = r.end }
+            total += r.end - r.first
+        }
+        i += 1
+    }
+    let span = end - first
+    if span <= 0 || span > MAX_PAGES { return false }
+    // Carve one page of metadata per 512 frames from the smallest fitting
+    // run. This keeps longer contiguous runs available for the kernel heap.
+    let size = (span + WORDS - 1) / WORDS
+    if total <= size { return false }
+    var best = span + 1
+    var metadata = 0
+    i = 0
+    while i < count {
+        let r = usable(boot.descriptor(info, i), lo, hi)
+        let n = r.end - r.first
+        if n >= size && n < best {
+            best = n
+            metadata = r.end - size
+        }
+        i += 1
+    }
+    let storage = (metadata * PAGE_SIZE) as *i64
+    if storage == null { return false }
+    let states = slice_from(storage, span)
+    if !initialize(states, info, count, first, metadata, size) { return false }
+    pages.first = first
+    pages.states = states
+    pages.cursor = 0
+    pages.total = total - size
+    pages.available = pages.total
+    true
+}
+
+pub fn init(pages: *Allocator, info: *boot.BootInfo) -> bool {
+    init_range(pages, info, IDENTITY_START, IDENTITY_END)
+}
+
+// Return zero on failure. A successful allocation always starts cleared,
+// including when pages are recycled from a different address space.
+pub fn alloc(pages: *Allocator, count: i64) -> i64 {
+    if pages == null || count <= 0 || count > MAX_PAGES || count > pages.available { return 0 }
+    let base = frames.take(pages.states, pages.first, count, &pages.cursor)
+    if base == 0 { return 0 }
+    clear(slice_from(base as *i64, count * WORDS))
+    pages.available -= count
+    base
+}
+
+// A subrange of one or more live runs may be freed. Validate every page
+// before changing any of them, including for requests crossing a hole.
+pub fn free(pages: *Allocator, base: i64, count: i64) -> bool {
+    if pages == null || base <= 0 || base % PAGE_SIZE != 0 { return false }
+    let start = base / PAGE_SIZE - pages.first
+    if !frames.release(pages.states, start, count) { return false }
+    pages.available += count
+    pages.cursor = start
+    true
+}

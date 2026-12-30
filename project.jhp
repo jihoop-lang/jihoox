@@ -1,0 +1,12 @@
+import std.package *
+
+pub fn project() = Package {
+    name: "jihoox",
+    version: "0.1.0",
+    entry: "src/main.jhp",
+}
+
+pub fn resources() = [
+    tree("root", "root"),
+    tree("src", "src"),
+]

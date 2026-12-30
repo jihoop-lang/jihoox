@@ -1,0 +1,210 @@
+import libjihoop.uefi as efi
+import "info.jhp" { BootInfo, Screen, usable, count }
+import "failure.jhp" { failed_exit }
+import "../fs/archive.jhp" { MAX_IMAGE }
+import "../memory/physical.jhp" as phys
+
+// Keep a headless boot possible. The active mode can use a stride larger
+// than the visible width. Bitmask and blit-only modes need other drivers.
+fn display(boot: *efi.BootServices) -> Screen {
+    let none = zeroed(Screen)
+    if boot.locate_protocol == null { return none }
+    var guid = efi.GRAPHICS_OUTPUT_GUID
+    var raw: *u8 = null
+    if boot.locate_protocol(&guid, null, &raw) != efi.SUCCESS || raw == null { return none }
+    let gop = raw as *efi.GraphicsOutput
+    screen_for(gop.mode)
+}
+
+pub fn screen_for(mode: *efi.GraphicsMode) -> Screen {
+    let none = zeroed(Screen)
+    if mode == null || mode.info == null || mode.size_of_info < size_of(efi.GraphicsModeInfo) as u64 {
+        return none
+    }
+    let m = mode.info
+    if m.pixel_format != efi.PIXEL_RGB && m.pixel_format != efi.PIXEL_BGR { return none }
+    var screen = Screen {
+        base: mode.frame_buffer_base as i64 as *u32, size: mode.frame_buffer_size,
+        width: m.width, height: m.height, stride: m.pixels_per_scan_line,
+        bgr: m.pixel_format == efi.PIXEL_BGR
+    }
+    if !usable(&screen) || !phys.direct(mode.frame_buffer_base, mode.frame_buffer_size) { return none }
+    screen
+}
+
+const PAGE = phys.PAGE_SIZE as u64
+
+fn pages(bytes: u64) -> u64 { (bytes + PAGE - 1) / PAGE }
+
+// Both the final memory map and the RAM filesystem must remain accessible
+// after the kernel installs its own identity mapping. AllocateMaxAddress
+// takes the highest permitted byte, including the last page's padding.
+fn reserve(boot: *efi.BootServices, bytes: u64, output: **u8) -> u64 {
+    if bytes == 0 || bytes > phys.IDENTITY_END as u64 { return efi.OUT_OF_RESOURCES }
+    var address = phys.IDENTITY_END as u64 - 1
+    let status = boot.allocate_pages(efi.ALLOCATE_MAX_ADDRESS, efi.LOADER_DATA, pages(bytes), &address)
+    if status != efi.SUCCESS { return status }
+    if address < phys.IDENTITY_START as u64 || address % PAGE != 0 || address > 0xffffffffffffffffu64 - bytes {
+        boot.free_pages(address, pages(bytes));
+        return efi.OUT_OF_RESOURCES
+    }
+    *output = address as i64 as *u8
+    efi.SUCCESS
+}
+
+fn release(boot: *efi.BootServices, data: *u8, bytes: u64) {
+    boot.free_pages(data as i64 as u64, pages(bytes));
+}
+
+fn read_archive(boot: *efi.BootServices, file: *efi.File, info: *BootInfo) -> u64 {
+    if file.get_position == null || file.set_position == null || file.read == null {
+        return efi.UNSUPPORTED
+    }
+    var status = file.set_position(file, efi.FILE_END)
+    if status != efi.SUCCESS { return status }
+    var size = 0u64
+    status = file.get_position(file, &size)
+    if status != efi.SUCCESS { return status }
+    if size == 0 || size > MAX_IMAGE as u64 { return efi.LOAD_ERROR }
+    status = file.set_position(file, 0)
+    if status != efi.SUCCESS { return status }
+
+    var data: *u8 = null
+    status = reserve(boot, size, &data)
+    if status != efi.SUCCESS { return status }
+    var done = 0u64
+    while done < size {
+        var n = size - done
+        status = file.read(file, &n, data + done as i64)
+        if status != efi.SUCCESS || n == 0 || n > size - done {
+            release(boot, data, size)
+            if status != efi.SUCCESS { return status }
+            return efi.LOAD_ERROR
+        }
+        done += n
+    }
+    info.fs = data
+    info.fs_size = size
+    efi.SUCCESS
+}
+
+fn close(file: *efi.File) { file.close(file); }
+
+// Resolve the volume from the boot image. LocateProtocol could silently
+// select another disk if multiple filesystems are mounted.
+fn load(image: *u8, system: *efi.SystemTable, info: *BootInfo) -> u64 {
+    let boot = system.boot_services
+    var guid = efi.LOADED_IMAGE_GUID
+    var raw: *u8 = null
+    var status = boot.handle_protocol(image, &guid, &raw)
+    if status != efi.SUCCESS { return status }
+    if raw == null { return efi.NOT_FOUND }
+    let loaded = raw as *efi.LoadedImage
+    if loaded.device_handle == null { return efi.NOT_FOUND }
+    info.image_base = loaded.image_base as i64 as u64
+    info.image_size = loaded.image_size
+    if info.image_size == 0 || !phys.direct(info.image_base, info.image_size) {
+        efi.write(system.con_out, "Jihoox needs its EFI image between 16 MiB and 4 GiB\r\n");
+        return efi.LOAD_ERROR
+    }
+    status = open_archive(loaded.device_handle, boot, info)
+    if status != efi.SUCCESS { efi.write(system.con_out, "Jihoox could not load \\EFI\\BOOT\\JIHOOX.FS\r\n"); }
+    status
+}
+
+fn open_archive(device: *u8, boot: *efi.BootServices, info: *BootInfo) -> u64 {
+    var guid = efi.SIMPLE_FILE_SYSTEM_GUID
+    var raw: *u8 = null
+    var status = boot.handle_protocol(device, &guid, &raw)
+    if status != efi.SUCCESS { return status }
+    if raw == null { return efi.NOT_FOUND }
+    let volume = raw as *efi.SimpleFileSystem
+    if volume.open_volume == null { return efi.UNSUPPORTED }
+    var root: *efi.File = null
+    status = volume.open_volume(volume, &root)
+    if status != efi.SUCCESS { return status }
+    if root == null || root.close == null { return efi.LOAD_ERROR }
+    defer close(root)
+    if root.open == null { return efi.UNSUPPORTED }
+    var path = zeroed([32]u16)
+    status = efi.ucs2(path[..], "\\EFI\\BOOT\\JIHOOX.FS")
+    if status != efi.SUCCESS { return status }
+    var file: *efi.File = null
+    status = root.open(root, &file, &path[0], efi.FILE_MODE_READ, 0)
+    if status != efi.SUCCESS { return status }
+    if file == null || file.close == null { return efi.LOAD_ERROR }
+    defer close(file)
+    read_archive(boot, file, info)
+}
+
+// Growing the buffer can itself add entries. Always give firmware the
+// whole capacity and retain only the length and stride of the last map.
+fn leave(image: *u8, boot: *efi.BootServices, info: *BootInfo) -> u64 {
+    var key = 0u64
+    var capacity = 0u64
+    var attempted = false
+    var status = efi.LOAD_ERROR
+    for attempt in 0..16 {
+        info.bytes = capacity
+        status = boot.get_memory_map(&info.bytes, info.map as *efi.MemoryDescriptor,
+            &key, &info.stride, &info.version)
+        if status == efi.BUFFER_TOO_SMALL {
+            // Older firmware only guarantees GetMemoryMap on a retry.
+            // UEFI 2.9 (minor 90) also permits memory allocation services.
+            if attempted && boot.header.revision < 0x0002005a { break }
+            if info.bytes <= capacity || info.bytes > phys.IDENTITY_END as u64 - PAGE {
+                status = efi.LOAD_ERROR
+                break
+            }
+            if info.map != null {
+                release(boot, info.map, capacity)
+                info.map = null
+            }
+            capacity = info.bytes + PAGE
+            status = reserve(boot, capacity, &info.map)
+            if status != efi.SUCCESS { break }
+            status = efi.BUFFER_TOO_SMALL
+            continue
+        }
+        if status != efi.SUCCESS { break }
+        if info.bytes > capacity || info.version != 1 || count(info) == 0 {
+            status = efi.LOAD_ERROR
+            break
+        }
+        // No logging or allocations between GetMemoryMap and this call.
+        attempted = true
+        status = boot.exit_boot_services(image, key)
+        if status == efi.SUCCESS { return efi.SUCCESS }
+        if status != efi.INVALID_PARAMETER { break }
+    }
+    // Firmware can be partially shut down from the first attempt onward.
+    // Never resume it or use a console protocol in that state.
+    if attempted { failed_exit(status) }
+    if info.map != null { release(boot, info.map, capacity); info.map = null }
+    status
+}
+
+// On SUCCESS the caller must enter the kernel and never return to UEFI.
+pub fn handoff(image: *u8, system: *efi.SystemTable, info: *BootInfo) -> u64 {
+    if image == null || system == null || info == null ||
+        system.header.signature != efi.SYSTEM_TABLE_SIGNATURE || system.boot_services == null {
+        return efi.INVALID_PARAMETER
+    }
+    let boot = system.boot_services
+    if boot.handle_protocol == null || boot.allocate_pages == null || boot.free_pages == null ||
+        boot.get_memory_map == null || boot.exit_boot_services == null { return efi.UNSUPPORTED }
+    *info = zeroed(BootInfo)
+    let result = load(image, system, info)
+    if result != efi.SUCCESS { return result }
+    info.screen = display(boot)
+    info.rsdp = efi.configuration(system, efi.ACPI_TABLE_GUID)
+    if info.rsdp == null { info.rsdp = efi.configuration(system, efi.ACPI_10_TABLE_GUID) }
+    let status = leave(image, boot, info)
+    if status != efi.SUCCESS {
+        release(boot, info.fs, info.fs_size)
+        info.fs = null
+        info.fs_size = 0
+        efi.write(system.con_out, "Jihoox could not acquire a valid memory map\r\n");
+    }
+    status
+}

@@ -1,0 +1,18 @@
+import std.ci { Context, jihoop, test }
+
+// Check the kernel, host algorithms and firmware image.
+pub fn ci(ctx: *Context) {
+    jihoop(ctx, ["check", "--offline", "--target", "uefi"])
+    for opt in ["-O0", "-O3"] { test(ctx, opt) }
+    jihoop(ctx, ["build", "--offline", "-O3"])
+}
+
+// Boot both QEMU configurations, then drive the standalone disk with PS/2 keys.
+pub fn guest(ctx: *Context) {
+    jihoop(ctx, ["test", "--offline", ctx.opt, "guest", "interactive"])
+}
+
+// Replay the frame, address range and bit-vector proofs with jproof.
+pub fn proofs(ctx: *Context) {
+    jihoop(ctx, ["test", "--offline", "memory_proof"])
+}
