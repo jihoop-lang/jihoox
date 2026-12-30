@@ -1,0 +1,196 @@
+import std.testing { expect, expect_equal, fail }
+import std.build { Context }
+import std.arena { alloc_slice, alloc }
+import std.bytes { copy_into }
+import std.slice { clone }
+import libjihoop.file { OS_DIRECTORY, OS_REGULAR }
+import "../../src/fs/snapshot.jhp" as snap
+import "../../src/fs/ramfs.jhp" as fs
+
+struct Disk {
+    data: [var]u8
+    operations: i64
+    fail: i64
+    writes: i64
+    flushes: i64
+}
+
+fn transfer(context: *u8, write: bool, sector: i64, buffer: [var]u8) -> bool {
+    let disk = context as *Disk
+    disk.operations += 1
+    if disk.operations == disk.fail { return false }
+    let bytes = disk.data
+    let start = sector * snap.SECTOR
+    let end = start + buffer.len
+    if start < 0 || end < start || end > bytes.len || buffer.len % snap.SECTOR != 0 { return false }
+    if !write { return copy_into(buffer, bytes[start..end]) }
+    expect(sector > 0)
+    disk.writes += 1
+    return copy_into(bytes[start..end], buffer)
+}
+
+fn flush(context: *u8) -> bool {
+    let disk = context as *Disk
+    disk.operations += 1
+    disk.flushes += 1
+    disk.operations != disk.fail
+}
+
+fn storage(ctx: *Context, disk: *Disk) -> snap.Device {
+    disk.data = alloc_slice(u8, ctx.mem, snap.SIZE)
+    expect(snap.format_disk(disk.data))
+    snap.Device { context: disk as *u8, transfer: transfer, flush: flush }
+}
+
+fn payload(data: [var]u8, text: str) -> snap.Writer {
+    var w = snap.writer(data)
+    expect(snap.append(&w, "/src", OS_DIRECTORY | 0o755, ""))
+    expect(snap.append(&w, "/src/a b", OS_REGULAR | 0o700, text))
+    w
+}
+
+// Alternate banks and recover the previous generation after torn data or metadata.
+pub fn test_recovery(ctx: *Context) {
+    expect_equal(snap.crc("123456789"), 0xcbf43926)
+    var disk = zeroed(Disk)
+    var dev = storage(ctx, &disk)
+    let scratch = alloc_slice(u8, ctx.mem, 1024)
+    var state = snap.open(&dev, scratch)
+    expect_equal(state.generation, 1)
+    expect(!state.recovered)
+    var w = payload(scratch, "first\0copy")
+    expect(snap.save(&dev, &state, &w))
+    let previous = clone(u8, ctx.mem, scratch)
+    expect_equal(state.bank, 1)
+    w = payload(scratch, "second")
+    expect(snap.save(&dev, &state, &w))
+    expect_equal(disk.writes, 4)
+    expect_equal(disk.flushes, 4)
+    state = snap.open(&dev, scratch)
+    expect_equal(state.generation, 3)
+    expect_equal(state.count, 2)
+    expect_equal(state.bank, 0)
+    let image = disk.data
+    if image.len < snap.SIZE { fail("short disk") }
+    image[4096] = 0
+    state = snap.open(&dev, scratch)
+    expect_equal(state.generation, 2)
+    expect(state.recovered)
+    expect(str(previous) == str(scratch))
+    image[512] = 0
+    state = snap.open(&dev, scratch)
+    expect_equal(state.generation, 2)
+    expect(state.recovered)
+    image[snap.SIZE / 2 + 512] = 0
+    expect_equal(snap.open(&dev, scratch).generation, 0)
+}
+
+// Fail each write or barrier in turn. Reopening reads a whole generation,
+// and no failure authorizes a retry on a disk with uncertain state.
+pub fn test_barriers(ctx: *Context) {
+    var disk = zeroed(Disk)
+    var dev = storage(ctx, &disk)
+    var scratch = zeroed([512]u8)
+    for step in 1..5 {
+        expect(snap.format_disk(disk.data))
+        var state = snap.open(&dev, scratch[..])
+        var w = payload(scratch[..], "save me")
+        disk.fail = disk.operations + step
+        expect(!snap.save(&dev, &state, &w))
+        expect_equal(state.generation, 0)
+        let count = disk.operations
+        expect(!snap.save(&dev, &state, &w))
+        expect_equal(disk.operations, count)
+        state = snap.open(&dev, scratch[..])
+        expect_equal(state.generation, if step == 4 { 2 } else { 1 })
+    }
+    for i in 1..5 {
+        disk.fail = disk.operations + i
+        expect_equal(snap.open(&dev, scratch[..]).generation, 0)
+    }
+    let image = disk.data
+    if image.len > 0 { image[0] = 0 }
+    expect_equal(snap.open(&dev, scratch[..]).generation, 0)
+}
+
+// A failed append leaves the previous records usable. Count directory
+// records and headers toward the limit, and never accept ambiguous paths.
+pub fn test_bounds() {
+    var data = zeroed([32]u8)
+    var w = snap.writer(data[..])
+    for path in ["", "/", "x", "/..", "/./x", "/x/", "/a//b", "/a\0b"] {
+        expect(!snap.append(&w, path, OS_REGULAR, ""))
+    }
+    expect(!snap.append(&w, "/d", OS_DIRECTORY, "x"))
+    expect(!snap.append(&w, "/bad", 0x9000, "x"))
+    expect(snap.append(&w, "/x", OS_REGULAR, "0123"))
+    expect_equal(w.used, 18)
+    expect(!snap.append(&w, "/y", OS_REGULAR, "0"))
+    expect(snap.append(&w, "/y", OS_REGULAR, ""))
+    expect_equal(w.used, 32)
+    expect_equal(w.count, 2)
+}
+
+fn volume(ctx: *Context, size: i64) -> *fs.Volume {
+    let image = clone(u8, ctx.mem, "JXFS\x01\0\0\0\0\0\0\0")
+    let disk = fs.mount(image.data, image.len, alloc(ctx.mem, size), size)
+    expect(disk != null)
+    disk
+}
+
+// Round-trip nested and empty entries, binary data, permissions and
+// independent file storage. Files outside /work never enter the snapshot.
+pub fn test_tree(ctx: *Context) {
+    let disk = volume(ctx, 65536)
+    var data = zeroed([1024]u8)
+    let initial = payload(data[..], "a\0b")
+    let size = initial.used
+    if size < 0 || size > data.len { fail("invalid image size") }
+    expect(fs.restore_work(disk, data[..size], initial.count))
+    expect(!fs.restore_work(disk, "", 0))
+    expect(fs.save(disk, "outside", "not included", false))
+    expect(fs.save(disk, "work/empty", "", false))
+    expect_equal(fs.make_dir(disk, "work/src/sub"), 0)
+    expect_equal(fs.make_dir(disk, "work/notes"), 0)
+    for i in 0..data.len { data[i] = 0 }
+    var w = snap.writer(data[..])
+    expect(fs.visit(snap.Writer, disk, "/work", &w, snap.append))
+    expect_equal(w.count, 5)
+    let other = volume(ctx, 65536)
+    let n = w.used
+    if n < 0 || n > data.len { fail("invalid image size") }
+    expect(fs.restore_work(other, data[..n], w.count))
+    expect_equal(str(fs.file(other, "/work/src/a b")), "a\0b")
+    expect_equal(fs.item(other, "/work/src/a b").mode, 0o700)
+    expect(fs.regular(other, "/work/empty"))
+    expect(fs.item(other, "/work/src/sub").directory && fs.item(other, "/work/notes").directory)
+    expect(!fs.regular(other, "/outside") && !fs.regular(other, "/work/outside"))
+}
+
+// Reject incomplete or ambiguous trees without publishing any files or
+// gradually leaking the staging allocation on the next import.
+pub fn test_rejection(ctx: *Context) {
+    let disk = volume(ctx, 8192)
+    let storage = alloc_slice(u8, ctx.mem, 16384)
+    var w = payload(storage, "abc")
+    for i in 0..w.used {
+        if i >= storage.len { fail("invalid length") }
+        expect(!fs.restore_work(disk, storage[..i], 2))
+        expect_equal(fs.item(disk, "/work").inode, 0)
+    }
+    expect(snap.append(&w, "/src/a b", OS_REGULAR, "duplicate"))
+    let n = w.used
+    if n < 0 || n > storage.len { fail("bad size") }
+    expect(!fs.restore_work(disk, storage[..n], 3))
+    expect(!fs.restore_work(disk, storage[..n], 2))
+    w = snap.writer(storage)
+    expect(snap.append(&w, "/no/parent", OS_REGULAR, ""))
+    let length = w.used
+    if length < 0 || length > storage.len { fail("bad size") }
+    expect(!fs.restore_work(disk, storage[..length], 1))
+    w = payload(storage, str(alloc_slice(u8, ctx.mem, 10000)))
+    let large = w.used
+    if large < 0 || large > storage.len { fail("bad size") }
+    expect(!fs.restore_work(disk, storage[..large], 2))
+    expect(fs.restore_work(disk, "", 0))
+}

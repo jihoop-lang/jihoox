@@ -19,3 +19,4 @@ pub import "cases/editor.jhp" as editor
 pub import "cases/hid.jhp" as hid
 pub import "cases/xhci.jhp" as xhci
 pub import "cases/media.jhp" as media
+pub import "cases/snapshot.jhp" as snapshot

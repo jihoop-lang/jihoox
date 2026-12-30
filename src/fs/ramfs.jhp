@@ -7,6 +7,7 @@ import std.bytes { copy_bytes, copy_into, ascii_digit }
 import libjihoop.jihoox as jx
 import "../memory/heap.jhp" as heap
 import "archive.jhp" as archive
+import "snapshot.jhp" as snapshot
 import "bounds.jhp" { bounded_end }
 
 // A borrowed archive payload has capacity zero. The first write makes
@@ -138,6 +139,7 @@ fn allowed(p: *Process, address: i64, count: i64, write: bool) -> bool {
 include "paths.jhp"
 include "io.jhp"
 include "metadata.jhp"
+include "work.jhp"
 
 // Guest tools expect an empty scratch directory even on a fresh volume.
 pub fn prepare_tmp(v: *Volume) -> bool {
@@ -344,6 +346,50 @@ pub fn discard(v: *Volume, path: str, expected: i64) -> i64 {
     if at.node == null { return -2 }
     if at.node.inode != expected { return -11 }
     unlink_at(v, at, if directory(at.node) { 0x200 } else { 0 })
+}
+
+// Visit each descendant once, before its children. Each callback borrows
+// the relative path and contents until it returns. It must not mutate the
+// tree or yield the lock. Stop at the first rejected entry.
+pub fn visit(comptime T: type, v: *Volume, path: str, ctx: *T,
+    comptime accept: fn(*T, str, i64, []u8) -> bool) -> bool {
+    if v == null { return false }
+    let root = walk(&v.root, path, null).node
+    if root == null || !directory(root) { return false }
+    var name = zeroed([archive.PATH_MAX]u8)
+    var n = root.first
+    var pos = 0
+    while n != null {
+        if pos < 0 || pos >= name.len { return false }
+        name[pos] = '/'
+        pos += 1
+        if pos < 0 || pos > name.len || !copy_into(name[pos..], n.name) { return false }
+        pos += n.name.len
+        if pos < 0 || pos >= name.len || !accept(ctx, str(name[..pos]), n.mode, contents(n)) { return false }
+        if n.first != null { n = n.first; continue }
+        while n != root {
+            pos -= n.name.len + 1
+            if n.next != null { break }
+            n = n.parent
+        }
+        if n == root { break }
+        n = n.next
+    }
+    true
+}
+
+pub fn restore_work(v: *Volume, data: []u8, count: i64) -> bool {
+    if v == null || child(&v.root, "work") != null { return false }
+    let root = inode(v, OS_DIRECTORY | 0o755)
+    if root == null { return false }
+    root.parent = root
+    var tree = Import { volume: v, root }
+    if !set_name(root, "work") || !snapshot.unpack(Import, data, count, &tree, restore_item) {
+        abandon(&tree)
+        return false
+    }
+    attach(root, &v.root)
+    true
 }
 
 // JX and ELF share the same open files. Keep the Linux numbers and

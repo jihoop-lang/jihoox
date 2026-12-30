@@ -1,0 +1,25 @@
+// Build an isolated tree first. A malformed record, duplicate name, absent
+// parent or allocation failure cannot leave a partially mounted workspace.
+struct Import { volume: *Volume, root: *Node }
+
+fn restore_item(tree: *Import, path: str, mode: i64, data: []u8) -> bool {
+    if path.len + 5 >= archive.PATH_MAX { return false } // "/work" prefix
+    let at = walk(tree.root, path, null)
+    if !target(at, false) { return false }
+    if (mode & OS_DIRECTORY) != 0 { return create(tree.volume, at.dir, at.leaf, mode) != null }
+    install(tree.volume, at, data, mode)
+}
+
+// The temporary tree has no external references. Avoid recursion even for
+// a damaged image containing thousands of nested directories.
+fn abandon(tree: *Import) {
+    var n = tree.root
+    while true {
+        if n.first != null { n = n.first; continue }
+        if n == tree.root { break }
+        let parent = n.parent
+        remove(tree.volume, n)
+        n = parent
+    }
+    heap.free(tree.volume.mem, tree.root as *u8);
+}

@@ -1,0 +1,209 @@
+// A workspace image is separate from the read-only EFI volume. The first
+// sector identifies the format. Two equal banks each have a commit sector
+// and a page-aligned payload. All offsets here are in 512-byte sectors.
+import std.bytes { copy_into }
+import libjihoop.file { OS_DIRECTORY, OS_REGULAR }
+import "archive.jhp" as archive
+import "bounds.jhp" { bounded_end }
+
+pub const SECTOR = 512
+pub const SIZE = 8 * 1024 * 1024
+pub const LIMIT = SIZE / 2 - 4096
+pub const MAX_ENTRIES = 4096
+pub const SERIAL: str = "JIHOOX-WORK-V1"
+const BANK = SIZE / (2 * SECTOR)
+const MAGIC: str = "JXWORK01"
+const COMMIT: str = "JXSAVE01"
+
+pub struct Device {
+    context: *u8
+    transfer: fn(*u8, bool, i64, [var]u8) -> bool
+    flush: fn(*u8) -> bool
+}
+
+// A generation of zero means the disk is unavailable. Never enable a
+// write after an ambiguous I/O error. Reopen and validate both banks first.
+pub struct State {
+    generation: i64
+    bank: i64
+    bytes: i64
+    count: i64
+    checksum: i64
+    recovered: bool
+}
+
+fn get(data: []u8, pos: i64) -> i64 {
+    var word = 0
+    for i in 0..4 {
+        let at = pos + i
+        if at < 0 || at >= data.len { return -1 }
+        word = word | ((data[at] as i64) << (i * 8))
+    }
+    word
+}
+
+fn put(data: [var]u8, pos: i64, word: i64) {
+    for i in 0..4 {
+        let at = pos + i
+        if at >= 0 && at < data.len { data[at] = (word >> (8 * i)) as u8 }
+    }
+}
+
+// CRC-32/ISO-HDLC detects torn writes. Images are still trusted inputs.
+pub fn crc(data: []u8) -> i64 {
+    var table = zeroed([256]u32)
+    for i in 0..table.len {
+        var n = i
+        for bit in 0..8 {
+            n = (n >> 1) ^ (if (n & 1) != 0 { 0xedb88320 } else { 0 })
+        }
+        table[i] = n as u32
+    }
+    var value = 0xffffffff
+    for byte in data { value = (value >> 8) ^ table[(value ^ byte as i64) & 255] as i64 }
+    value ^ 0xffffffff
+}
+
+fn header(state: State) -> [SECTOR]u8 {
+    var block = zeroed([SECTOR]u8)
+    copy_into(block[..], COMMIT);
+    put(block[..], 8, state.generation)
+    put(block[..], 12, state.bytes)
+    put(block[..], 16, state.count)
+    put(block[..], 20, state.checksum)
+    put(block[..], 24, crc(block[..24]))
+    block
+}
+
+// Only the host creates an empty disk. The first bank starts with a
+// committed empty directory so even an interrupted first save can recover.
+pub fn format_disk(data: [var]u8) -> bool {
+    if data.len != SIZE { return false }
+    for i in 0..data.len { data[i] = 0 }
+    copy_into(data, MAGIC);
+    var state = zeroed(State)
+    state.generation = 1
+    let initial = header(state)
+    copy_into(data[SECTOR..], initial[..])
+}
+
+pub fn identified(data: []u8) -> bool {
+    if data.len < SECTOR || str(data[..8]) != MAGIC { return false }
+    for byte in data[8..SECTOR] { if byte != 0 { return false } }
+    true
+}
+
+fn metadata(block: []u8, bank: i64) -> State {
+    if block.len != SECTOR || str(block[..8]) != COMMIT || crc(block[..24]) != get(block, 24) {
+        return zeroed(State)
+    }
+    let size = get(block, 12)
+    let count = get(block, 16)
+    if size > LIMIT || count > MAX_ENTRIES || count > size / 14 { return zeroed(State) }
+    State { generation: get(block, 8), bank, bytes: size, count, checksum: get(block, 20), recovered: false }
+}
+
+fn rounded(n: i64) -> i64 { (n + SECTOR - 1) & -SECTOR }
+
+// Try the newest valid header first. A checksum mismatch may indicate a
+// torn write. A failed device read, by contrast, makes the disk unavailable.
+pub fn open(d: *Device, scratch: [var]u8) -> State {
+    var block = zeroed([SECTOR]u8)
+    if !d.transfer(d.context, false, 0, block[..]) || !identified(block[..]) { return zeroed(State) }
+    var slots = zeroed([2]State)
+    var damaged = false
+    for i in 0..2 {
+        if !d.transfer(d.context, false, 1 + BANK * i, block[..]) { return zeroed(State) }
+        slots[i] = metadata(block[..], i)
+        if slots[i].generation == 0 {
+            for byte in block { if byte != 0 { damaged = true } }
+        }
+    }
+    let first = if slots[1].generation > slots[0].generation { 1 } else { 0 }
+    for attempt in 0..2 {
+        var candidate = slots[first ^ attempt]
+        if candidate.generation == 0 { continue }
+        let n = candidate.bytes
+        let size = rounded(n)
+        if n < 0 || n > scratch.len || size < n || size > scratch.len { return zeroed(State) }
+        if size > 0 && !d.transfer(d.context, false, 8 + candidate.bank * BANK, scratch[..size]) {
+            return zeroed(State)
+        }
+        if crc(scratch[..n]) == candidate.checksum {
+            candidate.recovered = damaged || attempt != 0
+            return candidate
+        }
+    }
+    zeroed(State)
+}
+
+pub struct Writer { data: [var]u8, used: i64, count: i64 }
+
+pub fn writer(data: [var]u8) -> Writer { Writer { data, used: 0, count: 0 } }
+
+fn valid(mode: i64, size: i64) -> bool {
+    let kind = mode & ~0o777
+    kind == OS_REGULAR || (kind == OS_DIRECTORY && size == 0)
+}
+
+// The paths are relative to the dedicated tree, written with a leading
+// slash. Directories are explicit, including empty ones. Parents come first.
+pub fn append(w: *Writer, path: str, mode: i64, contents: []u8) -> bool {
+    if !archive.canonical(path) || !valid(mode, contents.len) || w.count >= MAX_ENTRIES { return false }
+    let pos = w.used
+    let start = bounded_end(pos, 12, LIMIT)
+    let body = bounded_end(start, path.len, LIMIT)
+    let end = bounded_end(body, contents.len, LIMIT)
+    let data = w.data
+    if end < 0 || end > data.len || start < 0 || start > data.len || body < 0 || body > data.len { return false }
+    put(data, pos, path.len)
+    put(data, pos + 4, contents.len)
+    put(data, pos + 8, mode)
+    if !copy_into(data[start..], path) || !copy_into(data[body..], contents) { return false }
+    w.used = end
+    w.count += 1
+    true
+}
+
+pub fn unpack(comptime T: type, data: []u8, count: i64, context: *T,
+    comptime insert: fn(*T, str, i64, []u8) -> bool) -> bool {
+    if count < 0 || count > MAX_ENTRIES || data.len > LIMIT { return false }
+    var pos = 0
+    for i in 0..count {
+        let start = bounded_end(pos, 12, data.len)
+        if start < 0 { return false }
+        let names = get(data, pos)
+        let size = get(data, pos + 4)
+        let mode = get(data, pos + 8)
+        let body = bounded_end(start, names, data.len)
+        let end = bounded_end(body, size, data.len)
+        if body < start || end < body || end > data.len || !valid(mode, size) { return false }
+        let path = str(data[start..body])
+        if !archive.canonical(path) || !insert(context, path, mode, data[body..end]) { return false }
+        pos = end
+    }
+    pos == data.len
+}
+
+// Write only the inactive bank. Publish its header after the entire new
+// payload is durable, then flush that header before reporting success.
+pub fn save(d: *Device, state: *State, w: *Writer) -> bool {
+    let n = w.used
+    let size = rounded(n)
+    let data = w.data
+    if state.generation <= 0 || state.generation >= 0xffffffff || state.bank < 0 || state.bank > 1 ||
+        n < 0 || n > LIMIT || n > data.len || size < n || size > data.len { return false }
+    let bank = 1 - state.bank
+    let next = State { generation: state.generation + 1, bank, bytes: n, count: w.count,
+        checksum: crc(data[..n]), recovered: false }
+    var block = header(next)
+    for i in n..size { data[i] = 0 }
+    if (size > 0 && !d.transfer(d.context, true, 8 + bank * BANK, data[..size])) ||
+        !d.flush(d.context) || !d.transfer(d.context, true, 1 + bank * BANK, block[..]) ||
+        !d.flush(d.context) {
+        state.generation = 0
+        return false
+    }
+    *state = next
+    true
+}
