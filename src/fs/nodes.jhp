@@ -2,15 +2,6 @@
 // which keeps ".." at the root even for a relative path at a directory fd.
 fn directory(n: *Node) -> bool { (n.mode & 0xf000) == OS_DIRECTORY }
 
-fn child(dir: *Node, name: str) -> *Node {
-    var n = dir.first
-    while n != null {
-        if n.name == name { return n }
-        n = n.next
-    }
-    null
-}
-
 fn set_name(n: *Node, name: str) -> bool {
     if name.len == 0 || name.len > n.storage.len { return false }
     copy_into(n.storage[..], name);
@@ -19,10 +10,10 @@ fn set_name(n: *Node, name: str) -> bool {
 }
 
 fn attach(n: *Node, dir: *Node) {
-    dir.revision += 1
     n.parent = dir
     n.next = dir.first
     dir.first = n
+    index_name(n)
 }
 
 fn inode(v: *Volume, mode: i64) -> *Node {
@@ -34,11 +25,16 @@ fn inode(v: *Volume, mode: i64) -> *Node {
     n
 }
 
-fn create(v: *Volume, dir: *Node, name: str, mode: i64) -> *Node {
+fn named_inode(v: *Volume, name: str, mode: i64) -> *Node {
     let n = inode(v, mode)
     if n == null { return null }
     if !set_name(n, name) { heap.free(v.mem, n as *u8); return null }
-    attach(n, dir)
+    n
+}
+
+fn create(v: *Volume, dir: *Node, name: str, mode: i64) -> *Node {
+    let n = named_inode(v, name, mode)
+    if n != null { attach(n, dir) }
     n
 }
 
@@ -49,7 +45,7 @@ fn node_link(n: *Node) -> **Node {
 }
 
 fn detach(n: *Node) {
-    n.parent.revision += 1
+    unindex_name(n)
     let link = node_link(n)
     *link = n.next
     n.next = null
@@ -59,18 +55,18 @@ fn detach(n: *Node) {
 // Both entries stay in their original directory slots. Open handles
 // keep the same node, including its children, contents and reference count.
 fn exchange_nodes(a: *Node, b: *Node) -> i64 {
+    let left = a.name.len
+    let right = b.name.len
+    if left < 1 || left > b.storage.len || right < 1 || right > a.storage.len { return -36 }
+    unindex_name(a)
+    unindex_name(b)
     if a.name != b.name {
-        let left = a.name.len
-        let right = b.name.len
-        if left < 1 || left > b.storage.len || right < 1 || right > a.storage.len { return -36 }
         let storage = a.storage
         a.storage = b.storage
         b.storage = storage
         a.name = str(a.storage[..right])
         b.name = str(b.storage[..left])
     }
-    a.parent.revision += 1
-    b.parent.revision += 1
     // For adjacent siblings one incoming link is a next field. Update
     // both incoming links before exchanging the resulting next fields.
     let first = node_link(a)
@@ -83,6 +79,8 @@ fn exchange_nodes(a: *Node, b: *Node) -> i64 {
     let parent = a.parent
     a.parent = b.parent
     b.parent = parent
+    index_name(a)
+    index_name(b)
     0
 }
 

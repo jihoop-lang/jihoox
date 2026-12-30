@@ -1,0 +1,150 @@
+// Each directory has two orders. The sibling list preserves the numeric
+// offsets used by guest handles. This AVL tree uses the same nodes, sorted
+// by counted name, so inserting or exchanging an entry needs no extra heap.
+// Subtree counts let a listing skip an entire prefix or an earlier page.
+fn compare_name(name: str, key: str, prefix: bool) -> i64 {
+    for i, byte in key {
+        if i >= name.len { return -1 }
+        if name[i] != byte { return name[i] as i64 - byte as i64 }
+    }
+    if prefix { 0 } else { name.len - key.len }
+}
+
+fn child(dir: *Node, name: str) -> *Node {
+    var n = dir.names
+    while n != null {
+        let order = compare_name(n.name, name, false)
+        if order == 0 { return n }
+        n = if order < 0 { n.right } else { n.left }
+    }
+    null
+}
+
+fn leftmost(n: *Node) -> *Node {
+    var at = n
+    while at != null && at.left != null { at = at.left }
+    at
+}
+
+fn first_name(dir: *Node) -> *Node { leftmost(dir.names) }
+
+// The filesystem parent points to the containing directory, independent
+// of rotations. Follow the search path to the next greater sibling.
+fn next_name(n: *Node) -> *Node {
+    if n.right != null { return leftmost(n.right) }
+    var at = n.parent.names
+    var next: *Node = null
+    while at != n {
+        if compare_name(at.name, n.name, false) > 0 {
+            next = at
+            at = at.left
+        } else { at = at.right }
+    }
+    next
+}
+
+fn height(n: *Node) -> i64 { if n == null { 0 } else { n.height } }
+fn weight(n: *Node) -> i64 { if n == null { 0 } else { n.weight } }
+
+fn refresh(n: *Node) -> *Node {
+    let left = height(n.left)
+    let right = height(n.right)
+    n.height = 1 + (if left > right { left } else { right })
+    n.weight = 1 + weight(n.left) + weight(n.right)
+    n
+}
+
+fn rotate_left(n: *Node) -> *Node {
+    let pivot = n.right
+    n.right = pivot.left
+    pivot.left = refresh(n)
+    refresh(pivot)
+}
+
+fn rotate_right(n: *Node) -> *Node {
+    let pivot = n.left
+    n.left = pivot.right
+    pivot.right = refresh(n)
+    refresh(pivot)
+}
+
+fn balance(n: *Node) -> *Node {
+    let delta = height(n.left) - height(n.right)
+    if delta > 1 {
+        if height(n.left.right) > height(n.left.left) { n.left = rotate_left(n.left) }
+        return rotate_right(n)
+    }
+    if delta < -1 {
+        if height(n.right.left) > height(n.right.right) { n.right = rotate_right(n.right) }
+        return rotate_left(n)
+    }
+    refresh(n)
+}
+
+// Mutators resolve conflicts before changing the tree. Each recursive
+// step descends a level of a balanced directory, never a path component.
+fn add_name(root: *Node, n: *Node) -> *Node {
+    if root == null { return refresh(n) }
+    if compare_name(n.name, root.name, false) < 0 { root.left = add_name(root.left, n) }
+    else { root.right = add_name(root.right, n) }
+    balance(root)
+}
+
+fn drop_name(root: *Node, n: *Node) -> *Node {
+    if root == n {
+        if n.left == null { return n.right }
+        if n.right == null { return n.left }
+        // Move the successor itself. Copying its name or contents would
+        // change the meaning of existing handles and directory offsets.
+        let successor = leftmost(n.right)
+        let right = drop_name(n.right, successor)
+        successor.left = n.left
+        successor.right = right
+        return balance(successor)
+    }
+    if compare_name(n.name, root.name, false) < 0 { root.left = drop_name(root.left, n) }
+    else { root.right = drop_name(root.right, n) }
+    balance(root)
+}
+
+fn index_name(n: *Node) {
+    n.parent.names = add_name(n.parent.names, n)
+    n.parent.revision += 1
+}
+
+fn unindex_name(n: *Node) {
+    n.parent.names = drop_name(n.parent.names, n)
+    n.parent.revision += 1
+    n.left = null
+    n.right = null
+}
+
+// Return the rank before or after every key starting with prefix, even
+// when the prefix ends in 0xff and has no representable upper string.
+fn prefix_rank(root: *Node, prefix: str, after: bool) -> i64 {
+    if prefix.len == 0 { return if after { weight(root) } else { 0 } }
+    var rank = 0
+    var at = root
+    while at != null {
+        let order = compare_name(at.name, prefix, true)
+        if order < 0 || (after && order == 0) {
+            rank += weight(at.left) + 1
+            at = at.right
+        } else { at = at.left }
+    }
+    rank
+}
+
+fn collect(n: *Node, offset: i64, entries: [var]Entry) -> i64 {
+    if n == null || entries.len == 0 { return 0 }
+    let left = weight(n.left)
+    if offset > left { return collect(n.right, offset - left - 1, entries) }
+    var used = 0
+    if offset < left { used = collect(n.left, offset, entries) }
+    if used >= 0 && used < entries.len {
+        entries[used] = Entry { name: n.name, directory: directory(n) }
+        used += 1
+        used += collect(n.right, 0, entries[used..])
+    }
+    used
+}

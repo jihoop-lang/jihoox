@@ -16,7 +16,13 @@ struct Node {
     parent: *Node
     first: *Node
     revision: i64
+    names: *Node // root of this directory's own index
     next: *Node
+    // Links and subtree metadata in the parent directory's index.
+    left: *Node
+    right: *Node
+    height: i64
+    weight: i64
     inode: i64
     mode: i64
     refs: i64
@@ -54,6 +60,7 @@ pub struct Process {
     private handles: [64]Handle
 }
 
+include "index.jhp"
 include "nodes.jhp"
 
 // The image must stay mapped. Metadata and all subsequent writes use the
@@ -209,39 +216,29 @@ pub fn program_bytes(p: *Process) -> []u8 { contents(p.exe) }
 // the volume exclusively while composing a listing or publishing a save.
 pub struct Entry { name: str, directory: bool }
 
-// Counted names can fill all 255 bytes of an inode's name storage.
-fn before(left: str, right: str) -> bool {
-    for i, byte in left {
-        if i >= right.len { return false }
-        if byte != right[i] { return byte < right[i] }
-    }
-    left.len < right.len
-}
-
-// Return the total count, including children beyond the output capacity.
-// Keep the first names in byte order without allocating scratch storage
-// or disturbing getdents offsets. Names are borrowed until the next mutation.
-pub fn list(v: *Volume, path: str, entries: [var]Entry) -> i64 {
-    if v == null { return -22 }
+// Return the total number of matching names, including entries before
+// offset and beyond the output capacity. Offset is zero-based. The views
+// are borrowed until the next mutation. No guest cursor or heap is used.
+pub fn list_prefix(v: *Volume, path: str, prefix: str, offset: i64, entries: [var]Entry) -> i64 {
+    if v == null || offset < 0 { return -22 }
     let at = walk(&v.root, path, null)
     if at.error != 0 { return at.error }
     if at.node == null { return -2 }
     if !directory(at.node) { return -20 }
-    var count = 0
-    var child = at.node.first
-    while child != null {
-        var pos = if count < entries.len { count } else { entries.len }
-        while pos > 0 && pos <= entries.len && before(child.name, entries[pos - 1].name) {
-            if pos < entries.len { entries[pos] = entries[pos - 1] }
-            pos -= 1
-        }
-        if pos >= 0 && pos < entries.len {
-            entries[pos] = Entry { name: child.name, directory: directory(child) }
-        }
-        count += 1
-        child = child.next
+    let root = at.node.names
+    let first = prefix_rank(root, prefix, false)
+    let total = prefix_rank(root, prefix, true) - first
+    if offset < total {
+        let remain = total - offset
+        let count = if remain < entries.len { remain } else { entries.len }
+        if count > 0 && count <= entries.len { collect(root, first + offset, entries[..count]); }
     }
-    count
+    total
+}
+
+// Keep the first names in byte order without disturbing getdents offsets.
+pub fn list(v: *Volume, path: str, entries: [var]Entry) -> i64 {
+    list_prefix(v, path, "", 0, entries)
 }
 
 fn regular_node(n: *Node) -> bool {
@@ -283,7 +280,7 @@ fn install(v: *Volume, at: Location, data: []u8, mode: i64) -> bool {
         if payload == null { return false }
         copy_into(slice_from(payload, data.len), data);
     }
-    let n = create(v, at.dir, at.leaf, mode)
+    let n = named_inode(v, at.leaf, mode)
     if n == null {
         if payload != null { heap.free(v.mem, payload); }
         return false
@@ -292,6 +289,7 @@ fn install(v: *Volume, at: Location, data: []u8, mode: i64) -> bool {
     n.len = data.len
     n.capacity = data.len
     if at.node != null { remove(v, at.node) }
+    attach(n, at.dir)
     true
 }
 

@@ -399,6 +399,88 @@ pub fn test_list_names(ctx: *Context) {
     expect_equal(rows[1].name, str(bytes[..255]))
 }
 
+// Prefix pages use counted bytes. A page can end before the output capacity or after EOF.
+pub fn test_prefix_pages(ctx: *Context) {
+    let g = guest(ctx)
+    defer fs.finish(&g.p)
+    let v = g.vol
+    expect(fs.prepare_tmp(v))
+    for name in ["a\xffz", "alpha", "A", "자료", "b", "aa", "a", "a\xff", "\xff"] {
+        expect(fs.save(v, format(ctx.mem, f"tmp/{name}"), "", false))
+    }
+    expect_equal(fs.make_dir(v, "tmp/ab"), 0)
+    var rows = zeroed([3]fs.Entry)
+    expect_equal(fs.list_prefix(v, "tmp", "a", 0, rows[..]), 6)
+    expect_equal(rows[0].name, "a")
+    expect_equal(rows[1].name, "aa")
+    expect_equal(rows[2].name, "ab")
+    expect(rows[2].directory)
+    expect_equal(fs.list_prefix(v, "tmp", "a", 3, rows[..]), 6)
+    expect_equal(rows[0].name, "alpha")
+    expect_equal(rows[1].name, "a\xff")
+    expect_equal(rows[2].name, "a\xffz")
+    rows[1].name = "sentinel"
+    expect_equal(fs.list_prefix(v, "tmp", "a\xff", 1, rows[..]), 2)
+    expect_equal(rows[0].name, "a\xffz")
+    expect_equal(rows[1].name, "sentinel")
+    expect_equal(fs.list_prefix(v, "tmp", "\xff", 0, rows[..]), 1)
+    expect_equal(rows[0].name, "\xff")
+    expect_equal(fs.list_prefix(v, "tmp", "자", 0, rows[..]), 1)
+    expect_equal(rows[0].name, "자료")
+    expect_equal(fs.list_prefix(v, "tmp", "missing", 0, rows[..]), 0)
+    expect_equal(fs.list_prefix(v, "tmp", "a", 6, rows[..]), 6)
+    expect_equal(fs.list_prefix(v, "tmp", "", 0x7fffffffffffffff, rows[..]), 10)
+    expect_equal(fs.list_prefix(v, "tmp", "", -1, rows[..]), -22)
+    expect_equal(fs.list_prefix(v, "tmp", "a", 2, rows[..0]), 6)
+    expect_equal(rows[0].name, "자료")
+}
+
+// Move a large sorted directory in a permuted order, then remove each name exactly once.
+pub fn test_directory_index(ctx: *Context) {
+    let image = fixture(ctx)
+    let bytes = 1024 * 1024
+    let v = fs.mount(image.data, image.len, alloc(ctx.mem, bytes), bytes)
+    expect(v != null)
+    expect_equal(fs.make_dir(v, "/src/work"), 0)
+    expect_equal(fs.make_dir(v, "/out"), 0)
+    var source = zeroed([512]str)
+    var dest = zeroed([512]str)
+    for i in 0..source.len {
+        let file = format(ctx.mem, f"module{1000 + i}.jhp")
+        source[i] = format(ctx.mem, f"/src/work/{file}")
+        dest[i] = format(ctx.mem, f"/out/{file}")
+        expect(fs.save(v, source[i], file, false))
+    }
+    var page = zeroed([17]fs.Entry)
+    for step in 0..source.len {
+        let i = (step * 137) % source.len
+        expect_equal(fs.transfer(v, source[i], dest[i], true), 0)
+        expect(!fs.regular(v, source[i]) && fs.regular(v, dest[i]))
+        expect_equal(fs.list(v, "/src/work", page[..0]), source.len - step - 1)
+        expect_equal(fs.list(v, "/out", page[..0]), step + 1)
+    }
+    // Every page boundary, including the final partial page, must agree
+    // with a lookup through the new parent and the original file contents.
+    var offset = 0
+    while offset < dest.len {
+        expect_equal(fs.list_prefix(v, "/out", "module1", offset, page[..]), dest.len)
+        for i, entry in page {
+            let index = offset + i
+            if index < 0 || index >= dest.len { break }
+            expect_equal(entry.name, str(fs.file(v, dest[index])))
+        }
+        offset += page.len
+    }
+    for step in 0..dest.len {
+        let i = (step * 101) % dest.len
+        let node = fs.item(v, dest[i])
+        expect_equal(fs.discard(v, dest[i], node.inode), 0)
+        expect(!fs.regular(v, dest[i]))
+        expect_equal(fs.list_prefix(v, "/out", "module", 0, page[..]), dest.len - step - 1)
+    }
+    expect_equal(fs.discard(v, "/out", fs.item(v, "/out").inode), 0)
+}
+
 // Save empty or binary files, including a slice of the current file. Open readers keep the old data.
 pub fn test_save(ctx: *Context) {
     let g = guest(ctx)
