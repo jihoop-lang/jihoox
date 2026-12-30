@@ -32,6 +32,39 @@
 파일은 필요 없습니다. UTF-8 한 글자를 여러 번의 `put`이나 `write`로
 나눠 보내도 됩니다. 한글과 ASCII 이외의 문자는 `?`로 표시합니다.
 
+## JX64 프로그램에서 전체 화면 쓰기
+
+`:run /src/examples/panel.jhp`로 색상표를 열고 **q**로 돌아오세요.
+[색상표 예제](../../src/examples/panel.jhp)는 포그라운드 프로그램을
+위한 [화면 모듈](../../src/client/screen.jhp)을 사용합니다.
+프로세스에는 `CONSOLE` 권한이 필요합니다. 백그라운드 작업이나
+터미널을 공유하는 자식 프로세스가 부모의 화면을 가져갈 수 없습니다.
+
+`var c = zeroed(fb.Console)`로 시작하세요. `fb.open(&c)`가 성공하면
+`defer fb.close(&c)`로 작업 공간을 복원할 수 있습니다. 다시 열면
+화면 크기를 갱신합니다. `field`와 `colored_field`에는 0부터 센 행과
+열, 너비를 차례로 넘깁니다. 글자를 그린 뒤 남은 칸은 비웁니다.
+커서 위치를 지정할 때는 열을 먼저 넘기고 행을 나중에 넘깁니다.
+자식에게 터미널을 넘기기 전에 화면을 닫으세요. 실행 전후의 `lines`
+차이를 구하고 화면을 다시 연 뒤 `tail`로 출력이 끝난 마지막 몇 줄을
+표시할 수 있습니다. 프로세스가 종료되거나 취소될 때, 예외가 발생할
+때, 실행 파일 교체에 성공할 때도 커널이 출력과 제목을 복원합니다.
+
+그래픽 장치가 없으면 화면의 행 수는 0이고 COM1을 사용할 수 있습니다.
+그래픽 장치가 있으면 `serial_active`로 COM1을 통해 입력이 들어온
+적이 있는지 확인할 수 있습니다. `serial_write`는 COM1에만 씁니다.
+`begin`과 `flush`로 짧은 출력을 모아 키를 기다리기 전에 보내세요.
+커널은 첫 바이트를 보낼 때 터미널의 대체 화면을 열고 화면을 반환할
+때 닫습니다. 입력 모드는 프로그램이 직접 선택합니다.
+
+[화면 프로토콜](../../src/api/screen.jhp)은 네이티브 시스템 호출
+`0x4a580050`을 사용합니다. `TITLE`과 `FIELD`는 헤더와 최대 4,096바이트를
+한 번에 전달합니다. 헤더에는 제목이나 본문의 바이트 길이를 적고 나머지
+영역에는 상태 문구나 색상을 지정할 열마다 1바이트씩 넣습니다. 화면에
+표시할 수 있는 ASCII와 한글을 사용하세요. [커널](../../src/kernel/screen.jhp)은
+사용자 메모리 범위 전체를 확인하고 복사한 뒤 글자와 좌표, 색상 값을
+검사하고 화면을 그립니다. 사용자 메모리 주소는 저장하지 않습니다.
+
 ## 출력이 화면에 표시되는 과정
 
 [콘솔](../../src/drivers/framebuffer.jhp)은 화면의 각 칸을 2바이트로
@@ -63,7 +96,7 @@
 받습니다. 기본 입력은 `src/kernel/workspace.jhp`입니다.
 
 ```sh
-jihoop test --offline -O3 framebuffer
+jihoop test --offline -O3 framebuffer screen
 jihoop run --offline -O3 tools/framebuffer.jhp
 jihoop run --offline -O3 tools/framebuffer.jhp -- root/examples/greet.jhp
 ```

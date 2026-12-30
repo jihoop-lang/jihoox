@@ -1,0 +1,47 @@
+// :run /src/examples/panel.jhp
+// A temporary palette chart. Keep key handling and terminal escape
+// sequences in the application, away from the framebuffer driver.
+import std.terminal as terminal
+import "../client/screen.jhp" as fb
+
+fn draw(c: *fb.Console) {
+    let w = fb.width(c)
+    let h = fb.height(c)
+    let left = if w >= 30 { (w - 30) / 2 } else { 0 }
+    let top = if h >= 13 { (h - 13) / 2 } else { 0 }
+    let names = ["PLAIN", "OKAY", "RUN", "ERROR", "MUTED", "VALUE", "GHOST", "MATCH"]
+    let styles = [fb.PLAIN, fb.OKAY, fb.RUN, fb.ERROR, fb.MUTED, fb.VALUE, fb.GHOST, fb.MATCH]
+    let ansi = ["0", "92", "94", "91", "37", "95", "90", "30;103"]
+    fb.title(c, "Palette", "JX64")
+    for row in 0..h { fb.field(c, row, 0, w, "", fb.PLAIN) }
+    fb.field(c, top, left, 30, "Jihoox   /   Text styles", fb.OKAY)
+    fb.begin(c)
+    fb.serial_write(c, "\x1b[HJihoox   /   Text styles\r\n\r\n")
+    for i, name in names {
+        let row = top + 2 + i
+        fb.field(c, row, left, 8, name, fb.MUTED)
+        fb.field(c, row, left + 9, 21, "한글  Aa   0123456789", styles[i])
+        fb.serial_write(c, name)
+        fb.serial_write(c, "\r\x1b[10G\x1b[")
+        fb.serial_write(c, ansi[i])
+        fb.serial_write(c, "m한글  Aa   0123456789\x1b[0m\r\n")
+    }
+    fb.field(c, top + 11, left, 30, "Press q to return", fb.RUN)
+    fb.caret(c, left + 18, top + 11)
+    fb.serial_write(c, "\r\nPress q to return ")
+    fb.flush(c)
+}
+
+fn main() -> i64 {
+    var c = zeroed(fb.Console)
+    if !fb.open(&c) { println("This program needs the foreground console."); return 1 }
+    defer fb.close(&c)
+    var mode = zeroed(terminal.RawMode)
+    if terminal.raw(0, &mode) != 0 { return 2 }
+    draw(&c)
+    var key = 0u8
+    while key != 'q' && key != 3 {
+        if terminal.wait_input(0, -1) != 1 || terminal.read_input(0, &key, 1) != 1 { break }
+    }
+    terminal.restore(&mode)
+}

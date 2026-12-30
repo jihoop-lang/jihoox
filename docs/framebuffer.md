@@ -31,6 +31,38 @@ consonants and vowel directly at 12 × 8 pixels on small displays or
 No external font file is needed. The console accepts UTF-8 split across
 `put` and `write` calls. Other non-ASCII characters display as `?`.
 
+## Full-screen JX64 programs
+
+Run `:run /src/examples/panel.jhp` and press **q** to return. The
+[palette example](../src/examples/panel.jhp) uses the same
+[screen client](../src/client/screen.jhp) as other foreground programs.
+The process needs the `CONSOLE` service. A background job or a child
+sharing the terminal cannot take over its parent's screen.
+
+Start with `var c = zeroed(fb.Console)`. When `fb.open(&c)` succeeds,
+use `defer fb.close(&c)` to restore the workspace. Opening again refreshes
+the dimensions. `field` and `colored_field` take a zero-based row, column
+and width. They fill the unused part of the field with spaces. The caret
+takes a column first, then a row. Close before giving a child the terminal.
+Use `lines` before and after the child runs and `tail` after reopening
+to show the latest complete output rows. The kernel also restores the
+transcript and title on exit, cancellation, a fault or successful exec.
+
+With no graphics adapter, the grid has zero rows and COM1 stays available.
+On a graphical system, `serial_active` indicates whether COM1 has received
+input. `serial_write` sends bytes only to COM1. Use `begin` and `flush` to
+combine short writes before waiting for a key. The kernel enters the
+alternate terminal screen on the first nonempty transmission and leaves it
+on release. Applications choose their own input mode.
+
+The [protocol](../src/api/screen.jhp) uses native call `0x4a580050`.
+`TITLE` and `FIELD` take a header and up to 4,096 bytes in one request.
+The header gives the byte length of the name or text. The rest holds
+the status or one style byte per colored column. Use printable ASCII
+and supported Hangul. The [kernel](../src/kernel/screen.jhp) validates
+the whole user range, copies it and checks the text, coordinates and
+styles before drawing. It retains no user pointer.
+
 ## How a write reaches the screen
 
 The [console](../src/drivers/framebuffer.jhp) keeps two bytes per cell.
@@ -62,7 +94,7 @@ revisions. The [host tool](../tools/framebuffer.jhp) accepts a file up
 to 64 KiB and defaults to `src/kernel/workspace.jhp`.
 
 ```sh
-jihoop test --offline -O3 framebuffer
+jihoop test --offline -O3 framebuffer screen
 jihoop run --offline -O3 tools/framebuffer.jhp
 jihoop run --offline -O3 tools/framebuffer.jhp -- root/examples/greet.jhp
 ```
