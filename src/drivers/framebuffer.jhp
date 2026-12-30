@@ -53,6 +53,7 @@ pub struct Console {
     private cols: i64, private rows: i64
     private col: i64, private row: i64
     private prefix: [7]u8
+    private shapes: [95][8]u8
     private cells: [var]Cell
     private style: u8
     private caret: bool, private cx: i64, private cy: i64
@@ -74,6 +75,7 @@ pub fn init(c: *Console, info: *BootInfo) {
     while s < 6 && (s + 1) * 504 <= width && (s + 1) * 300 <= height { s += 1 }
     c.screen = info.screen
     c.scale = s
+    prepare_font(c)
     box(c, 0, 0, width, height, PAPER)
     var bottom = height
     if width >= 360 * s && height >= 160 * s {
@@ -124,39 +126,26 @@ fn block(c: *Console, x: i64, y: i64, cell: Cell) {
     glyph(c, x, y, s, cell.byte, if marked { PAPER } else { ink(cell.style) })
 }
 
-// Treat the scanout as write-only. Compare glyphs in RAM and touch only
-// the dots that change, including a color change in a status prefix.
+// Treat the scanout as write-only. Compare glyphs in RAM before doing
+// any pixel arithmetic. The grid computed in init fits within the screen.
 fn paint(c: *Console, col: i64, row: i64, cell: Cell) {
+    let cells = c.cells
+    var old = zeroed(Cell)
+    if cells.len > 0 {
+        let i = row * c.cols + col
+        if i < 0 || i >= cells.len { return }
+        old = cells[i]
+        if old == cell { return }
+        cells[i] = cell
+    }
     let s = c.scale
     let x = c.left + col * CELL * s
     let y = c.top + row * LINE * s
-    if c.cells.len == 0 {
+    if cells.len == 0 || cell.style == MATCH || old.style == MATCH {
         block(c, x, y, cell)
         return
     }
-    let cells = c.cells
-    let i = row * c.cols + col
-    if i < 0 || i >= cells.len { return }
-    let old = cells[i]
-    if old == cell { return }
-    cells[i] = cell
-    if cell.style == MATCH || old.style == MATCH {
-        block(c, x, y, cell)
-        return
-    }
-    let color = ink(cell.style)
-    for line in 0..8 {
-        let before = pattern(old.byte, line)
-        let after = pattern(cell.byte, line)
-        let changed = if old.style == cell.style { before ^ after } else { before | after }
-        if changed == 0 { continue }
-        for bit in 0..5 {
-            let mask = 16 >> bit
-            if (changed & mask) != 0 {
-                box(c, x + bit * s, y + line * s, s, s, if (after & mask) != 0 { color } else { PAPER })
-            }
-        }
-    }
+    update(c, x, y, old, cell)
 }
 
 // The transcript holds the visible rows and the preceding HISTORY rows.
@@ -367,10 +356,18 @@ pub fn suspend(c: *Console) -> bool {
 
 fn draw_row(c: *Console, row: i64, source: i64) {
     let start = row_start(c, source)
-    let text = c.transcript
-    for col in 0..c.cols {
-        let at = start + col
-        if at >= 0 && at < text.len { paint(c, col, row, text[at]) }
+    let end = start + c.cols
+    let first = row * c.cols
+    let last = first + c.cols
+    if start < 0 || end < start || end > c.transcript.len ||
+        first < 0 || last < first || last > c.cells.len { return }
+    let text = c.transcript[start..end]
+    let cells = c.cells[first..last]
+    for col, cell in cells {
+        if col >= text.len { return }
+        if cell.byte != text[col].byte || cell.style != text[col].style {
+            paint(c, col, row, text[col])
+        }
     }
 }
 
@@ -395,13 +392,23 @@ pub fn field(c: *Console, row: i64, col: i64, width: i64, text: str, style: u8) 
 pub fn colored_field(c: *Console, row: i64, col: i64, width: i64, text: str, style: u8, colors: []u8) {
     if !c.suspended || row < 0 || row >= c.rows || col < 0 || col >= c.cols { return }
     let n = if width < c.cols - col { width } else { c.cols - col }
-    for i in 0..n {
-        var cell = zeroed(Cell)
+    let first = row * c.cols + col
+    let end = first + n
+    if n <= 0 || first < 0 || end < first || end > c.cells.len { return }
+    let cells = c.cells[first..end]
+    // Most editor rows stay put as the caret moves. Inspect the row
+    // directly, including its blank tail, before invoking the painter.
+    for i, cell in cells {
+        var byte = 0u8
+        var color = PLAIN
         if i < text.len && text[i] >= 32 {
-            let color = if i < colors.len { colors[i] } else { style }
-            if text[i] != ' ' || color == MATCH { cell = Cell { byte: text[i], style: color } }
+            color = if i < colors.len { colors[i] } else { style }
+            if text[i] == ' ' && color != MATCH { color = PLAIN }
+            else { byte = text[i] }
         }
-        paint(c, col + i, row, cell)
+        if cell.byte != byte || cell.style != color {
+            paint(c, col + i, row, Cell { byte, style: color })
+        }
     }
 }
 

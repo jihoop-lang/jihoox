@@ -13,19 +13,67 @@ fn box(c: *Console, x: i64, y: i64, width: i64, height: i64, rgb: u32) {
     }
 }
 
-fn pattern(ch: u8, row: i64) -> i64 {
-    if ch <= 32 || ch > 126 { return 0 }
-    let p = (ch as i64 - 32) * 9 + row
-    if p < 0 || p >= FONT.len { return 0 }
-    let digit = FONT[p] as i64
-    if digit >= 65 { digit - 55 } else { digit - 48 }
+// Decode the font once, before the first title or emergency message.
+fn prepare_font(c: *Console) {
+    for i in 0..c.shapes.len {
+        for row in 0..8 {
+            let pos = i * 9 + row
+            if pos < 0 || pos >= FONT.len { return }
+            let digit = FONT[pos]
+            c.shapes[i][row] = if digit >= 65 { digit - 55 } else { digit - 48 }
+        }
+    }
+}
+
+fn shape(c: *Console, ch: u8) -> [8]u8 {
+    let i = ch as i64 - 32
+    if i < 0 || i >= c.shapes.len { return zeroed([8]u8) }
+    c.shapes[i]
+}
+
+// A checked grid cell holds 5 x 8 scaled dots. Convert both colors once
+// per glyph and write only the dots that change. The two most common
+// scales fit in one or four aligned 32-bit stores, including odd strides.
+fn update(c: *Console, x: i64, y: i64, old: Cell, cell: Cell) {
+    let s = c.scale
+    if x < 0 || y < 0 || x + 5 * s > c.screen.width as i64 || y + 8 * s > c.screen.height as i64 { return }
+    let stride = c.screen.stride as i64
+    let base = c.screen.base + (y * stride + x)
+    let ink_color = pixel(c, ink(cell.style))
+    let paper = pixel(c, PAPER)
+    let prev = shape(c, old.byte)
+    let next = shape(c, cell.byte)
+    for line in 0..8 {
+        let before = prev[line] as i64
+        let after = next[line] as i64
+        let changed = if old.style == cell.style { before ^ after } else { before | after }
+        if changed == 0 { continue }
+        let scan = base + (line * s * stride)
+        for bit in 0..5 {
+            let mask = 16 >> bit
+            if (changed & mask) == 0 { continue }
+            let color = if (after & mask) != 0 { ink_color } else { paper }
+            let dot = scan + (bit * s)
+            if s == 1 { dot[0] = color }
+            else if s == 2 {
+                dot[0] = color
+                dot[1] = color
+                dot[stride] = color
+                dot[stride + 1] = color
+            } else {
+                for dy in 0..s {
+                    let start = dot + (dy * stride)
+                    for dx in 0..s { start[dx] = color }
+                }
+            }
+        }
+    }
 }
 
 fn glyph(c: *Console, x: i64, y: i64, size: i64, ch: u8, rgb: u32) {
-    for row in 0..8 {
-        let bits = pattern(ch, row)
+    for row, bits in shape(c, ch) {
         for col in 0..5 {
-            if (bits & (16 >> col)) != 0 {
+            if (bits as i64 & (16 >> col)) != 0 {
                 box(c, x + col * size, y + row * size, size, size, rgb)
             }
         }

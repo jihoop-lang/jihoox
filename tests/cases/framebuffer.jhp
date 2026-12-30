@@ -565,3 +565,52 @@ pub fn test_idle() {
     fb.write(&c, "ABCD")
     expect(pixels == line)
 }
+
+fn sample(c: *fb.Console) {
+    fb.styled(c, "ABC ~ !\r", fb.VALUE)
+    fb.styled(c, "ABC ~ !\r", fb.ERROR)
+    fb.write(c, "[ok]   \n")
+    fb.styled(c, "A B\r", fb.MATCH)
+    fb.styled(c, "Y Z\n", fb.RUN)
+    for i in 3..fb.height(c) { fb.put(c, 10) }
+    for i in 1..fb.width(c) { fb.put(c, ' ') }
+    fb.put(c, 'g')
+}
+
+fn scale(size: i64, bgr: bool) {
+    let mem = arena()
+    defer release(mem)
+    let base = os_map(RAM)
+    defer os_unmap(base as *u8, RAM)
+    var pages = allocator(base)
+    let width = 504 * size
+    let height = 300 * size
+    let stride = width + 1
+    let n = stride * height
+    let pixels = alloc_array(u32, mem, n + 1)
+    let reference = alloc_array(u32, mem, n + 1)
+    var info = zeroed(BootInfo)
+    attach(&info, pixels, width as u32, height as u32, stride as u32)
+    info.screen.bgr = bgr
+    var c = zeroed(fb.Console)
+    fb.init(&c, &info)
+    expect_equal(fb.width(&c), 78)
+    expect_equal(fb.height(&c), 21)
+    fb.buffer(&c, &pages)
+    expect_equal(pages.available, 2)
+    sample(&c)
+    info.screen.base = reference
+    fb.init(&c, &info)
+    sample(&c)
+    for i in 0..n { if pixels[i] != reference[i] { expect_equal(pixels[i], reference[i]) } }
+    for row in 0..height { expect_equal(pixels[row * stride + width], 0u32) }
+    expect_equal(pixels[n], 0u32)
+}
+
+// Differential drawing matches a fresh glyph in either byte order at all six scales.
+pub fn test_scales() {
+    for s in 1..7 {
+        scale(s, true)
+        scale(s, false)
+    }
+}
