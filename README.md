@@ -115,7 +115,9 @@ Jihoox does not yet send or receive packets.
 Use `:gpu` to list display adapters. In QEMU, `:gpu test` fills and copies
 pixels through VirGL. With an [RX 9060 XT DRM context](docs/gpu.md#rx-9060-xt-in-qemu),
 `:gpu sdma` sends AMD SDMA 7.0 packets and verifies the result.
-The [standalone driver](docs/gpu.md#try-the-experimental-rx-9060-xt-driver) is experimental.
+On an RX 9060 XT booted from USB, run `:gpu probe` first. It checks the
+[experimental native driver](docs/gpu.md#try-the-experimental-rx-9060-xt-driver)
+without sending GPU commands.
 
 **To power off**, enter `:shutdown`, then `y` and Enter. An empty answer
 cancels. `:system` reports ACPI support. With a workspace disk, save
@@ -168,8 +170,9 @@ services. Use `std.thread`, `std.process` and
 `std.task` for concurrency. Dynamic linking, `fork`, pipes and networking
 are unavailable. The [NVMe driver](docs/nvme.md) targets a dedicated QEMU
 namespace. Hardware boots use RAM for guest files. Use trusted guest
-programs. An earlier USB build booted on a physical PC. Automatic
-checks cover QEMU. See the [hardware limits](docs/usb.md) before testing
+programs. A USB boot on a physical PC verified the
+[RX 9060 XT fill and copy](docs/gpu.md#try-the-experimental-rx-9060-xt-driver).
+Automated boot checks use QEMU. See the [hardware limits](docs/usb.md) before testing
 a different keyboard or relying on ACPI shutdown.
 
 [Apache License 2.0](LICENSE)

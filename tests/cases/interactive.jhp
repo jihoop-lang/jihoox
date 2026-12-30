@@ -468,7 +468,9 @@ fn replay(ctx: *Context, devices: media.Devices, script: Script, serial: str, vi
 fn graphics(ctx: *Context, vm: *Session, script: Script) -> bool {
     if !await_text(ctx, vm, "jihoox> ") || !contains(vm.log, "Framebuffer online") ||
         !contains(vm.log, "00:0b.0   1af4:1050 rev 01   virtio-gpu") ||
-        !serial(ctx, vm, [[":gpu bad\r", "Use :gpu, :gpu test or :gpu sdma.\njihoox> "]]) { return false }
+        !serial(ctx, vm, [
+            [":gpu bad\r", "Use :gpu, :gpu probe, :gpu test or :gpu sdma.\njihoox> "],
+            [":gpu p\t\r", "No native RX 9060 XT display.\njihoox> "]]) { return false }
     if script != AmdDrm && !serial(ctx, vm, [[":gpu sdma\r", "No RX 9060 XT DRM context.\njihoox> "]]) {
         return false
     }

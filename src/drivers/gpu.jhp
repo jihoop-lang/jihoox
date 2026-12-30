@@ -3,6 +3,7 @@
 // are accepted from a user program.
 import "../arch/x86_64/pci.jhp" as pci
 import "../arch/x86_64/pci_config.jhp" { GPU_SLOT }
+import "../arch/x86_64/mmio.jhp" as mmio
 import "../boot/info.jhp" { BootInfo }
 import "../kernel/log.jhp" { Log, write, hex_digits, number, pci_location }
 import "../memory/paging.jhp" as paging
@@ -92,7 +93,7 @@ pub fn init(g: *Graphics, space: *paging.Space, info: *BootInfo, devices: []i64,
         g.cards[i] = card
         g.count += 1
         // Boot only maps the register window. No accesses to AMD GPU
-        // registers or submissions until an explicit :gpu test.
+        // registers until :gpu probe or :gpu test. Only the latter submits.
         if card.id == navi.ID && card.revision == navi.REVISION && g.regs == null {
             g.amd = navi.probe(bdf, &info.screen, pci.read)
             if space.video == null { g.pio.reason = "no firmware display surface" }
@@ -130,17 +131,64 @@ fn verified(log: *Log, backend: str, pixels: i64, row: []u32) {
     fb.swatch(&log.console, backend, row)
 }
 
+// One short line per sampled HUBP so a single photo captures the decision.
+fn scanout(log: *Log, t: *navi.Target) {
+    if t.checked == 0 { return }
+    write(log, "GOP   GPU 0x")
+    hex_digits(log, t.expected, 12)
+    write(log, "   pitch ")
+    number(log, t.pitch)
+    write(log, " px\n")
+    for i, p in t.pipes {
+        if i >= t.checked { break }
+        write(log, "HUBP")
+        number(log, i)
+        if p.field == "" { write(log, "   match\n"); break }
+        write(log, "   ")
+        write(log, p.field)
+        write(log, "   @")
+        hex_digits(log, p.offset, 4)
+        write(log, "   raw ")
+        hex_digits(log, p.raw, 8)
+        write(log, "   mask ")
+        hex_digits(log, p.mask, 8)
+        write(log, "   want ")
+        hex_digits(log, p.want, 8)
+        write(log, "\n")
+    }
+}
+
+fn details(log: *Log, e: *lsdma.Engine) {
+    write(log, e.reason)
+    write(log, "   commands ")
+    number(log, e.submitted)
+    if e.status_read {
+        write(log, "   status 0x")
+        hex_digits(log, e.status, 8)
+    }
+    write(log, "\n")
+    scanout(log, &e.scanout)
+}
+
+pub fn probe(g: *Graphics, log: *Log) {
+    if g.pio.disabled { write(log, "LSDMA disabled after a failed GPU test.\n"); return }
+    if g.regs == null {
+        if g.pio.reason == "" { write(log, "No native RX 9060 XT display.\n") }
+        else { write(log, g.pio.reason); write(log, "\n") }
+        return
+    }
+    var sample = zeroed(lsdma.Engine)
+    let ready = lsdma.probe(&sample, &g.amd, g.pixels, g.tick, fn(offset) => mmio.read(g.regs + offset))
+    write(log, if ready { "LSDMA probe ready" } else { "LSDMA probe skipped   " })
+    details(log, &sample)
+}
+
 pub fn test(g: *Graphics, log: *Log) -> bool {
     if g.regs != null {
         if g.pio.disabled { write(log, "LSDMA disabled after a failed GPU test.\n"); return false }
         if !lsdma.test(&g.pio, &g.amd, g.regs, g.pixels, g.tick) {
             write(log, if g.pio.disabled { "LSDMA test failed   " } else { "LSDMA test skipped   " })
-            write(log, g.pio.reason)
-            write(log, "   commands ")
-            number(log, g.pio.submitted)
-            write(log, "   status 0x")
-            hex_digits(log, g.pio.status, 8)
-            write(log, "\n")
+            details(log, &g.pio)
             return false
         }
         verified(log, "LSDMA 7.0", lsdma.PIXELS, g.pio.row[..])

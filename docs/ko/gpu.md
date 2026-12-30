@@ -113,18 +113,61 @@ jihoox> :gpu sdma
 
 ## RX 9060 XT 직접 제어 실험하기
 
-**직접 제어 경로는 모의 레지스터로만 검증했습니다.** Radeon에 모니터를
-연결한 [실험용 PC](usb.md)로 부팅하세요. `:gpu`에서 `1002:7590 rev c0`과
-`LSDMA 7.0 candidate`를 확인합니다. 부팅 시 Jihoox는 AMD 레지스터를 건드리지
-않습니다. `:gpu test`를 입력해야 검사를 시작합니다. 성공하면
-`[ok] LSDMA 7.0 fill + copy`와 128픽셀을 검증했다는 문구가 나옵니다.
+**Jihoox가 실제 RX 9060 XT에서 채우기와 복사를 검증했습니다.**
+[USB로 부팅](usb.md)한 PC에서 그래픽카드의 PCI 주소는 `03:00.0`,
+장치 ID와 리비전은 `1002:7590 rev c0`이었습니다. 첫 시도에서는 화면 검사
+단계에서 멈췄습니다. 검사 방식을 수정한 뒤 HUBP0이 펌웨어 프레임버퍼와
+일치했고 LSDMA 7.0 검사를 통과했습니다.
+
+```text
+jihoox> :gpu probe
+LSDMA probe ready   commands 0   status 0x90000000
+GOP   GPU 0x008000000000   pitch 2560 px
+HUBP0   match
+jihoox> :gpu test
+[ok] LSDMA 7.0 fill + copy   128 pixels verified   #80baff #58e4c4
+```
+
+`commands 0`은 읽기 전용 진단 결과입니다. 이어서 실행한 `:gpu test`는
+채우기 두 번과 복사 한 번을 요청하고 결과를 검증한 뒤 원래 픽셀을 복구했습니다.
+화면 위의 파랑·민트·파랑 띠는 검증한 결과를 확대한 모습입니다.
+실기에서 확인한 범위는 이 카드 한 장과 해당 화면 구성입니다.
+
+다시 검사하려면 모니터를 Radeon에 연결하고 다음 순서로 진행하세요.
+
+1. `:gpu`를 실행하고 `1002:7590 rev c0`과 `LSDMA 7.0 candidate`를 찾습니다.
+   부팅과 장치 목록 조회는 AMD 제어 레지스터를 건드리지 않습니다.
+2. `:gpu probe`로 화면 설정을 읽습니다. 화면이 일치할 때만 LSDMA 엔진의
+   상태를 읽으며 GPU 명령은 보내지 않습니다. `skipped`가 나오면 GOP와
+   HUBP 줄이 모두 보이도록 결과를 촬영하세요.
+3. `LSDMA probe ready`가 나오면 `:gpu test`로 채우기와 복사를 요청합니다.
+   이때 하드웨어 상태를 다시 확인합니다. 성공하면
+   `[ok] LSDMA 7.0 fill + copy`와 128픽셀을 검증했다는 문구가 나옵니다.
+
+아래 모의 검사에서는 펌웨어가 지정한 한 줄의 길이인 2560픽셀과 출력 경로에
+설정된 2048픽셀이 다릅니다. 피치 레지스터에는 픽셀 수에서 1을 뺀 값이 들어갑니다.
+
+```text
+GOP   GPU 0x008000000000   pitch 2560 px
+HUBP0   pitch   @eb1c   raw 000007ff   mask 0000ffff   want 000009ff
+```
+
+HUBP 줄마다 해당 출력 경로에서 처음으로 맞지 않은 항목이 나옵니다.
+숫자는 순서대로 BAR5 기준 바이트 위치, 레지스터 원본 값, 검사할 비트의
+마스크, 마스크를 적용한 뒤의 기대값이며 모두 16진수입니다. 레지스터에
+접근할 수 없을 때는 `ffffffff`가 나올 수 있습니다. `status`가 없으면
+엔진 상태를 읽기 전에 멈춘 것입니다. `:gpu test`도 검사를 건너뛸 때
+같은 정보를 표시합니다.
 
 - [Navi 44 검사](../../src/drivers/amdgpu/navi44.jhp)는 펌웨어 프레임버퍼
   전체가 BAR0의 첫 256MiB에 있고 BAR5가 할당돼 있는지 확인합니다. 메모리
   컨트롤러, CPU가 접근하는 영역과 실제 출력 중인 화면이
   [GPU VMID 0](https://docs.kernel.org/gpu/amdgpu/driver-core.html#amdgpu-virtual-memory)에서
-  같은 선형 비압축 32비트 픽셀 영역을 가리켜야 합니다. 조건이 맞지 않으면
-  명령을 보내지 않고 이유를 표시합니다.
+  같은 선형 비압축 32비트 픽셀 영역을 가리켜야 합니다.
+  [DCN401 드라이버](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/display/dc/hubp/dcn401/dcn401_hubp.c)의
+  [화면 전환 검사](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/display/dc/hubp/dcn20/dcn20_hubp.c)를
+  따라 설정된 주소와 `EARLIEST_INUSE`를 펌웨어 화면 주소와 대조합니다.
+  화면 전환이 대기 중이면 명령을 보내지 않습니다.
 - [LSDMA 드라이버](../../src/drivers/amdgpu/lsdma.jhp)는
   [AMD의 PIO 절차](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/lsdma_v7_0.c)에 따라
   첫 줄의 64~191번 픽셀에 256바이트 채우기 두 번과 128바이트 복사 한 번을

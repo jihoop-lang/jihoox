@@ -163,9 +163,10 @@ fn command(k: *Kernel, w: *Workspace, cmd: commands.Command) {
     if commands.file_arg(name) { file_command(k, w, name, cmd.arg); return }
     if name == ":gpu" {
         if cmd.arg == "" { gpu.report(&k.graphics, log) }
+        else if cmd.arg == "probe" { gpu.probe(&k.graphics, log) }
         else if cmd.arg == "test" { w.overview = gpu.test(&k.graphics, log) }
         else if cmd.arg == "sdma" { w.overview = gpu.test_sdma(&k.graphics, log) }
-        else { problem(log, "Use :gpu, :gpu test or :gpu sdma.\n") }
+        else { problem(log, "Use :gpu, :gpu probe, :gpu test or :gpu sdma.\n") }
         return
     }
     if name == ":link" {

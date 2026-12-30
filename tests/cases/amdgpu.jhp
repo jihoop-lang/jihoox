@@ -56,8 +56,9 @@ fn registers(offset: i64) -> i64 {
     if offset == 0xea94 { return 8 }
     if offset == 0xead4 { return 1 }
     if offset == 0xeb1c { return 2047 }
-    if offset == 0xeb28 || offset == 0xeb60 { return 0x01000000 }
-    if offset == 0xeb2c || offset == 0xeb64 { return 0x80 }
+    // DCN401 samples EARLIEST_INUSE. Leave the other INUSE pair clear.
+    if offset == 0xeb28 || offset == 0xeb70 { return 0x01000000 }
+    if offset == 0xeb2c || offset == 0xeb74 { return 0x80 }
     if offset == 0x451e8 { return 0x90000000 }
     0
 }
@@ -73,6 +74,8 @@ pub fn test_scanout() {
             })
         expect_equal(scanout.address, 0x8001000000)
         expect_equal(scanout.reason, "")
+        expect_equal(scanout.checked, pipe + 1)
+        expect_equal(scanout.pipes[pipe].field, "")
     }
     for row in [[0x378c, 0], [0x378c, 0xffffffff], [0x3880, 1], [0x3794, 1], [0x3794, 0x80000000],
         [0x3d80, 0x80000001], [0x3d84, 0x10], [0x3d84, 0x100], [0x3d88, 1],
@@ -81,7 +84,8 @@ pub fn test_scanout() {
         [0xd504, 0x80000000], [0xd504, 0xffffffff], [0xead4, 0], [0xead4, 0xffffffff],
         [0xea94, 3], [0xea94, 0x108], [0xea94, 0x808], [0xea9c, 1],
         [0xeb24, 2], [0xeb1c, 1919], [0xeb28, 0], [0xeb2c, 0xf8], [0xeb48, 1],
-        [0xeb48, 2], [0xeb60, 0], [0xeb64, 0x10000080]] {
+        [0xeb48, 2], [0xeb4c, 1], [0xeb4c, 0x100], [0xeb4c, 0x200], [0xeb4c, 0x10000],
+        [0xeb70, 0], [0xeb74, 0x81], [0xeb74, 0x10000080]] {
         let scanout = navi.target(&a, fn(offset) => {
                 if offset == row[0] { return row[1] }
                 registers(offset)
@@ -98,6 +102,61 @@ pub fn test_scanout() {
     expect_equal(asleep.address, 0)
 }
 
+// The USB run matched HUBP0 at GPU address 0x008000000000, pitch 2560.
+// Model the remaining DCN fields and use the PC's saved EFI geometry.
+fn usb_screen() -> Screen {
+    Screen { base: 0xf800000000 as *u32, width: 2560, height: 1440, stride: 2560,
+        size: 14745600, bgr: true }
+}
+
+fn usb_registers(offset: i64) -> i64 {
+    expect(offset != 0xeb60 && offset != 0xeb64)
+    if offset == 0xeb1c { return 2559 }
+    if offset == 0xeb28 || offset == 0xeb70 { return 0 }
+    if offset == 0xea9c { return 0x80 } // 2D with linear swizzle
+    if offset == 0xeb4c { return 2 } // immediate flip mode, no flip pending
+    registers(offset)
+}
+
+// Probe a 2560x1440 GOP at BAR0 and report each rejected HUBP without submitting.
+pub fn test_probe() {
+    var s = usb_screen()
+    var a = navi.probe(0x300, &s, config)
+    var e = zeroed(dma.Engine)
+    var row = zeroed([256]u32)
+    expect(dma.probe(&e, &a, &row[0], 100000, usb_registers))
+    expect_equal(e.scanout.address, 0x8000000000)
+    expect_equal(e.scanout.pitch, 2560)
+    expect_equal(e.scanout.checked, 1)
+    expect(e.status_read && e.status == 0x90000000)
+    expect(e.submitted == 0 && e.passes == 0 && !e.disabled)
+    expect(row == zeroed([256]u32))
+
+    // A new probe must discard the previous address and PIO status. Stop
+    // before reading a gated pipe, a disabled clock or the PIO engine.
+    expect(!dma.probe(&e, &a, &row[0], 100000, fn(offset) => {
+                expect(offset != 0x451e8)
+                if offset == 0xd50c { return 0x80000000 }
+                if offset == 0xd51c { return 0xffffffff }
+                if offset >= 0xea94 + 0x370 && offset < 0x10000 {
+                    expect_equal(offset, 0xead4 + 2 * 0x370)
+                    return 0
+                }
+                registers(offset)
+            }))
+    expect_equal(e.reason, "no matching active display surface")
+    expect_equal(e.scanout.expected, 0x8000000000)
+    expect_equal(e.scanout.address, 0)
+    expect_equal(e.scanout.checked, 4)
+    let p = e.scanout.pipes[0]
+    expect_equal(p.field, "pitch")
+    expect(p.offset == 0xeb1c && p.raw == 2047 && p.mask == 0xffff && p.want == 2559)
+    expect_equal(e.scanout.pipes[1].field, "power")
+    expect_equal(e.scanout.pipes[2].field, "clock")
+    expect_equal(e.scanout.pipes[3].raw, 0xffffffff)
+    expect(!e.status_read && e.submitted == 0 && !e.disabled)
+}
+
 struct Device {
     row: [256]u32
     writes: i64
@@ -107,11 +166,25 @@ struct Device {
     busy: bool
     now: i64
     fault: i64
+    flips: i64
+    status_reads: i64
 }
 
 fn read(d: *Device, offset: i64) -> i64 {
     if offset == 0x69550 && d.fault == 1 { return 0 }
+    if offset == 0xeb4c {
+        d.flips += 1
+        if d.fault == 10 && d.flips == 2 { return 0x100 }
+    }
+    if d.fault == 11 {
+        if offset == 0xeb60 { return 0x01000000 }
+        if offset == 0xeb64 { return 0x80 }
+        if offset == 0xeb70 { return 0x02000000 }
+    }
+    if d.fault == 12 && offset == 0xeb74 { return 0x10000080 }
     if offset != 0x451e8 { return registers(offset) }
+    d.status_reads += 1
+    if d.fault == 13 && d.status_reads == 2 { return 0x10000000 }
     if d.fault == 2 { return 0x10000000 }
     if d.commands > 0 {
         if d.fault == 3 { return 0xffffffff }
@@ -122,7 +195,7 @@ fn read(d: *Device, offset: i64) -> i64 {
     0x90000000
 }
 
-fn write(d: *Device, reg: i64, data: i64) {
+fn write(d: *Device, base_low: i64, reg: i64, data: i64) {
     let at = d.writes
     let order = [0x451d4, 0x451c8, 0x451cc, 0x451d8, 0x451d0,
         0x451d4, 0x451c8, 0x451cc, 0x451d8, 0x451d0,
@@ -134,13 +207,13 @@ fn write(d: *Device, reg: i64, data: i64) {
     if reg == 0x451c8 { d.low = data }
     if reg == 0x451cc || reg == 0x451c4 { expect_equal(data, 0x80) }
     if reg == 0x451d8 { expect_equal(data, 0) }
-    if reg == 0x451c0 { expect_equal(data, 0x01000100) }
+    if reg == 0x451c0 { expect_equal(data, base_low + 0x100) }
     if reg != 0x451d0 { return }
     d.commands += 1
     d.busy = true
     if d.commands < 3 {
         expect_equal(data, 0x80000100)
-        expect_equal(d.low, 0x01000000 + d.commands * 256)
+        expect_equal(d.low, base_low + d.commands * 256)
         let start = d.commands * 64
         if d.fault != 7 {
             for i in start..start + 64 {
@@ -149,7 +222,7 @@ fn write(d: *Device, reg: i64, data: i64) {
         }
     } else {
         expect_equal(data, 128)
-        expect_equal(d.low, 0x01000240)
+        expect_equal(d.low, base_low + 0x240)
         if d.fault != 8 {
             for i in 0..32 { d.row[144 + i] = d.row[64 + i] }
         }
@@ -162,10 +235,33 @@ fn run(e: *dma.Engine, d: *Device, bgr: bool, tick: i64) -> bool {
     s.bgr = bgr
     var a = navi.probe(0x300, &s, config)
     dma.exercise(e, &a, &d.row[0], tick, fn(offset) => read(d, offset),
-        fn(offset, value) => write(d, offset, value), fn() => {
+        fn(offset, value) => write(d, 0x01000000, offset, value), fn() => {
             if d.fault != 6 { d.now += 10000 }
             d.now
         })
+}
+
+// Replay the USB run with a zero low address and verify the colors and restoration.
+pub fn test_usb_surface() {
+    var s = usb_screen()
+    var a = navi.probe(0x300, &s, config)
+    var e = zeroed(dma.Engine)
+    var d = zeroed(Device)
+    for i in 0..d.row.len { d.row[i] = (i + 1) as u32 }
+    let original = d.row
+    let device = &d
+    let ok = dma.exercise(&e, &a, &d.row[0], 100000, fn(offset) => {
+            if offset == 0x451e8 { return read(device, offset) }
+            usb_registers(offset)
+        }, fn(offset, value) => write(device, 0, offset, value), fn() => device.now)
+    expect(ok && e.passes == 1 && e.submitted == 3 && d.commands == 3)
+    expect_equal(e.scanout.address, 0x8000000000)
+    expect(e.scanout.pitch == 2560 && e.scanout.checked == 1)
+    expect(e.status == 0x90000000 && d.row == original)
+    expect_equal(dma.PIXELS, 128)
+    for i, pixel in e.row {
+        expect_equal(pixel, if i >= 16 && i < 48 { 0xff58e4c4u32 } else { 0xff80baffu32 })
+    }
 }
 
 // Two 256-byte fills and one 128-byte copy must verify and restore the entire row.
@@ -208,6 +304,32 @@ pub fn test_skip() {
     expect(!run(&e, &d, true, 100000))
     expect_equal(e.reason, "unreadable display surface")
     expect_equal(d.writes, 0)
+}
+
+// Refuse every write on a mid-sample flip, stale address, foreign VMID or late busy engine.
+pub fn test_unstable() {
+    var e = zeroed(dma.Engine)
+    for fault in 10..14 {
+        var d = zeroed(Device)
+        d.fault = fault
+        expect(!run(&e, &d, true, 100000))
+        expect(d.writes == 0 && d.commands == 0 && e.submitted == 0)
+        expect(d.row == zeroed([256]u32) && !e.disabled)
+        if fault == 13 {
+            expect_equal(e.reason, "PIO is not idle")
+            expect(e.status_read && d.status_reads == 2 && e.status == 0x10000000)
+        } else {
+            expect(!e.status_read && d.status_reads == 0)
+            expect_equal(e.scanout.address, 0)
+            let p = e.scanout.pipes[0]
+            if fault == 10 { expect(p.field == "flip" && p.raw == 0x100 && d.flips == 2) }
+            if fault == 11 { expect(p.field == "in use lo" && p.raw == 0x02000000) }
+            if fault == 12 { expect(p.field == "in use hi" && p.raw == 0x10000080) }
+        }
+    }
+    var d = zeroed(Device)
+    expect(run(&e, &d, true, 100000))
+    expect(e.submitted == 3 && e.passes == 1 && e.reason == "")
 }
 
 // Stop on lost MMIO, hardware errors, a stalled timer, a no-op or a damaged guard.

@@ -29,6 +29,8 @@ pub struct Engine {
     passes: i64
     disabled: bool
     reason: str
+    scanout: navi.Target
+    status_read: bool
     status: i64
     submitted: i64
     row: [WIDTH]u32
@@ -91,15 +93,34 @@ fn matches(pixels: *u32, saved: []u32, c: pattern.Colors, step: i64) -> bool {
     true
 }
 
-pub fn exercise(e: *Engine, a: *navi.Aperture, pixels: *u32, tick: i64,
-    comptime read: fn(i64) -> i64, comptime write: fn(i64, i64), comptime clock: fn() -> i64) -> bool {
+fn idle(e: *Engine, comptime read: fn(i64) -> i64) -> bool {
+    e.status = read(STATUS)
+    e.status_read = true
+    if e.status == CLEAN { return true }
+    e.reason = "PIO is not idle"
+    false
+}
+
+// This path has no write callback. The console probes into a temporary
+// Engine. An actual test always takes a fresh sample and checks idle
+// again after saving pixels, immediately before each command.
+pub fn probe(e: *Engine, a: *navi.Aperture, pixels: *u32, tick: i64, comptime read: fn(i64) -> i64) -> bool {
     if e.disabled { return false }
     e.submitted = 0
     e.status = 0
+    e.status_read = false
+    e.scanout = zeroed(navi.Target)
     if pixels == null || !timer.valid_tick(tick) { e.reason = "display or clock unavailable"; return false }
-    let scanout = navi.target(a, read)
-    if scanout.address == 0 { e.reason = scanout.reason; return false }
-    let source = scanout.address + FIRST * 4
+    e.scanout = navi.target(a, read)
+    if e.scanout.address == 0 { e.reason = e.scanout.reason; return false }
+    e.reason = ""
+    idle(e, read)
+}
+
+pub fn exercise(e: *Engine, a: *navi.Aperture, pixels: *u32, tick: i64,
+    comptime read: fn(i64) -> i64, comptime write: fn(i64, i64), comptime clock: fn() -> i64) -> bool {
+    if !probe(e, a, pixels, tick, read) { return false }
+    let source = e.scanout.address + FIRST * 4
     let rgb = pattern.colors(e.passes)
     let c = pattern.Colors { edge: pixel(a.bgr, rgb.edge), center: pixel(a.bgr, rgb.center) }
     var saved = zeroed([SAVED]u32)
@@ -113,10 +134,8 @@ pub fn exercise(e: *Engine, a: *navi.Aperture, pixels: *u32, tick: i64,
         e.reason = "inconclusive initial pixels"
         return false
     }
-    e.reason = ""
     for step in 0..3 {
-        e.status = read(STATUS)
-        if e.status != CLEAN { e.reason = "PIO is not idle"; break }
+        if !idle(e, read) { break }
         issue(e, source, source + BYTES, c, step, write)
         if !complete(e, tick, read, clock) { break }
         if !matches(pixels, saved[..], c, step) { e.reason = "pixel mismatch"; break }

@@ -114,19 +114,58 @@ jihoox> :gpu sdma
 
 ## Try the experimental RX 9060 XT driver
 
-**Only the register model has exercised the native path so far.** Use
-a [test PC](usb.md) with a monitor on the Radeon. Check for
-`1002:7590 rev c0` and `LSDMA 7.0 candidate` in `:gpu`. Booting leaves
-AMD registers untouched. Run `:gpu test` explicitly to try the operation.
-A successful native test prints `[ok] LSDMA 7.0 fill + copy` and verifies
-128 pixels.
+After [booting from USB](usb.md), **Jihoox verified a fill and copy on
+a physical RX 9060 XT** (`1002:7590 rev c0` at `03:00.0`). The first
+attempt stopped at the display check. With the updated check, HUBP0
+matched the firmware framebuffer and the native LSDMA 7.0 test passed.
+
+```text
+jihoox> :gpu probe
+LSDMA probe ready   commands 0   status 0x90000000
+GOP   GPU 0x008000000000   pitch 2560 px
+HUBP0   match
+jihoox> :gpu test
+[ok] LSDMA 7.0 fill + copy   128 pixels verified   #80baff #58e4c4
+```
+
+`commands 0` belongs to the read-only probe. The test then sent two fills
+and one copy, verified the result and restored the saved pixels. The blue
+and mint strip shows an enlarged preview of the result.
+This run covers one card and one display configuration.
+
+To repeat the test, connect the monitor to the Radeon.
+
+1. Run `:gpu` and look for `1002:7590 rev c0` and `LSDMA 7.0 candidate`.
+   Boot and device listing leave AMD control registers untouched.
+2. Run `:gpu probe`. This reads the display configuration and, only on
+   a match, the LSDMA status. It submits no commands. If it skips, save
+   the full output, including the GOP and HUBP lines.
+3. After `LSDMA probe ready`, run `:gpu test` to request a fill and copy.
+   It checks the hardware again. A successful run prints
+   `[ok] LSDMA 7.0 fill + copy` and verifies 128 pixels.
+
+For example, this simulated pipe has a pitch of 2048 pixels while the
+firmware framebuffer needs 2560. The pitch register stores pixels minus one.
+
+```text
+GOP   GPU 0x008000000000   pitch 2560 px
+HUBP0   pitch   @eb1c   raw 000007ff   mask 0000ffff   want 000009ff
+```
+
+Each rejected display pipe shows the first failing field, BAR5 byte offset,
+register value, mask and expected masked value in hex. An inaccessible
+register can read as `ffffffff`. A missing `status` means the engine was
+never sampled. The same details appear on a skipped test.
 
 - [Navi 44 checks](../src/drivers/amdgpu/navi44.jhp) require the complete
   firmware framebuffer in the first 256 MiB of BAR0 and an assigned BAR5.
   The memory controller, host aperture and active display pipe must agree
   on a linear, uncompressed 32-bit surface in
   [GPU VMID 0](https://docs.kernel.org/gpu/amdgpu/driver-core.html#amdgpu-virtual-memory).
-  If any check fails, record the skip reason. No command is submitted.
+  Following [DCN401](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/display/dc/hubp/dcn401/dcn401_hubp.c)
+  and its [flip check](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/display/dc/hubp/dcn20/dcn20_hubp.c),
+  Jihoox compares the programmed address and `EARLIEST_INUSE` with the
+  firmware surface and rejects a pending flip.
 - The [LSDMA driver](../src/drivers/amdgpu/lsdma.jhp) uses the
   [AMD programmed-I/O sequence](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/lsdma_v7_0.c).
   Two 256-byte fills and one 128-byte copy touch pixels 64–191 of the

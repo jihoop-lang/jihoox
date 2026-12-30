@@ -42,32 +42,66 @@ pub fn probe(bdf: i64, screen: *Screen, comptime read: fn(i64, i64) -> i64) -> A
     Aperture { registers, offset, span, pitch, bgr: screen.bgr }
 }
 
-pub struct Target { address: i64, reason: str }
+// Keep the first rejected register per pipe. Reporting a skip must never
+// re-read the hardware or touch a block whose power domain is off.
+pub struct PipeCheck {
+    field: str
+    offset: i64
+    raw: i64
+    mask: i64
+    want: i64
+}
 
-fn skip(reason: str) -> Target { Target { address: 0, reason } }
+pub struct Target {
+    address: i64 // Only set after a match. expected is diagnostic only.
+    reason: str
+    expected: i64
+    pitch: i64
+    checked: i64
+    pipes: [4]PipeCheck
+}
 
-// The active display pipe must use this exact linear, uncompressed
-// VMID 0 surface. Require both the programmed and in-use addresses, so
-// we cannot accept a pending flip, a blank pipe or an unrelated GPU.
-fn active(address: i64, pitch: i64, comptime read: fn(i64) -> i64) -> bool {
-    for pipe in 0..4 {
-        // Avoid touching registers of a power-gated HUBP.
-        if (read(0xd504 + pipe * 8) & 0xc0000000) != 0 { continue }
-        let step = 0x370 * pipe
-        let clock = read(step + 0xead4)
-        if clock == 0xffffffff || (clock & 1) == 0 { continue }
-        if (read(step + 0xead0) & 0xd) != 0 { continue } // blank or reset
-        if (read(step + 0xea94) & 0xf7f) != 8 { continue } // native 8888, no rotation or extra plane
-        if (read(step + 0xea9c) & 7) != 0 { continue } // tiled
-        if (read(step + 0xeb1c) & 0xffff) != pitch - 1 { continue }
-        if (read(step + 0xeb24) & 15) != 0 { continue } // VMID
-        if (read(step + 0xeb48) & 3) != 0 { continue } // protected or compressed
-        let low = address & 0xffffffff
-        let high = address >> 32
-        if read(step + 0xeb28) == low && read(step + 0xeb2c) == high &&
-            read(step + 0xeb60) == low && read(step + 0xeb64) == high { return true }
-    }
+fn skip(reason: str) -> Target {
+    var t = zeroed(Target)
+    t.reason = reason
+    t
+}
+
+fn check(p: *PipeCheck, field: str, offset: i64, mask: i64, want: i64,
+    comptime read: fn(i64) -> i64) -> bool {
+    let raw = read(offset)
+    if raw != 0xffffffff && (raw & mask) == want { return true }
+    *p = PipeCheck { field, offset, raw, mask, want }
     false
+}
+
+// DCN 4.1 register definitions, DMU segment 2 at dword 0x34c0.
+// The DCN401 HUBP uses hubp2_is_flip_pending in Linux. Pair the pending
+// bit with EARLIEST_INUSE (0x061c/0x061d), not INUSE (0x0618/0x0619).
+// A locked update or a stereo flip could also change the displayed plane.
+const FLIP_UNSTABLE = 0x10000 | 0x200 | 0x100 | 1
+
+fn active(p: *PipeCheck, pipe: i64, address: i64, pitch: i64, comptime read: fn(i64) -> i64) -> bool {
+    if !check(p, "power", 0xd504 + pipe * 8, 0xc0000000, 0, read) { return false }
+    let step = 0x370 * pipe
+    let low = address & 0xffffffff
+    let high = address >> 32
+    // Stop at the first failure, in particular before sampling a gated HUBP.
+    // PITCH counts pixels minus one. The top nibble of EARLIEST_INUSE_HIGH
+    // is the active VMID and must agree with the programmed VMID of zero.
+    check(p, "clock", step + 0xead4, 1, 1, read) &&
+        check(p, "blank/reset", step + 0xead0, 0xd, 0, read) &&
+        check(p, "flip", step + 0xeb4c, FLIP_UNSTABLE, 0, read) &&
+        check(p, "format", step + 0xea94, 0xf7f, 8, read) &&
+        check(p, "tiling", step + 0xea9c, 7, 0, read) &&
+        check(p, "pitch", step + 0xeb1c, 0xffff, pitch - 1, read) &&
+        check(p, "VMID", step + 0xeb24, 15, 0, read) &&
+        check(p, "TMZ/DCC", step + 0xeb48, 3, 0, read) &&
+        check(p, "primary lo", step + 0xeb28, 0xffffffff, low, read) &&
+        check(p, "primary hi", step + 0xeb2c, 0xffff, high, read) &&
+        check(p, "in use lo", step + 0xeb70, 0xffffffff, low, read) &&
+        check(p, "in use hi", step + 0xeb74, 0xf000ffff, high, read) &&
+        check(p, "flip", step + 0xeb4c, FLIP_UNSTABLE, 0, read)
 }
 
 // VMID 0 addresses inside the local framebuffer aperture are direct.
@@ -95,7 +129,16 @@ pub fn target(a: *Aperture, comptime read: fn(i64) -> i64) -> Target {
     if high > 255 || (read(0x3d84) & 0xf30) != 0 || ((high << 40) | (low << 8)) != base << 24 {
         return skip("HDP and MMHUB disagree")
     }
-    let address = (base << 24) + a.offset
-    if !active(address, a.pitch, read) { return skip("no matching active display surface") }
-    Target { address, reason: "" }
+    var t = zeroed(Target)
+    t.expected = (base << 24) + a.offset
+    t.pitch = a.pitch
+    for pipe in 0..t.pipes.len {
+        t.checked += 1
+        if active(&t.pipes[pipe], pipe, t.expected, a.pitch, read) {
+            t.address = t.expected
+            return t
+        }
+    }
+    t.reason = "no matching active display surface"
+    t
 }
