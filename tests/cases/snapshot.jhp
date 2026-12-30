@@ -1,5 +1,6 @@
 import std.testing { expect, expect_equal, fail }
-import std.build { Context }
+import std.build { Context, cd, mkdir, write, read }
+import "../../tools/work.jhp" as work
 import std.arena { alloc_slice, alloc }
 import std.bytes { copy_into }
 import std.slice { clone }
@@ -198,4 +199,28 @@ pub fn test_rejection(ctx: *Context) {
     if large < 0 || large > storage.len { fail("bad size") }
     expect(!fs.restore_work(disk, storage[..large], 2))
     expect(fs.restore_work(disk, "", 0))
+}
+
+// The host can recover either complete generation without modifying the disk.
+// Ordinary files, binary programs, spaces and empty directories survive.
+pub fn test_extract(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "out")
+    var disk = zeroed(Disk)
+    var dev = storage(ctx, &disk)
+    var scratch = zeroed([512]u8)
+    var state = snap.open(&dev, scratch[..])
+    expect_equal(snap.before(&dev, scratch[..], state.generation).generation, 0)
+    for text in ["old\0data", "new\0data"] {
+        var w = payload(scratch[..], text)
+        expect(snap.append(&w, "/empty", OS_DIRECTORY | 0o700, ""))
+        expect(snap.save(&dev, &state, &w))
+    }
+    write(ctx, work.IMAGE, str(disk.data))
+    work.extract(ctx, work.IMAGE, false)
+    work.extract(ctx, work.IMAGE, true)
+    expect_equal(read(ctx, "out/work-3/src/a b"), "new\0data")
+    expect_equal(read(ctx, "out/work-2/src/a b"), "old\0data")
+    write(ctx, "out/work-3/empty/check", "present")
+    expect(read(ctx, work.IMAGE) == str(disk.data))
 }

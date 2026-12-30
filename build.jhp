@@ -1,3 +1,4 @@
+import std.io { fatal }
 import std.build { Context, publish, run }
 import "tools/media.jhp" as media
 import "tools/work.jhp" as work
@@ -34,4 +35,13 @@ pub fn studio(ctx: *Context) {
     work.prepare(ctx, work.IMAGE)
     println("Use :sync to save /work to out/work.img")
     run(ctx, media.studio(ctx, "out/studio", work.IMAGE, ctx.args))
+}
+
+// Recover a saved workspace into a fresh directory without launching QEMU.
+pub fn extract(ctx: *Context) {
+    let args = ctx.args
+    if args.len > 1 || (args.len == 1 && args[0] != "previous") {
+        fatal("use jihoop build extract [-- previous]")
+    }
+    work.extract(ctx, work.IMAGE, args.len == 1)
 }

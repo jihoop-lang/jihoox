@@ -1,11 +1,14 @@
 // The working disk is never part of the replaceable boot tree. Create it
 // exclusively and refuse to repurpose unrelated files or links.
-import std.build { Context }
-import std.arena { alloc_slice }
+import std.build { Context, write }
+import std.bytes { copy_into }
+import std.slice { clone }
+import std.arena { alloc_slice, alloc }
 import std.string { to_c, view }
 import std.file as file
 import std.io { fatal }
-import libjihoop.platform { os_file_info, OS_REGULAR }
+import libjihoop.platform { os_file_info, os_mkdir, OS_REGULAR, OS_DIRECTORY }
+import "../src/fs/ramfs.jhp" as fs
 import "../src/fs/snapshot.jhp" as snap
 
 pub const IMAGE: str = "out/work.img"
@@ -20,6 +23,12 @@ pub fn prepare(ctx: *Context, name: str) {
         }
         return
     }
+    load(ctx, name);
+}
+
+fn load(ctx: *Context, name: str) -> str {
+    let path = to_c(ctx.mem, name)
+    let info = os_file_info(path, false)
     if info.status != 0 || info.kind != OS_REGULAR || info.links != 1 || info.size != snap.SIZE {
         fatal("expected a private 8 MiB Jihoox workspace image")
     }
@@ -27,4 +36,57 @@ pub fn prepare(ctx: *Context, name: str) {
     if data == null || data.len != snap.SIZE || !snap.identified(view(data)) {
         fatal("unrecognized Jihoox workspace image")
     }
+    str(view(data))
+}
+
+struct Image { data: str }
+
+fn read_sectors(context: *u8, writing: bool, sector: i64, out: [var]u8) -> bool {
+    let image = context as *Image
+    let data = image.data
+    if writing || sector < 0 || sector >= snap.SIZE / snap.SECTOR { return false }
+    let at = sector * snap.SECTOR
+    let end = at + out.len
+    at >= 0 && end >= at && end <= data.len && copy_into(out, data[at..end])
+}
+
+struct Export { ctx: *Context, path: str }
+
+fn emit(out: *Export, path: str, mode: i64, data: []u8) -> bool {
+    let ctx = out.ctx
+    let name = format(ctx.mem, f"{out.path}{path}")
+    if (mode & OS_DIRECTORY) != 0 { return os_mkdir(to_c(ctx.mem, name)) == 0 }
+    write(ctx, name, str(data))
+    true
+}
+
+// Validate the complete tree using the same importer as the kernel before
+// creating anything on the host. Export regular files as private data,
+// never carrying guest execute bits onto the host.
+pub fn extract(ctx: *Context, name: str, previous: bool) {
+    var image = Image { data: load(ctx, name) }
+    var dev = zeroed(snap.Device)
+    dev.context = &image as *u8
+    dev.transfer = read_sectors
+    let data = alloc_slice(u8, ctx.mem, snap.LIMIT)
+    var state = snap.open(&dev, data)
+    if state.generation == 0 { fatal("no intact workspace snapshot") }
+    if previous {
+        state = snap.before(&dev, data, state.generation)
+        if state.generation == 0 { fatal("no earlier workspace snapshot") }
+    }
+    let empty = clone(u8, ctx.mem, "JXFS\x01\0\0\0\0\0\0\0")
+    let bytes = 16 * 1024 * 1024
+    let volume = fs.mount(empty.data, empty.len, alloc(ctx.mem, bytes), bytes)
+    let n = state.bytes
+    if n < 0 || n > data.len || !fs.restore_work(volume, data[..n], state.count) {
+        fatal("invalid workspace directory tree")
+    }
+    let dest = format(ctx.mem, f"out/work-{state.generation}")
+    if os_mkdir(to_c(ctx.mem, dest)) != 0 {
+        fatal("cannot create extraction directory. Move any previous export first")
+    }
+    var out = Export { ctx, path: dest }
+    if !fs.visit(Export, volume, "/work", &out, emit) { fatal("incomplete workspace export") }
+    println("Extracted", state.count, "entries to", dest)
 }

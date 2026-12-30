@@ -108,6 +108,12 @@ fn rounded(n: i64) -> i64 { (n + SECTOR - 1) & -SECTOR }
 // Try the newest valid header first. A checksum mismatch may indicate a
 // torn write. A failed device read, by contrast, makes the disk unavailable.
 pub fn open(d: *Device, scratch: [var]u8) -> State {
+    before(d, scratch, 0x100000000)
+}
+
+// Host recovery can request a generation strictly older than the active
+// snapshot without changing any sectors in either bank.
+pub fn before(d: *Device, scratch: [var]u8, generation: i64) -> State {
     var block = zeroed([SECTOR]u8)
     if !d.transfer(d.context, false, 0, block[..]) || !identified(block[..]) { return zeroed(State) }
     var slots = zeroed([2]State)
@@ -122,7 +128,7 @@ pub fn open(d: *Device, scratch: [var]u8) -> State {
     let first = if slots[1].generation > slots[0].generation { 1 } else { 0 }
     for attempt in 0..2 {
         var candidate = slots[first ^ attempt]
-        if candidate.generation == 0 { continue }
+        if candidate.generation == 0 || candidate.generation >= generation { continue }
         let n = candidate.bytes
         let size = rounded(n)
         if n < 0 || n > scratch.len || size < n || size > scratch.len { return zeroed(State) }

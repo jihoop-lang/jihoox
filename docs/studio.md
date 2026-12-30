@@ -53,6 +53,15 @@ the session. Nothing in the saved tree runs automatically.
 cleaning `out/`. Use a trusted local image. The checksums detect damaged
 records and interrupted saves. They do not authenticate the contents.
 
+## Export to the host
+
+With QEMU stopped, run `jihoop build extract --offline` from the checkout.
+The newest intact snapshot appears in a fresh directory such as
+`out/work-3/`. To recover the preceding generation, run
+`jihoop build extract --offline -- previous`. Move a previous export first
+if its name already exists. The tool leaves the image unchanged and writes
+files without execute permissions. Copy important files outside `out/`.
+
 ## Recovery and format
 
 Only the studio boot archive asks for the
