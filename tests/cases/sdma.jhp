@@ -1,0 +1,258 @@
+import std.testing { expect, expect_equal }
+import std.bytes { copy_into }
+import "../../src/drivers/virtio_gpu/amd.jhp" as drm
+
+// Model the real response page, pixel page and read-only command page.
+// The fixture uses the wire values independently of the driver.
+type Fault = Healthy | TooLarge | BadRevision | Uncached | BadOffset | OtherGPU | BadPage |
+    OldDMA | AsyncError | MapDenied | OldSequence | OtherContext | Unfinished | NoPixels |
+    NoCopy | GuardWrite | ListWrite | UnmapFailed | NoDrm | WrongDriver | NewWire | ShortCaps |
+    NoRing | BadAlignment | BadTimeline | ShortReply | MovedReply | WrongRing | StrayRing
+
+struct Host {
+    memory: [3072]u32
+    calls: i64
+    jobs: i64
+    maps: i64
+    released: i64
+    seq: u32
+    fault: Fault
+}
+
+fn execute(h: *Host, w: [32]u32) {
+    expect_equal(h.maps, 3)
+    expect_equal(w[1], 3u32)
+    expect_equal(w[2] as i64, h.jobs + 1)
+    expect_equal(w[3], 0u32)
+    expect_equal(w[5], 5u32)
+    // Two chunks: two BO handles, then one 128-byte IB on DMA ring 0.
+    let payload: [20]u32 = [17, 2, 0, 5, 0x40006, 0, 0x80001, 16, 4, 0, 5, 0,
+        0, 0, 0x10001000, 0, 128, 2, 0, 0]
+    for i, value in payload { expect_equal(w[i + 12], value) }
+    let blue = 0xff80baffu32
+    let mint = 0xff58e4c4u32
+    let inside = if h.jobs == 0 { mint } else { blue }
+    let outside = if h.jobs == 0 { blue } else { mint }
+    let packets: [18]u32 = [
+        0x8000000b, 0x10000400, 0, inside, 255,
+        0x8000000b, 0x10000800, 0, outside, 255, 0,
+        1, 127, 0, 0x10000400, 0, 0x10000840, 0]
+    for i, word in packets { expect_equal(h.memory[2048 + i], word) }
+    for i in 18..32 { expect_equal(h.memory[2048 + i], 0u32) }
+    for i in 1024..2048 { expect_equal(h.memory[i], 0x5aa55aa5u32) }
+    h.jobs += 1
+    if h.fault == NoPixels { return }
+    for i in 0..64 {
+        h.memory[1280 + i] = inside
+        h.memory[1536 + i] = outside
+    }
+    if h.fault != NoCopy {
+        for i in 0..32 { h.memory[1552 + i] = h.memory[1280 + i] }
+    }
+    if h.fault == GuardWrite { h.memory[1600] = 1 }
+    if h.fault == ListWrite { h.memory[2048] = 1 }
+}
+
+fn command(h: *Host, w: [32]u32) {
+    expect_equal(w[6], w[9])
+    expect_equal(w[7], 0u32)
+    expect_equal(w[11], 0u32)
+    h.seq += 1
+    expect_equal(w[10], h.seq)
+    h.memory[0] = h.seq
+    if w[8] != 2 {
+        expect_equal(h.memory[23], 0xffffffffu32)
+        h.memory[23] = 0
+    }
+    if w[8] == 1 && w[15] == 0x16 {
+        expect_equal(h.memory[22], 184u32)
+        expect_equal(w[14], 176u32)
+        h.memory[24] = if h.fault == OtherGPU { 0x164e } else { 0x7590 }
+        h.memory[27] = 0xc0
+        h.memory[60] = 0x10000
+        h.memory[61] = 0
+        h.memory[62] = 0
+        h.memory[63] = 1
+        h.memory[64] = if h.fault == BadPage { 65536 } else { 4096 }
+        h.memory[66] = 4096
+        if h.fault == ShortReply { h.memory[22] = 16 }
+        if h.fault == MovedReply { h.memory[1] += 8 }
+    } else if w[8] == 1 && w[15] == 2 {
+        expect_equal(h.memory[22], 40u32)
+        h.memory[24] = 7
+        h.memory[25] = 0
+        h.memory[28] = 256
+        h.memory[29] = if h.fault == BadAlignment { 256 } else { 4 }
+        h.memory[30] = if w[16] == 1 { 7 } else { 1 }
+        if h.fault == NoRing { h.memory[30] = 2 }
+        if h.fault == BadTimeline { h.memory[30] = 0xff }
+        h.memory[31] = if h.fault == OldDMA { 0x60000 } else { 0x70000 }
+    } else if w[8] == 7 {
+        expect_equal(h.memory[22], 16u32)
+        if w[13] == 0 { h.memory[24] = 17 }
+        else { expect_equal(w[12], 17u32); expect_equal(w[13], 1u32) }
+    } else if w[8] == 2 {
+        expect_equal(w[9], 56u32)
+        expect_equal(w[14], 4096u32)
+        expect_equal(w[18], 2u32)
+        if h.fault == AsyncError { h.memory[2] = 1 }
+    } else if w[8] == 3 {
+        expect_equal(w[9], 64u32)
+        expect_equal(w[14], 4096u32)
+        let ib = w[22] == 5
+        expect(ib || w[22] == 4)
+        expect_equal(w[12], if ib { 0x10001000u32 } else { 0x10000000u32 })
+        if w[23] == 1 { expect_equal(w[16], if ib { 10u32 } else { 6u32 }) }
+        else { expect_equal(w[23], 2u32); expect_equal(w[16], 0u32) }
+        if h.fault == MapDenied { h.memory[23] = 1 }
+    } else if w[8] == 4 {
+        expect_equal(h.memory[22], 8u32)
+        execute(h, w)
+        if h.fault == OldSequence { h.memory[0] -= 1 }
+    } else if w[8] == 10 {
+        expect_equal(w[12], 17u32)
+        expect_equal(w[13], 2u32)
+        expect_equal(w[16] as i64, h.jobs)
+        expect_equal(h.memory[22], 16u32)
+        h.memory[24] = if h.fault == Unfinished { 0 } else { 1 }
+    } else { expect(false) }
+}
+
+fn submit(h: *Host, request: []u8, reply: [var]u8) -> i64 {
+    h.calls += 1
+    var w = zeroed([32]u32)
+    var v = zeroed([154]u32)
+    if request.len < 24 || reply.len < 24 || reply.len > 616 ||
+        !copy_into(slice_from(&w[0] as *u8, 128), request) { expect(false); return -1 }
+    v[0] = 0x1100
+    if w[0] == 0x108 {
+        v[0] = 0x1102
+        v[6] = if w[6] == 0 || h.fault == NoDrm { 1 } else { 6 }
+        v[8] = if h.fault == TooLarge { 1024 } else { 592 }
+    } else if w[0] == 0x109 {
+        v[0] = 0x1103
+        if h.fault == ShortCaps { return reply.len - 4 }
+        if h.fault == NewWire { v[6] = 1 }
+        v[7] = 3
+        v[10] = if h.fault == WrongDriver { 3 } else { 2 }
+        v[18] = 0x7590
+        v[121] = if h.fault == BadRevision { 0xc7 } else { 0xc0 }
+    } else if w[0] == 0x200 {
+        expect_equal(w[4], 2u32)
+        expect_equal(w[7], 6u32)
+    } else if w[0] == 0x10c {
+        expect_equal(w[6] as i64, 3 + h.maps)
+        expect_equal(w[7], 2u32)
+        expect_equal(w[8], 1u32)
+        expect_equal(w[10] as i64, h.maps)
+        expect_equal(w[12], 4096u32)
+    } else if w[0] == 0x208 {
+        v[0] = 0x1106
+        v[6] = if h.fault == Uncached { 0 } else { 1 }
+        expect_equal(w[8] as i64, h.maps * 4096)
+        if h.maps == 0 { h.memory[1] = if h.fault == BadOffset { 4092 } else { 88 } }
+        h.maps += 1
+    } else if w[0] == 0x207 {
+        expect_equal(request.len, 32 + w[6] as i64)
+        expect_equal(w[4], 2u32)
+        command(h, w)
+        if w[1] != 0 {
+            v[1] = 1
+            v[2] = w[2]
+            v[4] = if h.fault == OtherContext { 1 } else { 2 }
+            // First reply follows QEMU. The second echoes INFO_RING.
+            if h.jobs == 2 || h.fault == WrongRing {
+                v[1] = 3
+                v[5] = if h.fault == WrongRing { 4 } else { 5 }
+            }
+            if h.fault == StrayRing { v[5] = 4 }
+        }
+    } else if w[0] == 0x209 {
+        expect_equal(w[6] as i64, 5 - h.released)
+        if h.fault == UnmapFailed { v[0] = 0x1200 }
+    } else if w[0] == 0x102 {
+        expect_equal(w[6] as i64, 5 - h.released)
+        h.released += 1
+    } else if w[0] == 0x201 { expect_equal(h.released, 3) }
+    else { expect(false); return -1 }
+    expect(copy_into(reply, slice_from(&v[0] as *u8, reply.len)))
+    reply.len
+}
+
+fn probe(a: *drm.Adapter, h: *Host) -> bool {
+    drm.probe(a, &h.memory[0] as *u8, 2, fn(req, rsp) => submit(h, req, rsp))
+}
+fn run(a: *drm.Adapter, h: *Host) -> bool { drm.test(a, fn(req, rsp) => submit(h, req, rsp)) }
+fn close(a: *drm.Adapter, h: *Host) -> bool { drm.close(a, fn(req, rsp) => submit(h, req, rsp)) }
+
+// Check the SDMA 7 command words, ring routing, guards and release order across two passes.
+pub fn test_packets() {
+    var h = zeroed(Host)
+    var a = zeroed(drm.Adapter)
+    expect(!run(&a, &h))
+    expect_equal(h.calls, 0)
+    expect(probe(&a, &h))
+    expect_equal(h.maps, 0)
+    expect(run(&a, &h))
+    expect_equal(a.row[16], 0xff58e4c4u32)
+    expect(run(&a, &h))
+    expect_equal(a.row[16], 0xff80baffu32)
+    expect_equal(a.passes, 2)
+    expect_equal(h.jobs, 2)
+    expect_equal(h.maps, 3)
+    expect(close(&a, &h))
+    expect(!a.active && !a.failed)
+    expect_equal(h.released, 3)
+}
+
+// Missing or incompatible DRM capabilities never cause a GPU context to be created.
+pub fn test_discovery() {
+    var h = zeroed(Host)
+    var a = zeroed(drm.Adapter)
+    let host = &h
+    for count in [0, 17] {
+        expect(!drm.probe(&a, &h.memory[0] as *u8, count, fn(req, rsp) => submit(host, req, rsp)))
+    }
+    expect(!drm.probe(&a, null, 2, fn(req, rsp) => submit(host, req, rsp)))
+    expect_equal(h.calls, 0)
+    for fault in [NoDrm, TooLarge, BadRevision, WrongDriver, NewWire, ShortCaps] {
+        h.fault = fault
+        expect(!probe(&a, &h))
+        expect(!a.available && a.reason != "")
+        expect(!run(&a, &h))
+        expect_equal(h.maps, 0)
+        expect_equal(h.jobs, 0)
+    }
+}
+
+fn stopped(fault: Fault, jobs: i64) {
+    var h = zeroed(Host)
+    var a = zeroed(drm.Adapter)
+    h.fault = fault
+    expect(probe(&a, &h))
+    expect_equal(run(&a, &h), fault == UnmapFailed)
+    expect(!close(&a, &h))
+    expect_equal(a.passes, if fault == UnmapFailed { 1 } else { 0 })
+    expect_equal(h.jobs, jobs)
+    expect(a.failed && a.reason != "")
+    let calls = h.calls
+    h.fault = Healthy
+    expect(!run(&a, &h))
+    expect_equal(h.calls, calls)
+}
+
+// Reject an unsuitable DRM file, VM, mapping or DMA engine before sending any job.
+pub fn test_preflight() {
+    for fault in [Uncached, BadOffset, OtherGPU, BadPage, OldDMA, NoRing, BadTimeline,
+        BadAlignment, ShortReply, MovedReply, AsyncError, MapDenied] {
+        stopped(fault, 0)
+    }
+}
+
+// A missing fence, corrupt readback or failed teardown stops the session.
+pub fn test_failures() {
+    for fault in [OldSequence, OtherContext, WrongRing, StrayRing, Unfinished, NoPixels,
+        NoCopy, GuardWrite, ListWrite, UnmapFailed] {
+        stopped(fault, 1)
+    }
+}

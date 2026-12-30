@@ -8,7 +8,8 @@ fn select(bdf: i64, offset: i64) {
     out32(0xcf8, config.address(bdf, offset))
 }
 
-fn read(bdf: i64, offset: i64) -> i64 {
+pub fn read(bdf: i64, offset: i64) -> i64 {
+    if bdf < 0 || bdf > 0xffff || offset < 0 || offset > 255 { return 0xffffffff }
     select(bdf, offset)
     in32(0xcfc)
 }
@@ -60,4 +61,15 @@ pub fn work_nvme() -> i64 {
 
 pub fn nvme_bus_master(base: i64) -> bool {
     base != 0 && config.work_nvme(read) == base && set_bits(config.WORK_SLOT, 4)
+}
+
+pub fn gpu_bars() -> config.GpuBars {
+    let bars = config.gpu_bars(read)
+    if bars.regs == 0 || !set_bits(config.GPU_SLOT, 2) { return zeroed(config.GpuBars) }
+    bars
+}
+
+pub fn gpu_bus_master(bars: config.GpuBars) -> bool {
+    let current = config.gpu_bars(read)
+    bars.regs != 0 && current.regs == bars.regs && current.host == bars.host && set_bits(config.GPU_SLOT, 4)
 }

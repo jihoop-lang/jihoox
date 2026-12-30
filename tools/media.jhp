@@ -1,6 +1,7 @@
 // The build and the emulator test use the same firmware layout. Only
 // the kernel and boot adapter target UEFI. Guest code targets Jihoox.
 import std.build { Context, jihoop, arguments, executable, getenv, run, set_env }
+import std.io { fatal }
 import std.path as path
 import std.string { from_c, to_c }
 import std.text { replace }
@@ -117,6 +118,23 @@ pub fn qemu(ctx: *Context, volume: str, memory: str, devices: Devices, extra: []
 pub fn machine(ctx: *Context, esp: str, memory: str, extra: []str) -> []str {
     qemu(ctx, format(ctx.mem, f"fat:{esp}"), memory, Ps2,
         arguments(ctx, ["-no-reboot", "-serial", "stdio", "-monitor", "none"], extra))
+}
+
+pub type Renderer = Virgl | AmdDrm
+
+// Keep the firmware console on VGA. The secondary adapter is used only
+// for off-screen work. Require an explicit node even on single-GPU hosts.
+pub fn gpu(ctx: *Context, esp: str, renderer: Renderer, extra: []str) -> []str {
+    let node = getenv(ctx, "JIHOOX_RENDER_NODE")
+    if node == "" { fatal("set JIHOOX_RENDER_NODE to a DRM render node such as /dev/dri/renderD128") }
+    let path = drive(ctx, node)
+    let card = if renderer == AmdDrm { "virtio-gpu-gl-pci,addr=0xb,blob=on,hostmem=64M,drm_native_context=on" }
+    else { "virtio-gpu-gl-pci,addr=0xb" }
+    let options = ["-device", card, "-display", format(ctx.mem, f"egl-headless,rendernode={path}")]
+    var override = false
+    for word in extra { if word == "-vga" { override = true } }
+    let console = if override { options[..] } else { arguments(ctx, ["-vga", "std"], options) }
+    machine(ctx, esp, "512M", arguments(ctx, console, extra))
 }
 
 // Keep the EFI volume read-only. The guest only claims this second disk

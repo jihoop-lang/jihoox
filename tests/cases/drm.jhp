@@ -1,0 +1,7 @@
+import std.build { Context }
+import "interactive.jhp" { amd_session }
+
+// Issue RX 9060 XT SDMA jobs around a VirGL pass, then release the AMD context.
+pub fn test_sdma(ctx: *Context) {
+    amd_session(ctx)
+}

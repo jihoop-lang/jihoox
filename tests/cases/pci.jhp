@@ -1,5 +1,7 @@
-import std.testing { expect_equal, fail }
+import std.testing { expect, expect_equal, fail }
 import "../../src/arch/x86_64/pci_config.jhp" as pci
+import "../../src/arch/x86_64/mmio.jhp" as mmio
+import "../../src/drivers/virtio_gpu/ring.jhp" as ring
 
 // A single-function EHCI device aliases every function number. One
 // multifunction slot has Ethernet and two xHCI controllers.
@@ -157,5 +159,224 @@ pub fn test_nvme() {
                 0
             })
         expect_equal(base, row[5])
+    }
+}
+
+// Keep each class 03 endpoint in order across shared slots and bridges.
+pub fn test_display() {
+    var devices = pci.scan(fn(bdf, offset) => {
+            if bdf > 24 || (bdf > 1 && bdf < 8) { return 0xffffffff }
+            if offset == 0 { return if bdf == 0 { 0x75901002 } else { 0x10501af4 } }
+            if offset == 0x0c && bdf == 0 { return 0x800000 }
+            if offset == 0x0c && bdf == 16 { return 0x10000 }
+            if offset == 8 {
+                if bdf == 0 { return 0x030000c0 }
+                if bdf == 1 { return 0x0c033000 }
+                if bdf == 8 { return 0x03020001 }
+                return 0x03800001
+            }
+            0
+        })
+    let display = pci.addresses(&devices.display)
+    if display.len != 3 { fail("expected three display functions"); return }
+    expect_equal(display[0], 0)
+    expect_equal(display[1], 8)
+    expect_equal(display[2], 24)
+    expect_equal(pci.addresses(&devices.xhci).len, 1)
+}
+
+fn gpu(bdf: i64, offset: i64) -> i64 {
+    if bdf != 11 << 3 { return 0xffffffff }
+    if offset == 0 { return 0x10501af4 }
+    if offset == 4 { return 0x100003 }
+    if offset == 8 { return 0x03800001 }
+    if offset == 0x20 { return 0xc000000c }
+    if offset == 0x24 { return 0x12 }
+    if offset == 0x34 { return 0x84 }
+    if offset == 0x84 { return 0x7011 } // MSI-X
+    if offset == 0x70 { return 0x02144009 }
+    if offset == 0x74 || offset == 0x80 || offset == 0x44 { return 4 }
+    if offset == 0x78 { return 0x3000 }
+    if offset == 0x7c || offset == 0x4c { return 0x1000 }
+    if offset == 0x40 { return 0x01100009 }
+    0
+}
+
+// Accept the two BAR4 capabilities only on the secondary virtio GPU.
+pub fn test_gpu_bar() {
+    let old = pci.gpu_bars(gpu)
+    expect_equal(old.regs, 0x12c0000000)
+    expect_equal(old.host, 0)
+    expect_equal(pci.gpu_bars(fn(bdf, offset) => {
+                if offset == 0x20 { return 0x400c }
+                if offset == 0x24 { return 0 }
+                gpu(bdf, offset)
+            }).regs, 0)
+    for row in [
+        [0, 0x10421af4], [4, 3], [8, 0x03000001], [8, 0x03800000], [0x0c, 0x10000],
+        [0x20, 0xc0000001], [0x20, 0xc0000004], [0x20, 0xc000100c], [0x24, 0x100000],
+        [0x34, 0], [0x34, 0x40], [0x34, 0x38], [0x34, 0x71], [0x84, 0x8411],
+        [0x70, 0x02104009], [0x70, 0x02944009], [0x70, 0x02140009],
+        [0x74, 2], [0x78, 0x3001], [0x7c, 1], [0x7c, 0x1001], [0x80, 8],
+        [0x40, 0x01107009], [0x40, 0x010c0009], [0x44, 1], [0x48, 4], [0x4c, 55]] {
+        let bars = pci.gpu_bars(fn(bdf, offset) => {
+                if offset == row[0] { return row[1] }
+                gpu(bdf, offset)
+            })
+        expect_equal(bars.regs, 0)
+        expect_equal(bars.host, 0)
+    }
+}
+
+// QEMU virtio-gpu-gl-pci with hostmem=64M.
+fn shared_gpu(bdf: i64, offset: i64) -> i64 {
+    if bdf != 11 << 3 || offset < 0x18 { return gpu(bdf, offset) }
+    if offset == 0x18 { return 0x0400400c }
+    if offset == 0x1c || offset == 0x24 { return 0xc0 }
+    if offset == 0x20 { return 12 }
+    if offset == 0x34 { return 0xb0 }
+    if offset == 0xb0 { return 0x9c11 }
+    if offset == 0x9c { return 0x05148809 }
+    if offset == 0x88 { return 0x02147809 }
+    if offset == 0x78 { return 0x04106809 }
+    if offset == 0x68 { return 0x03105809 }
+    if offset == 0x58 { return 0x01104009 }
+    if offset == 0x8c || offset == 0x7c || offset == 0x6c || offset == 0x5c { return 2 }
+    if offset == 0x90 { return 0x3000 }
+    if offset == 0x98 { return 4 }
+    if offset == 0x80 { return 0x2000 }
+    if offset == 0x94 || offset == 0x84 || offset == 0x74 || offset == 0x70 || offset == 0x64 { return 0x1000 }
+    if offset == 0x40 { return 0x08180009 }
+    if offset == 0x44 { return 0x104 }
+    if offset == 0x4c { return 0x04000000 }
+    0
+}
+
+// Require matching BAR2 register pages and a separate, aligned host-visible BAR4.
+pub fn test_gpu_hostmem() {
+    let bars = pci.gpu_bars(shared_gpu)
+    expect_equal(bars.regs, 0xc004004000)
+    expect_equal(bars.host, 0xc000000000)
+    let large = pci.gpu_bars(fn(bdf, offset) => {
+            if offset == 0x1c { return 0xc1 }
+            if offset == 0x4c { return 0 }
+            if offset == 0x54 { return 1 }
+            shared_gpu(bdf, offset)
+        })
+    expect_equal(large.regs, 0xc104004000)
+    expect_equal(large.host, bars.host)
+    for size in [0x4000, 0x04000000] {
+        let adjacent = pci.gpu_bars(fn(bdf, offset) => {
+                if offset == 0x18 { return size | 12 }
+                if offset == 0x4c { return size }
+                shared_gpu(bdf, offset)
+            })
+        expect_equal(adjacent.regs, bars.host + size)
+        expect_equal(adjacent.host, bars.host)
+    }
+    for row in [
+        [0x18, 0x04004004], [0x18, 0x0400500c], [0x18, 0x400c], [0x1c, 0x100000],
+        [0x20, 4], [0x20, 0x400c], [0x24, 0], [0x24, 0x100000],
+        [0x9c, 0x05108809], [0x88, 0x02107809], [0x8c, 4], [0x98, 8],
+        [0x78, 0x04105809], [0x7c, 4], [0x80, 0x1000], [0x84, 15], [0x84, 4097],
+        [0x68, 0x03104009], [0x70, 0x2000], [0x74, 0], [0x5c, 4], [0x64, 55],
+        [0x58, 0x01100009], [0x40, 0x08140009], [0x40, 0x08184009], [0x40, 0x081c0009],
+        [0x44, 4], [0x44, 0x102], [0x48, 0x4000], [0x50, 1], [0x54, 0x100000],
+        [0x4c, 0], [0x4c, 8192], [0x4c, 0xc000], [0x4c, 0x08000000]] {
+        let invalid = pci.gpu_bars(fn(bdf, offset) => {
+                if offset == row[0] { return row[1] }
+                shared_gpu(bdf, offset)
+            })
+        expect_equal(invalid.regs, 0)
+        expect_equal(invalid.host, 0)
+    }
+}
+
+// Negotiate both optional bits together, and retry a changing capset count only briefly.
+pub fn test_gpu_features() {
+    for bits in [0, 8, 16, 24, 0xffffffff] {
+        expect_equal(pci.gpu_features(bits, true), 0)
+    }
+    for bits in [1, 9, 17, 25, 0x7000001f] {
+        expect_equal(pci.gpu_features(bits, false), 1)
+        expect_equal(pci.gpu_features(bits, true), if (bits & 25) == 25 { 25 } else { 1 })
+    }
+    for count in [0, 1, 3, 16, 17, 0xffffffff] {
+        let n = pci.gpu_capsets(fn() => 255, fn() => count)
+        expect_equal(n, if count >= 1 && count <= 16 { count } else { 0 })
+    }
+    var changes = 0
+    let counter = &changes
+    let stable = pci.gpu_capsets(fn() => *counter, fn() => {
+            if *counter == 0 { *counter += 1; return 15 }
+            3
+        })
+    expect_equal(stable, 3)
+    changes = 0
+    let unstable = pci.gpu_capsets(fn() => *counter, fn() => { *counter += 1; 1 })
+    expect_equal(unstable, 0)
+    expect_equal(changes, 8)
+}
+
+// Publish both descriptors and read the correct used slot across index rollover.
+pub fn test_gpu_ring() {
+    var dma = zeroed([1536]i64)
+    let base = &dma[0] as i64
+    let desc = base as *ring.Descriptor
+    let available = (base + ring.AVAILABLE) as *u8
+    let used = (base + ring.USED) as *u8
+    var reply = zeroed([4]u8)
+    expect_equal(size_of(ring.Descriptor), 16)
+    mmio.write(used, 0xa5a50000)
+    mmio.write16(used, 1)
+    expect_equal(mmio.read(used), 0xa5a50001)
+    mmio.write16(used + 2, 0)
+    for n in 0..65539 {
+        let seq = n & 0xffff
+        let next = (seq + 1) & 0xffff
+        expect(ring.post(base, seq, "request", reply.len))
+        expect_equal(mmio.read(available), (next << 16) | 1)
+        expect_equal(mmio.read(available + 4), 0)
+        expect_equal(ring.poll(base, seq, reply[..]), 0)
+        let entry = used + 4 + (n & 1) * 8
+        mmio.write(entry + 4, 4)
+        expect_equal(mmio.read((base + 8192) as *u8), 0)
+        mmio.write((base + 8192) as *u8, 1 + n)
+        mmio.write16(used + 2, next)
+        expect_equal(mmio.read16(used), 1)
+        expect_equal(ring.poll(base, seq, reply[..]), 4)
+        expect_equal(mmio.read(&reply[0]), 1 + n)
+    }
+    expect_equal(desc[0].address, base + 4096)
+    expect_equal(desc[0].length, 7u32)
+    expect_equal(desc[0].flags, 1u16)
+    expect_equal(desc[0].next, 1u16)
+    expect_equal(desc[1].address, base + 8192)
+    expect_equal(desc[1].length, 4u32)
+    expect_equal(desc[1].flags, 2u16)
+    expect_equal(desc[1].next, 0u16)
+    expect_equal(mmio.read((base + 4096) as *u8), 0x75716572)
+}
+
+// Never publish an invalid descriptor or copy a bad completion to the caller.
+pub fn test_gpu_completion() {
+    var dma = zeroed([1536]i64)
+    let base = &dma[0] as i64
+    let used = (base + ring.USED) as *u8
+    var data = zeroed([4097]u8)
+    data[0] = 42
+    expect(!ring.post(base, 0, "", 8))
+    expect(!ring.post(base, 0, data[..], 8))
+    expect(!ring.post(base, 0, "q", 0))
+    expect(!ring.post(base, 0, "q", data.len))
+    expect_equal(mmio.read((base + ring.AVAILABLE) as *u8), 0)
+    expect(ring.post(base, 0, data[..4096], 4096))
+    for row in [[2, 0, 4], [1, 1, 4], [1, 0, 0], [1, 0, 4097], [1, 0, 0xffffffff]] {
+        mmio.write16(used + 2, row[0])
+        mmio.write(used + 4, row[1])
+        mmio.write(used + 8, row[2])
+        expect_equal(ring.poll(base, 0, data[..4096]), -1)
+        expect_equal(data[0], 42u8)
+        expect(!ring.post(base, 0, "q", 4))
     }
 }

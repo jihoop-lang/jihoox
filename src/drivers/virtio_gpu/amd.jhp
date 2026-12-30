@@ -1,0 +1,297 @@
+// QEMU's DRM capset is optional and may describe a completely different
+// GPU from the one running EGL. Verify the actual AMD chip in two stages.
+import "control.jhp" as ctrl
+import "../amdgpu/navi44.jhp" as navi
+import "../amdgpu/sdma.jhp" as sdma
+import "../gpu_pattern.jhp" as pattern
+import "../gpu_pattern.jhp" { WIDTH }
+import "../../arch/x86_64/mmio.jhp" as mmio
+import "../../memory/layout.jhp" { PAGE_SIZE }
+
+// VirtIO GPU commands and device-local resource IDs.
+const GET_CAPSET_INFO = 0x108
+const GET_CAPSET = 0x109
+const DRM: u32 = 6
+const AMDGPU: u32 = 2
+const CTX: u32 = 2
+const CREATE_BLOB = 0x10c
+const MAP_BLOB = 0x208
+const UNMAP_BLOB = 0x209
+const HOST3D: u32 = 2
+const MAPPABLE: u32 = 1
+const CACHED: u32 = 1
+const SHARED: u32 = 3
+const PIXELS: u32 = 4
+const LIST: u32 = 5
+
+// virglrenderer 1.3, src/drm/amdgpu/amdgpu_virtio_proto.h
+const QUERY_INFO: u32 = 1
+const GEM_NEW: u32 = 2
+const BO_VA_OP: u32 = 3
+const CS_SUBMIT: u32 = 4
+const CREATE_CTX: u32 = 7
+const CS_QUERY_FENCE_STATUS: u32 = 10
+const SHMEM_BYTES = 88
+const DEVICE_BYTES = 176
+const MAX_REPLY = 8 + DEVICE_BYTES
+
+// AMDGPU DRM UAPI, include/drm/amdgpu_drm.h
+const DEV_INFO: u32 = 0x16
+const HW_IP_INFO: u32 = 2
+const DMA: u32 = 2
+const HW_IP_NUM = 10
+const GTT: u32 = 2
+const GPU_READ: u32 = 2
+const GPU_WRITE: u32 = 4
+const GPU_EXEC: u32 = 8
+const PAGE: u32 = PAGE_SIZE as u32
+
+pub struct Adapter {
+    private channel: ctrl.Channel
+    private host: *u8
+    private reply: *u8
+    private sequence: i64
+    private ring: i64
+    private context: u32
+    private fence: i64
+    available: bool
+    active: bool
+    failed: bool
+    reason: str
+    stage: str
+    detail: i64
+    passes: i64
+    row: [WIDTH]u32
+}
+
+fn stop(a: *Adapter, why: str) -> bool {
+    a.reason = why
+    false
+}
+
+// virglrenderer 1.3 advertises wire version zero. The common prefix
+// and amdgpu_gpu_info from libdrm end at byte 464 of the capset.
+pub fn probe(a: *Adapter, host: *u8, count: i64, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    if a.available || a.failed || host == null || count < 1 || count > 16 { return false }
+    let c = &a.channel
+    for i in 0..count {
+        if !ctrl.call(c, GET_CAPSET_INFO, 0, [i as u32, 0], 0x1102, 16, ctrl.NO_FENCE, submit) {
+            return stop(a, c.reason)
+        }
+        let info = ctrl.data(c)
+        if info.len != 4 || info[0] != DRM { continue }
+        let bytes = info[2] as i64
+        if info[1] != 0 || bytes < 464 || bytes > 1000 || (bytes & 3) != 0 {
+            return stop(a, "unsupported DRM capset")
+        }
+        if !ctrl.call(c, GET_CAPSET, 0, [DRM, 0], 0x1103, bytes, ctrl.NO_FENCE, submit) {
+            return stop(a, c.reason)
+        }
+        let caps = ctrl.data(c)
+        if caps.len < 116 || caps[0] != 0 || caps[1] != 3 || caps[4] != AMDGPU ||
+            caps[12] != (navi.ID >> 16) as u32 || caps[115] != navi.REVISION as u32 {
+            return stop(a, "expected RX 9060 XT revision c0")
+        }
+        a.host = host
+        a.available = true
+        a.reason = ""
+        return true
+    }
+    stop(a, "DRM capset not advertised")
+}
+
+// BAR4 has three kernel mappings. The host only supplies their backing
+// after CREATE_BLOB and MAP_BLOB have both completed. Resource id 3
+// carries the virtual DRM response page (blob 0). No sharing or export.
+fn blob(a: *Adapter, id: u32, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    let slot = id - SHARED
+    if slot > 2 { return stop(a, "invalid blob slot") }
+    if !ctrl.call(&a.channel, CREATE_BLOB, CTX, [id, HOST3D, MAPPABLE, 0, slot, 0, PAGE, 0],
+        ctrl.OK, 0, ctrl.NO_FENCE, submit) ||
+        !ctrl.call(&a.channel, MAP_BLOB, CTX, [id, 0, slot * PAGE, 0],
+        0x1106, 8, ctrl.NO_FENCE, submit) { return stop(a, a.channel.reason) }
+    let map = ctrl.data(&a.channel)
+    if map.len != 2 || map[0] != CACHED { return stop(a, "expected cached memory") }
+    true
+}
+
+// SUBMIT_3D describes one AMDGPU protocol request. The transport can
+// return OK even when the renderer rejected it. Check the shared page
+// independently, including its sequence number and async error count.
+fn request(a: *Adapter, op: u32, args: []u32, bytes: i64,
+    comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    var body = zeroed([32]u32)
+    if args.len > body.len - 6 || (args.len & 1) != 0 || bytes < 0 || bytes > MAX_REPLY ||
+        (bytes & 7) != 0 || a.reply == null || a.sequence >= 0xffffffff {
+        return stop(a, "invalid DRM request")
+    }
+    if mmio.read(a.host) != a.sequence || mmio.read(a.host + 8) != 0 ||
+        mmio.read(a.host + 4) != a.reply as i64 - a.host as i64 { return stop(a, "DRM page changed") }
+    a.sequence += 1
+    body[0] = (16 + args.len * 4) as u32
+    body[2] = op
+    body[3] = body[0]
+    body[4] = a.sequence as u32
+    for i, arg in args { body[i + 6] = arg }
+    mmio.write(a.reply, bytes)
+    for i in 1..bytes / 4 { mmio.write(a.reply + i * 4, 0xffffffff) }
+    mmio.fence()
+    let timeline = if op == CS_SUBMIT { a.ring } else { ctrl.NO_FENCE }
+    if !ctrl.call(&a.channel, ctrl.SUBMIT_3D, CTX, body[..6 + args.len],
+        ctrl.OK, 0, timeline, submit) { return stop(a, a.channel.reason) }
+    mmio.fence()
+    a.detail = mmio.read(a.host + 8)
+    if a.detail != 0 { return stop(a, "asynchronous GPU error") }
+    a.detail = mmio.read(a.host)
+    if a.detail != a.sequence { return stop(a, "missing DRM reply") }
+    if bytes != 0 {
+        a.detail = mmio.read(a.reply)
+        if a.detail != bytes { return stop(a, "short DRM reply") }
+        a.detail = mmio.read(a.reply + 4)
+        if a.detail != 0 { return stop(a, "AMDGPU request failed") }
+    }
+    a.detail = 0
+    true
+}
+
+fn value(a: *Adapter, offset: i64) -> i64 {
+    mmio.read(a.reply + 8 + offset)
+}
+
+// Query the particular DRM file opened for this virtual context. Require
+// the same device as the capset, an available first DMA ring, and a
+// process VM that can hold our two page-aligned addresses.
+fn compatible(a: *Adapter, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    a.stage = "device"
+    if !request(a, QUERY_INFO, [0, 0, DEVICE_BYTES as u32, DEV_INFO, 0, 0, 0, 0], MAX_REPLY, submit) { return false }
+    a.detail = value(a, 0)
+    if a.detail != navi.ID >> 16 || value(a, 12) != navi.REVISION { return stop(a, "different GPU") }
+    let first = value(a, 144)
+    let last = value(a, 152)
+    let upper = value(a, 156)
+    if value(a, 148) != 0 || first > sdma.DATA_VA as i64 || upper > 0xffff ||
+        (upper == 0 && last < sdma.LIST_VA as i64 + PAGE_SIZE) ||
+        value(a, 160) != PAGE_SIZE || value(a, 168) != PAGE_SIZE { return stop(a, "incompatible GPU VM") }
+    // Mesa numbers GPU timelines after the host CPU ring. Count GFX and
+    // compute rings to find the first SDMA timeline.
+    a.stage = "rings"
+    a.ring = 1
+    for ip in 0..3 {
+        if !request(a, QUERY_INFO, [0, 0, 32, HW_IP_INFO, ip as u32, 0, 0, 0], 40, submit) { return false }
+        let mask = value(a, 24)
+        if ip < 2 {
+            for bit in 0..32 { a.ring += (mask >> bit) & 1 }
+            continue
+        }
+        a.detail = value(a, 28)
+        if value(a, 0) != 7 || value(a, 4) != 0 || a.detail != 0x70000 || (mask & 1) == 0 ||
+            a.ring > HW_IP_NUM { return stop(a, "SDMA 7.0 ring unavailable") }
+        let address = value(a, 16)
+        let size = value(a, 20)
+        if address <= 0 || size <= 0 || PAGE_SIZE % address != 0 || sdma.LIST_BYTES % size != 0 {
+            return stop(a, "incompatible SDMA alignment")
+        }
+    }
+    true
+}
+
+// Map only the pixel page writable by the GPU. The command list is
+// read/execute. The third page with DRM replies never gets a GPU VA.
+fn vm(a: *Adapter, id: u32, map: bool, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    let address = if id == LIST { sdma.LIST_VA } else { sdma.DATA_VA }
+    let access: u32 = if !map { 0 } else if id == LIST { GPU_READ | GPU_EXEC } else { GPU_READ | GPU_WRITE }
+    let op: u32 = if map { 1 } else { 2 }
+    request(a, BO_VA_OP, [address, 0, PAGE, 0, access, 0, 0, 0, 0, 0, id, op], 8, submit)
+}
+
+fn open(a: *Adapter, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    a.stage = "context"
+    if !ctrl.create(&a.channel, CTX, DRM, "Jihoox SDMA", submit) { return stop(a, a.channel.reason) }
+    a.stage = "shared memory"
+    if !blob(a, SHARED, submit) { return false }
+    mmio.fence()
+    let off = mmio.read(a.host + 4)
+    if off < SHMEM_BYTES || off > PAGE_SIZE - MAX_REPLY || (off & 7) != 0 {
+        a.detail = off
+        return stop(a, "invalid reply offset")
+    }
+    a.reply = a.host + off
+    a.sequence = 0
+    if !compatible(a, submit) { return false }
+    a.stage = "AMD context"
+    if !request(a, CREATE_CTX, [0, 0], 16, submit) { return false }
+    let id = value(a, 0)
+    if id == 0 || id == 0xffffffff { return stop(a, "invalid context id") }
+    a.context = id as u32
+    a.fence = 0
+    for resource in [PIXELS, LIST] {
+        a.stage = if resource == PIXELS { "pixel buffer" } else { "command buffer" }
+        if !request(a, GEM_NEW, [resource - SHARED, 0, PAGE, 0, PAGE, 0, GTT, 0, 0, 0], 0, submit) ||
+            !blob(a, resource, submit) || !vm(a, resource, true, submit) { return false }
+    }
+    a.active = true
+    true
+}
+
+fn release(a: *Adapter, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    a.stage = "GPU unmap"
+    if !vm(a, LIST, false, submit) || !vm(a, PIXELS, false, submit) ||
+        !request(a, CREATE_CTX, [a.context, 1], 16, submit) { return false }
+    a.stage = "blob unmap"
+    for id in [LIST, PIXELS, SHARED] {
+        if !ctrl.call(&a.channel, UNMAP_BLOB, CTX, [id, 0], ctrl.OK, 0, ctrl.NO_FENCE, submit) ||
+            !ctrl.call(&a.channel, ctrl.RESOURCE_UNREF, 0, [id, 0], ctrl.OK, 0, ctrl.NO_FENCE, submit) {
+            return stop(a, a.channel.reason)
+        }
+    }
+    if !ctrl.destroy(&a.channel, CTX, submit) { return stop(a, a.channel.reason) }
+    a.active = false
+    a.reply = null
+    true
+}
+
+// Hold at most one session. A failed submission or lost completion
+// leaves the objects pinned until reset, with no more commands allowed.
+pub fn close(a: *Adapter, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    if a.failed || !a.active { return false }
+    a.failed = !release(a, submit)
+    !a.failed
+}
+
+// The two AMDGPU chunk descriptors are (kind:u16, dwords:u16,
+// offset:u32). Offsets start at the end of the descriptor array.
+// Only our pixel buffer and read-only indirect buffer are resident.
+fn execute(a: *Adapter, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    a.stage = "SDMA submission"
+    let objects = (4u32 << 16) | 6
+    let indirect = (8u32 << 16) | 1
+    if !request(a, CS_SUBMIT, [
+            a.context, 2, 0, a.ring as u32, objects, 0, indirect, 16,
+            PIXELS, 0, LIST, 0,
+            0, 0, sdma.LIST_VA, 0, sdma.LIST_BYTES as u32, DMA, 0, 0], 8, submit) { return false }
+    // Each new AMD context starts with fence 1 on hardware DMA ring 0.
+    // Independently confirm its completion after the VirtIO ring fence.
+    a.stage = "SDMA fence"
+    a.fence += 1
+    if !request(a, CS_QUERY_FENCE_STATUS, [a.context, DMA, 0, 0, a.fence as u32, (a.fence >> 32) as u32,
+            0, 0, 0, 0], 16, submit) { return false }
+    if value(a, 0) != 1 { return stop(a, "unfinished AMD fence") }
+    true
+}
+
+pub fn test(a: *Adapter, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    if a.failed || !a.available { return false }
+    a.failed = true
+    if !a.active && !open(a, submit) { return false }
+    a.stage = "buffer check"
+    let pixels = a.host + PAGE_SIZE
+    let list = pixels + PAGE_SIZE
+    let colors = pattern.colors(a.passes)
+    if !sdma.prepare(list, pixels, colors) { return stop(a, "buffer mismatch") }
+    if !execute(a, submit) { return false }
+    a.stage = "readback"
+    if !sdma.verify(list, pixels, colors, a.row[..]) { return stop(a, "SDMA data mismatch") }
+    a.passes += 1
+    a.failed = false
+    true
+}

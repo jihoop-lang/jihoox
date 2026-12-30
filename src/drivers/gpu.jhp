@@ -1,0 +1,190 @@
+// Device discovery runs once before SMP. Only the foreground boot shell
+// can request the bounded GPU operation. No PCI, VRAM or MMIO addresses
+// are accepted from a user program.
+import "../arch/x86_64/pci.jhp" as pci
+import "../arch/x86_64/pci_config.jhp" { GPU_SLOT }
+import "../boot/info.jhp" { BootInfo }
+import "../kernel/log.jhp" { Log, write, hex_digits, number, pci_location }
+import "../memory/paging.jhp" as paging
+import "../memory/physical.jhp" as phys
+import "virtio_gpu/transport.jhp" as transport
+import "virtio_gpu/virgl.jhp" as virgl
+import "virtio_gpu/amd.jhp" as amd
+import "amdgpu/navi44.jhp" as navi
+import "amdgpu/lsdma.jhp" as lsdma
+import "amdgpu/sdma.jhp" as sdma
+import "framebuffer.jhp" as fb
+import "gpu_pattern.jhp" as pattern
+
+struct Adapter { bdf: i64, id: i64, revision: i64 }
+
+pub struct Graphics {
+    private cards: [8]Adapter
+    private count: i64
+    private amd: navi.Aperture
+    private pio: lsdma.Engine
+    private regs: *u8
+    private pixels: *u32
+    private tick: i64
+    private queue: transport.Queue
+    private renderer: virgl.Renderer
+    private guest: amd.Adapter
+    private page: *u32
+}
+
+fn identify(log: *Log, card: Adapter) {
+    write(log, "GPU   PCI ")
+    pci_location(log, card.bdf)
+    write(log, "   ")
+    hex_digits(log, card.id, 4)
+    write(log, ":")
+    hex_digits(log, card.id >> 16, 4)
+    write(log, " rev ")
+    hex_digits(log, card.revision, 2)
+    if card.id == navi.ID && card.revision == navi.REVISION { write(log, "   AMD Radeon RX 9060 XT") }
+    else if (card.id & 0xffff) == 0x1002 { write(log, "   AMD") }
+    else if card.id == 0x10501af4 { write(log, "   virtio-gpu") }
+    write(log, "\n")
+}
+
+pub fn report(g: *Graphics, log: *Log) {
+    if g.count == 0 { write(log, "No PCI display controller found.\n") }
+    for i, card in g.cards {
+        if i >= g.count { break }
+        identify(log, card)
+    }
+    if g.pio.disabled { write(log, "LSDMA disabled after a failed GPU test.\n") }
+    else if g.regs != null {
+        write(log, "LSDMA 7.0 candidate   verified passes ")
+        number(log, g.pio.passes)
+        write(log, "\n")
+    } else if g.pio.reason != "" {
+        write(log, "[skip] LSDMA   ")
+        write(log, g.pio.reason)
+        write(log, "\n")
+    }
+    if (g.page != null || g.guest.available) && !transport.ready(&g.queue) {
+        write(log, "VirtIO GPU control queue stopped until reboot.\n")
+        return
+    }
+    if g.renderer.failed { write(log, "VirGL disabled after a failed GPU test.\n") }
+    else if g.page != null {
+        write(log, "VirGL off-screen renderer   verified passes ")
+        number(log, g.renderer.passes)
+        write(log, "\n")
+    }
+    if g.guest.failed { write(log, "AMDGPU DRM disabled after a failed test.\n") }
+    else if g.guest.available {
+        write(log, "AMDGPU DRM   RX 9060 XT   1002:7590 rev c0   verified passes ")
+        number(log, g.guest.passes)
+        write(log, "\n")
+    } else if g.guest.reason != "" {
+        write(log, "[skip] AMDGPU DRM   ")
+        write(log, g.guest.reason)
+        write(log, "\n")
+    }
+}
+
+pub fn init(g: *Graphics, space: *paging.Space, info: *BootInfo, devices: []i64, log: *Log) {
+    for i, bdf in devices {
+        if i >= g.cards.len { break }
+        let card = Adapter { bdf, id: pci.read(bdf, 0), revision: pci.read(bdf, 8) & 255 }
+        g.cards[i] = card
+        g.count += 1
+        // Boot only maps the register window. No accesses to AMD GPU
+        // registers or submissions until an explicit :gpu test.
+        if card.id == navi.ID && card.revision == navi.REVISION && g.regs == null {
+            g.amd = navi.probe(bdf, &info.screen, pci.read)
+            if space.video == null { g.pio.reason = "no firmware display surface" }
+            else if g.amd.registers == 0 { g.pio.reason = "unsupported BAR or display layout" }
+            else {
+                g.regs = paging.mmio(space, g.amd.registers, navi.WINDOW)
+                if g.regs == null { g.pio.reason = "cannot map BAR5" }
+                else {
+                    g.pixels = space.video
+                    g.tick = info.tsc_per_tick
+                }
+            }
+        }
+        if bdf == GPU_SLOT && card.id == 0x10501af4 &&
+            transport.init(&g.queue, space, info.tsc_per_tick) {
+            g.page = phys.alloc(space.pages, 1) as *u32
+            amd.probe(&g.guest, g.queue.host, g.queue.capsets,
+                fn(request, reply) => transport.submit(&g.queue, request, reply));
+        }
+    }
+    report(g, log)
+}
+
+fn verified(log: *Log, backend: str, pixels: i64, row: []u32) {
+    if row.len != pattern.WIDTH { return }
+    write(log, "[ok] ")
+    write(log, backend)
+    write(log, " fill + copy   ")
+    number(log, pixels)
+    write(log, " pixels verified   #")
+    hex_digits(log, row[0] as i64, 6)
+    write(log, " #")
+    hex_digits(log, row[pattern.START] as i64, 6)
+    write(log, "\n")
+    fb.swatch(&log.console, backend, row)
+}
+
+pub fn test(g: *Graphics, log: *Log) -> bool {
+    if g.regs != null {
+        if g.pio.disabled { write(log, "LSDMA disabled after a failed GPU test.\n"); return false }
+        if !lsdma.test(&g.pio, &g.amd, g.regs, g.pixels, g.tick) {
+            write(log, if g.pio.disabled { "LSDMA test failed   " } else { "LSDMA test skipped   " })
+            write(log, g.pio.reason)
+            write(log, "   commands ")
+            number(log, g.pio.submitted)
+            write(log, "   status 0x")
+            hex_digits(log, g.pio.status, 8)
+            write(log, "\n")
+            return false
+        }
+        verified(log, "LSDMA 7.0", lsdma.PIXELS, g.pio.row[..])
+        return true
+    }
+    if g.renderer.failed { write(log, "VirGL disabled after a failed GPU test.\n"); return false }
+    if g.page == null { write(log, "No supported GPU command engine.\n"); return false }
+    if !virgl.test(&g.renderer, g.page, fn(request, reply) => transport.submit(&g.queue, request, reply)) {
+        write(log, "VirGL test failed   ")
+        write(log, g.renderer.channel.reason)
+        write(log, "   command 0x")
+        hex_digits(log, g.renderer.channel.operation, 4)
+        write(log, "   response 0x")
+        hex_digits(log, g.renderer.channel.response, 4)
+        write(log, "\n")
+        return false
+    }
+    verified(log, "VirGL", virgl.BYTES / 4, g.renderer.row[..])
+    true
+}
+
+fn drm_error(g: *Graphics, log: *Log) {
+    write(log, "AMDGPU DRM failed   ")
+    write(log, g.guest.stage)
+    write(log, "   ")
+    write(log, g.guest.reason)
+    write(log, "   detail 0x")
+    hex_digits(log, g.guest.detail, 8)
+    write(log, "\n")
+}
+
+pub fn test_sdma(g: *Graphics, log: *Log) -> bool {
+    if !g.guest.available { write(log, "No RX 9060 XT DRM context.\n"); return false }
+    if !amd.test(&g.guest, fn(request, reply) => transport.submit(&g.queue, request, reply)) {
+        drm_error(g, log)
+        return false
+    }
+    verified(log, "AMD SDMA 7.0", sdma.PIXELS, g.guest.row[..])
+    true
+}
+
+pub fn close(g: *Graphics, log: *Log) {
+    if !g.guest.active || g.guest.failed { return }
+    if amd.close(&g.guest, fn(request, reply) => transport.submit(&g.queue, request, reply)) {
+        write(log, "[ok] AMDGPU DRM context released\n")
+    } else { drm_error(g, log) }
+}

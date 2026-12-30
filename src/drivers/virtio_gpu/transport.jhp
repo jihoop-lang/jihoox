@@ -1,0 +1,132 @@
+// Modern PCI transport for a secondary QEMU VirtIO GPU. Init owns the
+// control queue under the kernel lock. Nothing here selects a scanout.
+import "../../arch/x86_64/cpu.jhp" { pause }
+import "../../arch/x86_64/mmio.jhp" as mmio
+import "../../arch/x86_64/pci.jhp" as pci
+import "../../arch/x86_64/pci_config.jhp" as config
+import "../../arch/x86_64/timer.jhp" as timer
+import "../../memory/layout.jhp" { PAGE_SIZE }
+import "../../memory/paging.jhp" as paging
+import "../../memory/physical.jhp" as phys
+import "ring.jhp" as ring
+
+const STATUS = 20
+const FEATURES_OK = 11 // ACKNOWLEDGE | DRIVER | FEATURES_OK
+const DRIVER_OK = 15
+
+pub struct Queue {
+    host: *u8
+    capsets: i64
+    private regs: *u8
+    private dma: i64
+    private cycles: i64
+    private sequence: i64
+    private live: bool
+}
+
+pub fn ready(q: *Queue) -> bool { q != null && q.live }
+
+fn offered(regs: *u8, bank: i64) -> i64 {
+    let saved = mmio.read(regs)
+    if saved != bank { mmio.write(regs, bank) }
+    let bits = mmio.read(regs + 4)
+    if saved != bank { mmio.write(regs, saved) }
+    if bits == 0xffffffff { return 0 }
+    bits
+}
+
+fn negotiate(regs: *u8, cycles: i64, shared: bool) -> i64 {
+    // Do not reset a 2D-only device or configure any of its queues.
+    if (offered(regs, 0) & config.GPU_VIRGL) == 0 { return 0 }
+    mmio.write8(regs + STATUS, 0)
+    let start = timer.tsc()
+    for spin in 0..1000000 {
+        if mmio.read8(regs + STATUS) == 0 { break }
+        if timer.tsc() - start >= cycles { return 0 }
+        pause()
+    }
+    if mmio.read8(regs + STATUS) != 0 { return 0 }
+    mmio.write8(regs + STATUS, 1)
+    mmio.write8(regs + STATUS, 3)
+    let features = config.gpu_features(offered(regs, 0), shared)
+    if features == 0 || (offered(regs, 1) & 1) == 0 { return 0 }
+    mmio.write(regs + 8, 0)
+    mmio.write(regs + 12, features)
+    mmio.write(regs + 8, 1)
+    mmio.write(regs + 12, 1) // VERSION_1, split queues
+    mmio.write8(regs + STATUS, FEATURES_OK)
+    if mmio.read8(regs + STATUS) != FEATURES_OK { return 0 }
+    features
+}
+
+// PCI common configuration represents each DMA address as two dwords.
+fn address(reg: *u8, base: i64) {
+    mmio.write(reg, base)
+    mmio.write(reg + 4, base >> 32)
+}
+
+pub fn init(q: *Queue, space: *paging.Space, cycles: i64) -> bool {
+    if q == null || q.regs != null || space == null || !timer.valid_tick(cycles) ||
+        size_of(ring.Descriptor) != 16 { return false }
+    let bars = pci.gpu_bars()
+    if bars.regs == 0 { return false }
+    let regs = paging.mmio(space, bars.regs, config.GPU_WINDOW)
+    if regs == null { return false }
+    q.regs = regs
+    q.cycles = cycles * timer.HZ * 2
+    let features = negotiate(regs, q.cycles, bars.host != 0)
+    if features == 0 { return false }
+    mmio.write16(regs + 22, 0) // Select controlq.
+    let count = mmio.read16(regs + 24)
+    // The notify multiplier drops out for a queue whose offset is zero.
+    if count < ring.DEPTH || count > 32768 || (count & (count - 1)) != 0 ||
+        mmio.read16(regs + 28) != 0 || mmio.read16(regs + 30) != 0 { return false }
+    mmio.write16(regs + 24, ring.DEPTH)
+    if mmio.read16(regs + 24) != ring.DEPTH { return false }
+    q.dma = phys.alloc(space.pages, ring.PAGES)
+    if q.dma == 0 { return false }
+    address(regs + 32, q.dma)
+    address(regs + 40, q.dma + ring.AVAILABLE)
+    address(regs + 48, q.dma + ring.USED)
+    mmio.fence()
+    if !pci.gpu_bus_master(bars) { return false }
+    mmio.write16(regs + 28, 1)
+    if mmio.read16(regs + 28) != 1 { return false }
+    mmio.write8(regs + STATUS, DRIVER_OK)
+    q.live = mmio.read8(regs + STATUS) == DRIVER_OK
+    if q.live && features == config.GPU_BLOBS {
+        let capsets = config.gpu_capsets(fn() => mmio.read8(regs + 21),
+            fn() => mmio.read(regs + config.GPU_DEVICE + 12))
+        if capsets != 0 {
+            // Reserve only the reply, pixel and command pages. Access to
+            // each page must wait for its successful RESOURCE_MAP_BLOB.
+            q.host = paging.mmio(space, bars.host, 3 * PAGE_SIZE)
+            if q.host != null { q.capsets = capsets }
+        }
+    }
+    q.live
+}
+
+// Stop on a malformed entry or timeout. Leave all DMA pages pinned so a
+// late completion cannot land in the caller or a subsequent allocation.
+pub fn submit(q: *Queue, request: []u8, response: [var]u8) -> i64 {
+    if !ready(q) { return -1 }
+    q.live = false
+    if mmio.read8(q.regs + STATUS) != DRIVER_OK ||
+        !ring.post(q.dma, q.sequence, request, response.len) { return -1 }
+    mmio.write16(q.regs + config.GPU_NOTIFY, 0)
+    let start = timer.tsc()
+    for spin in 0..50000000 {
+        let bytes = ring.poll(q.dma, q.sequence, response)
+        if bytes < 0 { return -1 }
+        if bytes > 0 {
+            if mmio.read8(q.regs + STATUS) != DRIVER_OK { return -1 }
+            q.sequence = (q.sequence + 1) & 0xffff
+            q.live = true
+            return bytes
+        }
+        if timer.tsc() - start >= q.cycles { break }
+        pause()
+    }
+    -1
+}

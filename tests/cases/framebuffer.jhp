@@ -313,6 +313,38 @@ pub fn test_map() {
     expect(map != *(strip as *[320]u32))
 }
 
+// The GPU preview enlarges the returned samples in either pixel order and restores the title.
+pub fn test_swatch() {
+    let mem = arena()
+    defer release(mem)
+    let pixels = alloc_array(u32, mem, 388 * 180)
+    let row = [0xff123456u32, 0xffabcdefu32, 0xff010203u32, 0xff987654u32]
+    var info = zeroed(BootInfo)
+    var c = zeroed(fb.Console)
+    fb.swatch(&c, "VirGL", row[..])
+    for bgr in [true, false] {
+        attach(&info, pixels, 384, 180, 388)
+        info.screen.bgr = bgr
+        fb.init(&c, &info)
+        fb.write(&c, "Jihoox")
+        let strip = pixels + 19 * 388
+        let body = pixels + 58 * 388
+        let before = *(strip as *[384]u32)
+        let text = *(body as *[384]u32)
+        strip[384] = 42
+        fb.swatch(&c, "VirGL", row[..])
+        expect_equal(strip[64], if bgr { 0x123456u32 } else { 0x563412u32 })
+        expect_equal(strip[118], strip[64])
+        expect_equal(strip[119], if bgr { 0xabcdefu32 } else { 0xefcdabu32 })
+        expect_equal(strip[174], if bgr { 0x010203u32 } else { 0x030201u32 })
+        expect_equal(strip[283], if bgr { 0x987654u32 } else { 0x547698u32 })
+        expect_equal(strip[384], 42u32)
+        expect(text == *(body as *[384]u32))
+        fb.title(&c, "Workspace", "Starting")
+        expect(before == *(strip as *[384]u32))
+    }
+}
+
 // Move through wrapped scrollback without losing the live prompt or editing its cells.
 pub fn test_scrollback() {
     let base = os_map(RAM)

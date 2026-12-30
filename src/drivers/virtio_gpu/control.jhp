@@ -1,0 +1,93 @@
+// One synchronous VirtIO GPU controlq. Legacy VirGL uses the global
+// 32-bit fence timeline. A DRM context uses its own nonzero ring index.
+import std.bytes { copy_into }
+
+const CTX_CREATE = 0x200
+const CTX_DESTROY = 0x201
+pub const RESOURCE_UNREF = 0x102
+pub const SUBMIT_3D = 0x207
+pub const OK = 0x1100
+pub const NO_FENCE = -1
+const FENCE: u32 = 1
+const INFO_RING: u32 = 2
+
+struct Header { op: u32, flags: u32, fence: i64, context: u32, ring: u32 }
+struct Request { header: Header, data: [64]u32 }
+struct Reply { header: Header, data: [250]u32 }
+
+pub struct Channel {
+    private sequence: i64
+    private reply: Reply
+    private count: i64
+    operation: i64
+    response: i64
+    reason: str
+}
+
+fn fail(c: *Channel, reason: str) -> bool {
+    c.reason = reason
+    false
+}
+
+// Return only the payload of a validated reply. Its lifetime ends on the
+// next control command. The queue owns the underlying DMA storage.
+pub fn data(c: *Channel) -> []u32 {
+    let count = c.count
+    if count < 0 || count > c.reply.data.len { return c.reply.data[..0] }
+    c.reply.data[..count]
+}
+
+pub fn call(c: *Channel, op: i64, ctx: u32, words: []u32, response: i64,
+    bytes: i64, timeline: i64, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    c.operation = op
+    c.response = 0
+    c.count = 0
+    var req = zeroed(Request)
+    if size_of(Header) != 24 || words.len > req.data.len || bytes < 0 || bytes > c.reply.data.len * 4 ||
+        (bytes & 3) != 0 || timeline < NO_FENCE || timeline > 255 { return fail(c, "invalid request") }
+    req.header.op = op as u32
+    req.header.context = ctx
+    if timeline != NO_FENCE {
+        if c.sequence >= 0xffffffff { return fail(c, "fence overflow") }
+        c.sequence += 1
+        req.header.flags = if timeline == 0 { FENCE } else { FENCE | INFO_RING }
+        req.header.fence = c.sequence
+        req.header.ring = timeline as u32
+    }
+    for i, word in words { req.data[i] = word }
+    let out = &c.reply as *u8
+    if out == null { return fail(c, "no response buffer") }
+    let n = submit(slice_from(&req as *u8, 24 + 4 * words.len), slice_from(out, 24 + bytes))
+    if n < 0 { return fail(c, "queue failure") }
+    if n < 24 { return fail(c, "wrong response length") }
+    let reply = c.reply.header
+    c.response = reply.op as i64
+    if c.response != response { return fail(c, "device error") }
+    if n != 24 + bytes { return fail(c, "wrong response length") }
+    // QEMU returns the fence and context, with no INFO_RING bit in the
+    // reply. If a device does echo the ring, it must be the one we sent.
+    if timeline != NO_FENCE {
+        let global = reply.flags == FENCE && reply.ring == 0
+        let routed = timeline > 0 && reply.flags == (FENCE | INFO_RING) && reply.ring == req.header.ring
+        if reply.fence != c.sequence || reply.context != ctx || (!global && !routed) {
+            return fail(c, "invalid completion fence")
+        }
+    } else if reply.flags != 0 { return fail(c, "unexpected fence") }
+    c.count = bytes / 4
+    c.reason = ""
+    true
+}
+
+pub fn create(c: *Channel, ctx: u32, capset: u32, name: str,
+    comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    var body = zeroed([18]u32)
+    body[0] = name.len as u32
+    body[1] = capset
+    if !copy_into(slice_from(&body[2] as *u8, 64), name) { return fail(c, "context name too long") }
+    call(c, CTX_CREATE, ctx, body[..], OK, 0, NO_FENCE, submit)
+}
+
+pub fn destroy(c: *Channel, ctx: u32, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    let empty = zeroed([1]u32)
+    call(c, CTX_DESTROY, ctx, empty[..0], OK, 0, NO_FENCE, submit)
+}

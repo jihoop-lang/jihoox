@@ -7,6 +7,9 @@ pub import "cases/replace.jhp" as replace
 pub import "cases/catalog.jhp" as catalog
 pub import "cases/physical.jhp" as physical
 pub import "cases/pci.jhp" as pci
+pub import "cases/amdgpu.jhp" as amdgpu
+pub import "cases/renderer.jhp" as renderer
+pub import "cases/sdma.jhp" as sdma
 pub import "cases/rtl8125.jhp" as rtl8125
 pub import "cases/nvme.jhp" as nvme
 pub import "cases/heap.jhp" as heap

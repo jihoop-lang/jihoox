@@ -112,6 +112,11 @@ to wake the PHY and negotiate speed and duplex. A live link stays up.
 `:system` shows the latest reading and `:log` replays the boot reading.
 Jihoox does not yet send or receive packets.
 
+Use `:gpu` to list display adapters. In QEMU, `:gpu test` fills and copies
+pixels through VirGL. With an [RX 9060 XT DRM context](docs/gpu.md#rx-9060-xt-in-qemu),
+`:gpu sdma` sends AMD SDMA 7.0 packets and verifies the result.
+The [standalone driver](docs/gpu.md#try-the-experimental-rx-9060-xt-driver) is experimental.
+
 **To power off**, enter `:shutdown`, then `y` and Enter. An empty answer
 cancels. `:system` reports ACPI support. With a workspace disk, save
 `/work` with `:sync` first. Shutdown does not save changes automatically.

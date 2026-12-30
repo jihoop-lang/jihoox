@@ -1,0 +1,147 @@
+// LSDMA 7.0 has a programmed-I/O path for local fills and copies. The
+// three commands below can address only two spans of the first GOP row.
+// No firmware loading, general command ring, PCI writes or GPU reset.
+import "../../arch/x86_64/mmio.jhp" as mmio
+import "../../arch/x86_64/timer.jhp" as timer
+import "../../arch/x86_64/spin.jhp" { pause }
+import "../gpu_pattern.jhp" as pattern
+import "../gpu_pattern.jhp" { WIDTH }
+import "navi44.jhp" as navi
+
+// BAR5 byte offsets, LSDMA IP base 0x11400 in register units.
+const SRC = 0x451c0
+const DST = 0x451c8
+const COMMAND = 0x451d0
+const DATA = 0x451d4
+const CONTROL = 0x451d8
+const STATUS = 0x451e8
+const FILL = 0x80000000
+const CLEAN = 0x90000000 // PIO_IDLE | PIO_FIFO_EMPTY
+const ERRORS = 0x78f00
+
+pub const PIXELS = 2 * WIDTH
+const FIRST = 64
+const BYTES = WIDTH * 4
+const GUARD = FIRST - 1
+const SAVED = PIXELS + 2
+
+pub struct Engine {
+    passes: i64
+    disabled: bool
+    reason: str
+    status: i64
+    submitted: i64
+    row: [WIDTH]u32
+}
+
+fn pixel(bgr: bool, color: u32) -> u32 {
+    if bgr { return color }
+    (color & 0xff00ff00) | ((color & 255) << 16) | ((color >> 16) & 255)
+}
+
+fn complete(e: *Engine, tick: i64, comptime read: fn(i64) -> i64, comptime clock: fn() -> i64) -> bool {
+    let start = clock()
+    for spin in 0..100000 {
+        e.status = read(STATUS)
+        if e.status == CLEAN { mmio.fence(); return true }
+        if (e.status & ERRORS) != 0 || clock() - start >= tick { break }
+        pause()
+    }
+    e.reason = "PIO completion failed"
+    false
+}
+
+// PIO_CONTROL zero selects VMID 0. Write COMMAND last. The copy has two
+// distinct, non-overlapping ranges. No source address is needed for a fill.
+fn issue(e: *Engine, source: i64, target: i64, c: pattern.Colors, step: i64,
+    comptime write: fn(i64, i64)) {
+    var dest = target
+    var op = FILL | BYTES
+    if step == 0 { dest = source; write(DATA, c.center as i64) }
+    else if step == 1 { write(DATA, c.edge as i64) }
+    else {
+        dest += pattern.START * 4
+        op = pattern.COUNT * 4
+        write(SRC, source & 0xffffffff)
+        write(SRC + 4, source >> 32)
+    }
+    write(DST, dest & 0xffffffff)
+    write(DST + 4, dest >> 32)
+    write(CONTROL, 0)
+    mmio.fence()
+    write(COMMAND, op)
+    e.submitted += 1
+}
+
+fn peek(pixels: *u32, index: i64) -> u32 {
+    mmio.read((pixels + index) as *u8) as u32
+}
+
+// Verify each intermediate image, including data the command must not
+// have changed. A completion bit alone cannot prove a copy took place.
+fn matches(pixels: *u32, saved: []u32, c: pattern.Colors, step: i64) -> bool {
+    for i, old in saved {
+        var expected = old
+        if i > 0 && i <= WIDTH { expected = c.center }
+        else if i > WIDTH && i <= PIXELS && step > 0 {
+            expected = if step == 1 { c.edge } else { pattern.expected(c, i - WIDTH - 1) }
+        }
+        if peek(pixels, GUARD + i) != expected { return false }
+    }
+    true
+}
+
+pub fn exercise(e: *Engine, a: *navi.Aperture, pixels: *u32, tick: i64,
+    comptime read: fn(i64) -> i64, comptime write: fn(i64, i64), comptime clock: fn() -> i64) -> bool {
+    if e.disabled { return false }
+    e.submitted = 0
+    e.status = 0
+    if pixels == null || !timer.valid_tick(tick) { e.reason = "display or clock unavailable"; return false }
+    let scanout = navi.target(a, read)
+    if scanout.address == 0 { e.reason = scanout.reason; return false }
+    let source = scanout.address + FIRST * 4
+    let rgb = pattern.colors(e.passes)
+    let c = pattern.Colors { edge: pixel(a.bgr, rgb.edge), center: pixel(a.bgr, rgb.center) }
+    var saved = zeroed([SAVED]u32)
+    for i in 0..saved.len {
+        saved[i] = peek(pixels, GUARD + i)
+        // Jihoox's title strip leaves the high byte clear. Do not use
+        // an absent BAR's all-ones result as a backup for restoration.
+        if saved[i] == 0xffffffffu32 { e.reason = "unreadable display surface"; return false }
+    }
+    if saved[1] == c.center || saved[1 + WIDTH] == c.edge {
+        e.reason = "inconclusive initial pixels"
+        return false
+    }
+    e.reason = ""
+    for step in 0..3 {
+        e.status = read(STATUS)
+        if e.status != CLEAN { e.reason = "PIO is not idle"; break }
+        issue(e, source, source + BYTES, c, step, write)
+        if !complete(e, tick, read, clock) { break }
+        if !matches(pixels, saved[..], c, step) { e.reason = "pixel mismatch"; break }
+    }
+    if e.submitted == 0 { return false }
+    // Never race a late device write or submit a second test after an
+    // uncertain result. Only restore while the FIFO is empty and idle.
+    if (e.status & ~ERRORS) == CLEAN {
+        mmio.fence()
+        if e.reason == "" {
+            for i in 0..WIDTH { e.row[i] = pixel(a.bgr, peek(pixels, FIRST + WIDTH + i)) }
+        }
+        for i, old in saved { mmio.write((pixels + GUARD + i) as *u8, old as i64) }
+        mmio.fence()
+        for i, old in saved {
+            if peek(pixels, GUARD + i) != old { e.reason = "pixel restore failed"; break }
+        }
+    }
+    if e.reason != "" { e.disabled = true; return false }
+    e.passes += 1
+    true
+}
+
+pub fn test(e: *Engine, a: *navi.Aperture, regs: *u8, pixels: *u32, tick: i64) -> bool {
+    if regs == null { e.reason = "BAR5 unavailable"; return false }
+    exercise(e, a, pixels, tick, fn(offset) => mmio.read(regs + offset),
+        fn(offset, value) => mmio.write(regs + offset, value), timer.tsc)
+}

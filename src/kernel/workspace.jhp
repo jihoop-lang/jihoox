@@ -32,6 +32,7 @@ fn turn_off(k: *Kernel) {
         if !nvme.shutdown(&k.storage.nvme) { problem(log, "NVMe shutdown could not be confirmed.\n") }
         k.storage.mount = null
     }
+    gpu.close(&k.graphics, log)
     styled(log, "Powering off...\n", fb.OKAY)
     cpu.disable()
     power.shutdown(&k.power, k.info.tsc_per_tick)
@@ -135,6 +136,7 @@ fn system_info(k: *Kernel, w: *Workspace) {
     write(log, w.devices)
     write(log, "\n")
     rtl8125.report(&k.ethernet, log)
+    gpu.report(&k.graphics, log)
     number(log, k.pages.available >> 8)
     write(log, " MiB free of ")
     number(log, k.pages.total >> 8)
@@ -159,6 +161,13 @@ fn command(k: *Kernel, w: *Workspace, cmd: commands.Command) {
     let name = cmd.name
     if job_command(k, name, cmd.arg) { return }
     if commands.file_arg(name) { file_command(k, w, name, cmd.arg); return }
+    if name == ":gpu" {
+        if cmd.arg == "" { gpu.report(&k.graphics, log) }
+        else if cmd.arg == "test" { w.overview = gpu.test(&k.graphics, log) }
+        else if cmd.arg == "sdma" { w.overview = gpu.test_sdma(&k.graphics, log) }
+        else { problem(log, "Use :gpu, :gpu test or :gpu sdma.\n") }
+        return
+    }
     if name == ":link" {
         if cmd.arg != "" && cmd.arg != "up" { problem(log, "Use :link or :link up.\n"); return }
         rtl8125.link(&k.ethernet, log, cmd.arg == "up", k.info.tsc_per_tick, fn(ms) => sleep_init(k, ms))

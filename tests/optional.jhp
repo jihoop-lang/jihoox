@@ -3,3 +3,7 @@ pub import "cases/memory_proof.jhp" as memory_proof
 pub import "cases/guest.jhp" as guest
 // The standalone disk also needs mtools.
 pub import "cases/interactive.jhp" as interactive
+// Requires a GL-capable QEMU and an explicitly selected DRM render node.
+pub import "cases/virgl.jhp" as virgl
+// Requires a trusted guest, the AMD native renderer and an RX 9060 XT.
+pub import "cases/drm.jhp" as drm

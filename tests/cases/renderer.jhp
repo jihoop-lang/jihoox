@@ -1,0 +1,120 @@
+import std.testing { expect, expect_equal }
+import std.bytes { copy_into }
+import libjihoop.platform { os_map, os_unmap }
+import "../../src/drivers/virtio_gpu/virgl.jhp" as gpu
+
+struct Device { page: *u32, calls: i64, fault: i64 }
+
+// Keep this fixture independent of the encoder, including its swizzle,
+// rectangle boundaries, message sizes and resource retirement order.
+fn pixel(pass: i64, i: i64) -> u32 {
+    let x = i % 64
+    if (x >= 16 && x < 48) == (pass == 0) { 0xff58e4c4u32 } else { 0xff80baffu32 }
+}
+
+fn submit(d: *Device, request: []u8, reply: [var]u8) -> i64 {
+    let ops = [0x200, 0x204, 0x202, 0x204, 0x202, 0x106, 0x207, 0x207, 0x206,
+        0x203, 0x203, 0x201, 0x107, 0x102, 0x102]
+    let lengths = [96, 72, 32, 72, 32, 48, 80, 192, 72, 32, 32, 24, 32, 32, 32]
+    let pass = d.calls / ops.len
+    let at = d.calls % ops.len
+    d.calls += 1
+    var w = zeroed([48]u32)
+    if at < 0 || at >= ops.len || at >= lengths.len || request.len != lengths[at] || reply.len != 24 ||
+        !copy_into(slice_from(&w[0] as *u8, size_of([48]u32)), request) { expect(false); return -1 }
+    expect_equal(w[0] as i64, ops[at])
+    expect_equal(w[5], 0u32)
+    if at >= 6 && at <= 8 {
+        expect_equal(w[1], 1u32)
+        expect_equal(w[2] as i64, pass * 3 + at - 5)
+        expect_equal(w[3], 0u32)
+        expect_equal(w[4], 1u32)
+    } else { expect_equal(w[1], 0u32) }
+    if at == 0 {
+        if request.len < 38 { expect(false); return -1 }
+        expect_equal(w[6], 6u32)
+        expect_equal(str(request[32..38]), "Jihoox")
+    } else if at == 5 {
+        expect_equal(w[6], 2u32)
+        expect_equal(w[7], 1u32)
+        expect_equal(w[8] as i64 | (w[9] as i64 << 32), d.page as i64)
+        expect_equal(w[10], 4096u32)
+    } else if at == 7 {
+        expect_equal(w[6], 160u32)
+        expect_equal(w[12], 0x80007u32)
+        expect_equal(w[25], 0x80007u32)
+        expect_equal(w[34], 0xd0011u32)
+        expect_equal(w[35], 2u32)
+        expect_equal(w[37], 16u32)
+        expect_equal(w[40], 1u32)
+        expect_equal(w[45], 32u32)
+        expect_equal(w[46], 16u32)
+    } else if at == 8 {
+        expect_equal(w[14], 2u32)
+        expect_equal(w[16], 256u32)
+        expect_equal(w[17], 4096u32)
+        for i in 0..1024 {
+            expect_equal(d.page[i], 0u32)
+            if d.fault != 7 { d.page[i] = pixel(pass, i) }
+        }
+        if d.fault == 8 { d.page[1023] = 0 }
+    }
+    w[0] = 0x1100
+    if at == 6 {
+        if d.fault == 1 { return -1 }
+        if d.fault == 2 { return 23 }
+        if d.fault == 3 { w[0] = 0x1200 }
+        if d.fault == 4 { w[1] = 0 }
+        if d.fault == 5 { w[2] += 1 }
+        if d.fault == 6 { w[4] = 2 }
+    }
+    if at == 11 && d.fault == 9 { w[0] = 0x1200 }
+    expect(copy_into(reply, slice_from(&w[0] as *u8, 24)))
+    24
+}
+
+fn run(r: *gpu.Renderer, d: *Device) -> bool {
+    gpu.test(r, d.page, fn(request, reply) => submit(d, request, reply))
+}
+
+// Check each request, monotonic fences, the two patterns and per-pass cleanup.
+pub fn test_packets() {
+    let base = os_map(4096)
+    expect(base > 0)
+    if base <= 0 { return }
+    defer os_unmap(base as *u8, 4096)
+    var r = zeroed(gpu.Renderer)
+    var d = zeroed(Device)
+    expect(!run(&r, &d))
+    d.page = (base + 4) as *u32
+    expect(!run(&r, &d))
+    expect_equal(d.calls, 0)
+    d.page = base as *u32
+    for pass in 0..2 {
+        expect(run(&r, &d))
+        expect_equal(d.calls, 15 * (pass + 1))
+        expect_equal(r.passes, pass + 1)
+        for i, color in r.row { expect_equal(color, pixel(pass, i)) }
+    }
+}
+
+// A lost fence, stale or partial page and failed teardown must never count as a pass.
+pub fn test_errors() {
+    let base = os_map(4096)
+    expect(base > 0)
+    if base <= 0 { return }
+    defer os_unmap(base as *u8, 4096)
+    for fault in 1..10 {
+        var r = zeroed(gpu.Renderer)
+        var d = Device { page: base as *u32, calls: 0, fault }
+        for i in 0..1024 { d.page[i] = pixel(0, i) }
+        expect(!run(&r, &d))
+        expect(r.failed && r.channel.reason != "" && r.passes == 0)
+        if fault == 7 || fault == 8 { expect_equal(r.channel.reason, "pixel mismatch") }
+        let calls = d.calls
+        expect_equal(calls, if fault < 7 { 7 } else if fault == 9 { 12 } else { 15 })
+        d.fault = 0
+        expect(!run(&r, &d))
+        expect_equal(d.calls, calls)
+    }
+}

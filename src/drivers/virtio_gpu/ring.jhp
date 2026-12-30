@@ -1,0 +1,47 @@
+// One synchronous request uses both descriptors in a modern split queue.
+// The first page holds the rings. Each direction has its own payload page.
+import std.bytes { copy_into }
+import "../../arch/x86_64/mmio.jhp" as mmio
+import "../../memory/layout.jhp" { PAGE_SIZE }
+import "../../memory/words.jhp" { clear }
+
+pub const DEPTH = 2
+pub const AVAILABLE = 32
+pub const USED = 64
+pub const PAGES = 3
+
+pub struct Descriptor { address: i64, length: u32, flags: u16, next: u16 }
+
+// The allocator cleared both ring arrays. Every available entry remains
+// zero because the head is always descriptor 0. Suppress interrupts.
+pub fn post(base: i64, sequence: i64, request: []u8, limit: i64) -> bool {
+    if request.len <= 0 || request.len > PAGE_SIZE || limit <= 0 || limit > PAGE_SIZE ||
+        mmio.read16((base + USED + 2) as *u8) != sequence { return false }
+    let input = (base + PAGE_SIZE) as *u8
+    let output = (base + 2 * PAGE_SIZE) as *i64
+    if input == null || output == null || !copy_into(slice_from(input, PAGE_SIZE), request) { return false }
+    clear(slice_from(output, (limit + 7) / 8))
+    let desc = base as *Descriptor
+    desc[0] = Descriptor { address: input as i64, length: request.len as u32, flags: 1, next: 1 }
+    desc[1] = Descriptor { address: output as i64, length: limit as u32, flags: 2, next: 0 }
+    mmio.fence()
+    mmio.write((base + AVAILABLE) as *u8, (((sequence + 1) & 0xffff) << 16) | 1)
+    mmio.fence()
+    true
+}
+
+// Zero means pending. Require exactly one new head and a bounded, nonempty
+// response before copying anything out of DMA memory.
+pub fn poll(base: i64, sequence: i64, response: [var]u8) -> i64 {
+    let used = (base + USED) as *u8
+    let seen = mmio.read16(used + 2)
+    if seen == sequence { return 0 }
+    if seen != ((sequence + 1) & 0xffff) { return -1 }
+    mmio.fence()
+    let entry = used + 4 + 8 * (sequence & (DEPTH - 1))
+    let bytes = mmio.read(entry + 4)
+    if mmio.read(entry) != 0 || bytes < 1 || bytes > response.len || bytes > PAGE_SIZE { return -1 }
+    let output = (base + 2 * PAGE_SIZE) as *u8
+    if output == null || !copy_into(response, slice_from(output, bytes)) { return -1 }
+    bytes
+}

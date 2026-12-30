@@ -461,6 +461,26 @@ pub fn overview(c: *Console, info: *BootInfo) {
     boot_map(c, info)
 }
 
+// Show a magnified row from a verified GPU readback until the next
+// command. The transcript and its scroll position remain unchanged.
+pub fn swatch(c: *Console, backend: str, row: []u32) {
+    if c.top == 0 || c.scale <= 0 || row.len == 0 { return }
+    let s = c.scale
+    let width = c.screen.width as i64
+    box(c, 0, 0, width, 41 * s, STRIP)
+    let x = label(c, c.left, 17 * s, backend, INK) + 16 * s
+    let text: str = "Fill + copy"
+    let right = width - c.left - text.len * CELL * s
+    label(c, right, 17 * s, text, MINT);
+    let span = right - 16 * s - x
+    if span < row.len { return }
+    for i, rgb in row {
+        let lo = i * span / row.len
+        let hi = (i + 1) * span / row.len
+        box(c, x + lo, 13 * s, hi - lo, 15 * s, rgb & 0xffffff)
+    }
+}
+
 pub fn start(c: *Console, info: *BootInfo, pages: *phys.Allocator) {
     init(c, info)
     buffer(c, pages)

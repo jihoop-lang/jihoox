@@ -107,8 +107,9 @@ for the instruction and descriptor formats.
 ## Ethernet status
 
 Before starting the other CPUs, the [PCI scan](../src/arch/x86_64/pci_config.jhp)
-collects up to eight xHCI controllers and eight Realtek Ethernet candidates
-in one pass. The [RTL8125B driver](../src/drivers/rtl8125.jhp) uses the
+collects xHCI controllers, Realtek Ethernet candidates and
+[display adapters](gpu.md) in one pass, up to eight of each.
+The [RTL8125B driver](../src/drivers/rtl8125.jhp) uses the
 first supported adapter. It checks a type 0 Ethernet function with PCI ID
 `10ec:8125`, revision `05`, and requires firmware to have enabled memory
 decoding and assigned a non-prefetchable 64-bit BAR2. It maps the first two

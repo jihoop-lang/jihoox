@@ -1,0 +1,101 @@
+// RX 9060 XT, PCI revision c0. These offsets are bytes in BAR5 for
+// NBIF 6.3.1, HDP 7.0, MMHUB 4.1 and DCN 4.1 on this chip. Do not infer
+// register layouts for other GPUs from a matching vendor or family.
+import "../../arch/x86_64/pci_config.jhp" as pci
+import "../../boot/info.jhp" { Screen }
+import "../../memory/layout.jhp" { IDENTITY_START }
+import "../../memory/video.jhp" as video
+
+pub const ID = 0x75901002
+pub const REVISION = 0xc0
+pub const WINDOW = 0x80000
+const APERTURE = 0x10000000
+
+pub struct Aperture {
+    registers: i64
+    private offset: i64
+    private span: i64
+    private pitch: i64
+    bgr: bool
+}
+
+// Keep PCI decoding and BAR sizes as assigned by firmware. Only accept
+// a complete linear GOP surface in the first 256 MiB of the VRAM BAR.
+// The physical base in BootInfo and the kernel pixel pointer differ.
+pub fn probe(bdf: i64, screen: *Screen, comptime read: fn(i64, i64) -> i64) -> Aperture {
+    let none = zeroed(Aperture)
+    if bdf < 0 || bdf > 0xffff || (bdf & 7) != 0 || read(bdf, 0) != ID ||
+        read(bdf, 8) != (0x03000000 | REVISION) || (read(bdf, 0x0c) & 0x7f0000) != 0 { return none }
+    let command = read(bdf, 4) & 0xffff
+    if command == 0xffff || (command & 2) == 0 || video.window(screen).pixels == null ||
+        screen.width < 256 || screen.stride > 65536 { return none }
+    let low = read(bdf, 0x10)
+    let base = pci.memory(low, read(bdf, 0x14))
+    let registers = read(bdf, 0x24)
+    if (low & (APERTURE - 1)) != 12 || base < IDENTITY_START ||
+        registers < IDENTITY_START || (registers & (WINDOW - 1)) != 0 ||
+        (registers < base + APERTURE && registers + WINDOW > base) { return none }
+    let offset = screen.base as i64 - base
+    let pitch = screen.stride as i64
+    let span = pitch * screen.height as i64 * 4
+    if offset < 0 || (offset & 255) != 0 || offset > APERTURE - span { return none }
+    Aperture { registers, offset, span, pitch, bgr: screen.bgr }
+}
+
+pub struct Target { address: i64, reason: str }
+
+fn skip(reason: str) -> Target { Target { address: 0, reason } }
+
+// The active display pipe must use this exact linear, uncompressed
+// VMID 0 surface. Require both the programmed and in-use addresses, so
+// we cannot accept a pending flip, a blank pipe or an unrelated GPU.
+fn active(address: i64, pitch: i64, comptime read: fn(i64) -> i64) -> bool {
+    for pipe in 0..4 {
+        // Avoid touching registers of a power-gated HUBP.
+        if (read(0xd504 + pipe * 8) & 0xc0000000) != 0 { continue }
+        let step = 0x370 * pipe
+        let clock = read(step + 0xead4)
+        if clock == 0xffffffff || (clock & 1) == 0 { continue }
+        if (read(step + 0xead0) & 0xd) != 0 { continue } // blank or reset
+        if (read(step + 0xea94) & 0xf7f) != 8 { continue } // native 8888, no rotation or extra plane
+        if (read(step + 0xea9c) & 7) != 0 { continue } // tiled
+        if (read(step + 0xeb1c) & 0xffff) != pitch - 1 { continue }
+        if (read(step + 0xeb24) & 15) != 0 { continue } // VMID
+        if (read(step + 0xeb48) & 3) != 0 { continue } // protected or compressed
+        let low = address & 0xffffffff
+        let high = address >> 32
+        if read(step + 0xeb28) == low && read(step + 0xeb2c) == high &&
+            read(step + 0xeb60) == low && read(step + 0xeb64) == high { return true }
+    }
+    false
+}
+
+// VMID 0 addresses inside the local framebuffer aperture are direct.
+// Never send a CPU BAR address, a system-memory address or a page table
+// address to the GPU. Reject GART and overlapping AGP configurations.
+pub fn target(a: *Aperture, comptime read: fn(i64) -> i64) -> Target {
+    if a.registers == 0 { return skip("GOP is outside the supported BAR layout") }
+    let mib = read(0x378c) // RCC_CONFIG_MEMSIZE
+    if mib < 256 || mib > 16384 || read(0x3880) != 3 || (read(0x3794) & 0x80000001) != 0 {
+        return skip("VRAM access or PCI function unsupported")
+    }
+    let base = read(0x69550)
+    let top = read(0x69554)
+    if base == 0 || top < base || top > 0xffffff || a.offset + a.span > (mib << 20) ||
+        a.offset + a.span > ((top - base + 1) << 24) { return skip("invalid VRAM aperture") }
+    let agp_top = read(0x69558)
+    let agp_bottom = read(0x6955c)
+    if (read(0x69590) & 1) != 0 || agp_top > 0xffffff || agp_bottom > 0xffffff ||
+        (agp_top >= agp_bottom && agp_top >= base && agp_bottom <= top) {
+        return skip("VMID 0 translation unsupported")
+    }
+    // HDP supplies the GPU address of BAR0 byte zero in 256-byte units.
+    let low = read(0x3d80)
+    let high = read(0x3d88)
+    if high > 255 || (read(0x3d84) & 0xf30) != 0 || ((high << 40) | (low << 8)) != base << 24 {
+        return skip("HDP and MMHUB disagree")
+    }
+    let address = (base << 24) + a.offset
+    if !active(address, a.pitch, read) { return skip("no matching active display surface") }
+    Target { address, reason: "" }
+}

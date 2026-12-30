@@ -1,0 +1,230 @@
+import std.testing { expect, expect_equal }
+import "../../src/boot/info.jhp" { Screen }
+import "../../src/drivers/amdgpu/navi44.jhp" as navi
+import "../../src/drivers/amdgpu/lsdma.jhp" as dma
+
+// ReBAR above 4 GiB and an intentionally different GPU address. Model
+// a GOP surface with pitch padding 16 MiB into the PCI aperture.
+fn screen() -> Screen {
+    Screen { base: 0xf801000000 as *u32, width: 1920, height: 1080, stride: 2048,
+        size: 8847360, bgr: true }
+}
+
+fn config(bdf: i64, offset: i64) -> i64 {
+    if bdf != 0x300 { return 0xffffffff }
+    if offset == 0 { return 0x75901002 }
+    if offset == 4 { return 2 }
+    if offset == 8 { return 0x030000c0 }
+    if offset == 0xc { return 0x800000 }
+    if offset == 0x10 { return 12 }
+    if offset == 0x14 { return 0xf8 }
+    if offset == 0x24 { return 0xfcc00000 }
+    0
+}
+
+// Require the exact VGA revision, enabled BARs and a fully mapped GOP surface.
+pub fn test_aperture() {
+    var s = screen()
+    expect_equal(navi.probe(0x300, &s, config).registers, 0xfcc00000)
+    for row in [[0, 0x164e1002], [0, 0x75908086], [4, 5], [4, 0xffff], [8, 0x030000c7],
+        [8, 0x038000c0], [0xc, 0x10000], [0x10, 4], [0x10, 13], [0x10, 0x100c], [0x14, 0],
+        [0x14, 0x100000], [0x24, 0], [0x24, 0xfcc00004], [0x24, 0xfcc00008], [0x24, 0xfcc01000]] {
+        let a = navi.probe(0x300, &s, fn(bdf, offset) => {
+                if offset == row[0] { return row[1] }
+                config(bdf, offset)
+            })
+        expect_equal(a.registers, 0)
+    }
+    for address in [0, 0xf7ffffff00, 0xf800000004, 0xf80ff00000, 0xfc20000000] {
+        s.base = address as *u32
+        expect_equal(navi.probe(0x300, &s, config).registers, 0)
+    }
+    s = screen()
+    s.size -= 1
+    expect_equal(navi.probe(0x300, &s, config).registers, 0)
+    s = screen()
+    s.width = 192
+    expect_equal(navi.probe(0x300, &s, config).registers, 0)
+}
+
+fn registers(offset: i64) -> i64 {
+    if offset == 0x378c { return 16304 }
+    if offset == 0x3880 { return 3 }
+    if offset == 0x3d80 { return 0x80000000 }
+    if offset == 0x69550 { return 0x8000 }
+    if offset == 0x69554 { return 0x83fa }
+    if offset == 0xea94 { return 8 }
+    if offset == 0xead4 { return 1 }
+    if offset == 0xeb1c { return 2047 }
+    if offset == 0xeb28 || offset == 0xeb60 { return 0x01000000 }
+    if offset == 0xeb2c || offset == 0xeb64 { return 0x80 }
+    if offset == 0x451e8 { return 0x90000000 }
+    0
+}
+
+// Cross-check all four display pipes against the host aperture and VMID 0.
+pub fn test_scanout() {
+    var s = screen()
+    var a = navi.probe(0x300, &s, config)
+    for pipe in 0..4 {
+        let scanout = navi.target(&a, fn(offset) => {
+                if offset < 0xea00 || offset > 0xf600 { return registers(offset) }
+                registers(offset - pipe * 0x370)
+            })
+        expect_equal(scanout.address, 0x8001000000)
+        expect_equal(scanout.reason, "")
+    }
+    for row in [[0x378c, 0], [0x378c, 0xffffffff], [0x3880, 1], [0x3794, 1], [0x3794, 0x80000000],
+        [0x3d80, 0x80000001], [0x3d84, 0x10], [0x3d84, 0x100], [0x3d88, 1],
+        [0x69550, 0], [0x69554, 0x7fff], [0x69554, 0x8000], [0x69554, 0xffffffff],
+        [0x69558, 0x8000], [0x69590, 1], [0xead0, 1], [0xead0, 4], [0xead0, 8],
+        [0xd504, 0x80000000], [0xd504, 0xffffffff], [0xead4, 0], [0xead4, 0xffffffff],
+        [0xea94, 3], [0xea94, 0x108], [0xea94, 0x808], [0xea9c, 1],
+        [0xeb24, 2], [0xeb1c, 1919], [0xeb28, 0], [0xeb2c, 0xf8], [0xeb48, 1],
+        [0xeb48, 2], [0xeb60, 0], [0xeb64, 0x10000080]] {
+        let scanout = navi.target(&a, fn(offset) => {
+                if offset == row[0] { return row[1] }
+                registers(offset)
+            })
+        expect_equal(scanout.address, 0)
+        expect(scanout.reason != "")
+    }
+    // Do not even sample a pipe whose power domain is off.
+    let asleep = navi.target(&a, fn(offset) => {
+            if offset >= 0xd504 && offset <= 0xd51c { return 0x80000000 }
+            expect(offset < 0xea00 || offset > 0xf600)
+            registers(offset)
+        })
+    expect_equal(asleep.address, 0)
+}
+
+struct Device {
+    row: [256]u32
+    writes: i64
+    commands: i64
+    data: i64
+    low: i64
+    busy: bool
+    now: i64
+    fault: i64
+}
+
+fn read(d: *Device, offset: i64) -> i64 {
+    if offset == 0x69550 && d.fault == 1 { return 0 }
+    if offset != 0x451e8 { return registers(offset) }
+    if d.fault == 2 { return 0x10000000 }
+    if d.commands > 0 {
+        if d.fault == 3 { return 0xffffffff }
+        if d.fault == 4 { return 0x90000100 }
+        if d.fault == 5 || d.fault == 6 { return 0x20000000 }
+    }
+    if d.busy { d.busy = false; return 1 }
+    0x90000000
+}
+
+fn write(d: *Device, reg: i64, data: i64) {
+    let at = d.writes
+    let order = [0x451d4, 0x451c8, 0x451cc, 0x451d8, 0x451d0,
+        0x451d4, 0x451c8, 0x451cc, 0x451d8, 0x451d0,
+        0x451c0, 0x451c4, 0x451c8, 0x451cc, 0x451d8, 0x451d0]
+    if at < 0 || at >= order.len { return expect(false) }
+    expect_equal(reg, order[at])
+    d.writes += 1
+    if reg == 0x451d4 { d.data = data }
+    if reg == 0x451c8 { d.low = data }
+    if reg == 0x451cc || reg == 0x451c4 { expect_equal(data, 0x80) }
+    if reg == 0x451d8 { expect_equal(data, 0) }
+    if reg == 0x451c0 { expect_equal(data, 0x01000100) }
+    if reg != 0x451d0 { return }
+    d.commands += 1
+    d.busy = true
+    if d.commands < 3 {
+        expect_equal(data, 0x80000100)
+        expect_equal(d.low, 0x01000000 + d.commands * 256)
+        let start = d.commands * 64
+        if d.fault != 7 {
+            for i in start..start + 64 {
+                if i >= 0 && i < d.row.len { d.row[i] = d.data as u32 }
+            }
+        }
+    } else {
+        expect_equal(data, 128)
+        expect_equal(d.low, 0x01000240)
+        if d.fault != 8 {
+            for i in 0..32 { d.row[144 + i] = d.row[64 + i] }
+        }
+        if d.fault == 9 { d.row[192] = 1 }
+    }
+}
+
+fn run(e: *dma.Engine, d: *Device, bgr: bool, tick: i64) -> bool {
+    var s = screen()
+    s.bgr = bgr
+    var a = navi.probe(0x300, &s, config)
+    dma.exercise(e, &a, &d.row[0], tick, fn(offset) => read(d, offset),
+        fn(offset, value) => write(d, offset, value), fn() => {
+            if d.fault != 6 { d.now += 10000 }
+            d.now
+        })
+}
+
+// Two 256-byte fills and one 128-byte copy must verify and restore the entire row.
+pub fn test_commands() {
+    for bgr in [false, true] {
+        var e = zeroed(dma.Engine)
+        for pass in 0..2 {
+            var d = zeroed(Device)
+            for i in 0..d.row.len { d.row[i] = (i * 13 + 5) as u32 }
+            let original = d.row
+            expect(run(&e, &d, bgr, 100000))
+            expect_equal(d.writes, 16)
+            expect_equal(e.passes, pass + 1)
+            expect_equal(e.submitted, 3)
+            expect(!e.disabled && d.row == original)
+            for i, pixel in e.row {
+                let middle = i >= 16 && i < 48
+                expect_equal(pixel, if middle == (pass == 0) { 0xff58e4c4u32 } else { 0xff80baffu32 })
+            }
+            if pass == 0 { expect_equal(d.data, if bgr { 0xff80baff } else { 0xffffba80 }) }
+        }
+    }
+}
+
+// Untrusted mappings, a missing clock and an occupied engine never receive a write.
+pub fn test_skip() {
+    var e = zeroed(dma.Engine)
+    for fault in 0..3 {
+        var d = zeroed(Device)
+        d.fault = fault
+        expect(!run(&e, &d, true, if fault == 0 { 0 } else { 100000 }))
+        expect_equal(d.writes, 0)
+        expect(!e.disabled && e.reason != "")
+    }
+    var d = zeroed(Device)
+    d.row[64] = 0xff58e4c4
+    expect(!run(&e, &d, true, 100000))
+    expect_equal(d.writes, 0)
+    for i in 0..d.row.len { d.row[i] = 0xffffffff }
+    expect(!run(&e, &d, true, 100000))
+    expect_equal(e.reason, "unreadable display surface")
+    expect_equal(d.writes, 0)
+}
+
+// Stop on lost MMIO, hardware errors, a stalled timer, a no-op or a damaged guard.
+pub fn test_stop() {
+    for fault in 3..10 {
+        var e = zeroed(dma.Engine)
+        var d = zeroed(Device)
+        d.fault = fault
+        expect(!run(&e, &d, true, 100000))
+        expect_equal(d.commands, if fault < 8 { 1 } else { 3 })
+        expect(e.disabled && e.reason != "" && e.passes == 0)
+        if fault == 4 || fault >= 7 { expect(d.row == zeroed([256]u32)) }
+        else { expect_equal(d.row[64], 0xff58e4c4u32) }
+        if fault == 5 { expect_equal(d.now, 110000) }
+        let writes = d.writes
+        d.fault = 0
+        expect(!run(&e, &d, true, 100000))
+        expect_equal(d.writes, writes)
+    }
+}

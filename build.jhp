@@ -28,6 +28,19 @@ pub fn boot(ctx: *Context) {
     run(ctx, media.machine(ctx, ESP, "512M", ctx.args))
 }
 
+// Boot the interactive image on a chosen host render node. Native AMD
+// contexts are opt-in even when the host supports them.
+pub fn gpu(ctx: *Context) {
+    let args = ctx.args
+    if args.len < 1 || (args[0] != "virgl" && args[0] != "sdma") {
+        fatal("use jihoop build gpu -- virgl or jihoop build gpu -- sdma")
+    }
+    let renderer = if args[0] == "sdma" { media.AmdDrm } else { media.Virgl }
+    let cmd = media.gpu(ctx, ESP, renderer, args[1..])
+    build(ctx)
+    run(ctx, cmd)
+}
+
 // Publish a standalone FAT disk only after mtools has copied both files.
 pub fn image(ctx: *Context) {
     publish(ctx, "out", ["esp", "jihoox.img"], [ctx.compiler, "tools/stage.jhp", "image", ctx.opt])

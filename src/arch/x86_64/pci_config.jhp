@@ -1,9 +1,11 @@
 // One segment of 256 buses with 32 slots of up to eight functions.
 // BDF is the packed bus/device/function field of a configuration address.
+import "../../memory/layout.jhp" { IDENTITY_START }
+
 pub const XHCI = 0x0c0330
 
 pub struct Slots { private items: [8]i64, private count: i64 }
-pub struct Controllers { xhci: Slots, rtl8125: Slots }
+pub struct Controllers { xhci: Slots, rtl8125: Slots, display: Slots }
 
 fn add(slots: *Slots, bdf: i64) {
     let n = slots.count
@@ -50,6 +52,7 @@ pub fn scan(comptime read: fn(i64, i64) -> i64) -> Controllers {
             let class_rev = read(bdf, 8)
             if (class_rev >> 8) == XHCI { add(&devices.xhci, bdf) }
             else if rtl8125(device, class_rev) { add(&devices.rtl8125, bdf) }
+            else if (class_rev >> 24) == 3 { add(&devices.display, bdf) }
         }
     }
     devices
@@ -97,4 +100,116 @@ pub fn work_nvme(comptime read: fn(i64, i64) -> i64) -> i64 {
     let low = read(WORK_SLOT, 0x10)
     if (low & 0x1fff) != 0 && (low & 0x1fff) != 4 { return 0 }
     memory(low, if (low & 4) == 0 { 0 } else { read(WORK_SLOT, 0x14) })
+}
+
+// A secondary QEMU virtio-gpu-pci device. With hostmem, QEMU moves the
+// modern registers from BAR4 to BAR2 and uses BAR4 for blob mappings.
+// Leave VGA and the GOP console alone. No BAR sizing writes.
+pub const GPU_SLOT = 11 << 3
+pub const GPU_DEVICE = 0x2000
+pub const GPU_NOTIFY = 0x3000
+pub const GPU_WINDOW = 0x4000
+pub const GPU_VIRGL = 1
+pub const GPU_BLOBS = GPU_VIRGL | 8 | 16 // RESOURCE_BLOB and CONTEXT_INIT
+
+pub struct GpuBars { regs: i64, host: i64 }
+
+fn gpu_base(offset: i64, comptime read: fn(i64, i64) -> i64) -> i64 {
+    let low = read(GPU_SLOT, offset)
+    if (low & (GPU_WINDOW - 1)) != 12 { return 0 } // 64-bit, prefetchable
+    let base = memory(low, read(GPU_SLOT, offset + 4))
+    if base < IDENTITY_START { return 0 }
+    base
+}
+
+pub fn gpu_bars(comptime read: fn(i64, i64) -> i64) -> GpuBars {
+    let none = zeroed(GpuBars)
+    let slot = GPU_SLOT
+    if read(slot, 0) != 0x10501af4 || read(slot, 8) != 0x03800001 ||
+        (read(slot, 0x0c) & 0x7f0000) != 0 || (read(slot, 4) & 0x100000) == 0 { return none }
+    var at = read(slot, 0x34) & 255
+    var bar = 0
+    var size = 0
+    var common = false
+    var notify = false
+    var isr = false
+    var device = false
+    // Track occupied dwords in the conventional PCI capability area.
+    // Reject cycles and lengths that overlap another capability.
+    var occupied = 0
+    for hop in 0..48 {
+        if at == 0 { break }
+        if at < 0x40 || (at & 3) != 0 { return none }
+        let header = read(slot, at)
+        let vendor = (header & 255) == 9
+        let bytes = if vendor { (header >> 16) & 255 } else { 4 }
+        if bytes < 4 || at + bytes > 256 { return none }
+        let mask = ((1 << ((bytes + 3) >> 2)) - 1) << ((at - 0x40) >> 2)
+        if (occupied & mask) != 0 { return none }
+        occupied = occupied | mask
+        if vendor {
+            let kind = header >> 24
+            if bytes < 16 || (kind == 5 && bytes < 20) { return none }
+            if kind >= 1 && kind <= 4 {
+                let index = read(slot, at + 4) & 255
+                if (index != 2 && index != 4) || (bar != 0 && index != bar) { return none }
+                bar = index
+                let offset = read(slot, at + 8)
+                let length = read(slot, at + 12)
+                if length == 0 || length > 4096 { return none }
+                if kind == 1 {
+                    if common || offset != 0 || length < 56 { return none }
+                    common = true
+                } else if kind == 2 {
+                    if notify || bytes < 20 || offset != GPU_NOTIFY || length < 2 ||
+                        read(slot, at + 16) != 4 { return none }
+                    notify = true
+                } else if kind == 3 {
+                    if isr || offset != 0x1000 { return none }
+                    isr = true
+                } else {
+                    if device || offset != GPU_DEVICE || length < 16 { return none }
+                    device = true
+                }
+            } else if kind == 8 {
+                // VIRTIO_GPU_SHM_ID_HOST_VISIBLE is ID 1. The capability
+                // covers BAR4 starting at offset zero, including offset_hi.
+                if size != 0 || bytes < 24 || read(slot, at + 4) != 0x104 ||
+                    read(slot, at + 8) != 0 || read(slot, at + 16) != 0 { return none }
+                let high = read(slot, at + 20)
+                if high > 0xfffff { return none }
+                size = (high << 32) | read(slot, at + 12)
+                if size < GPU_WINDOW || (size & (size - 1)) != 0 { return none }
+            }
+        }
+        at = (header >> 8) & 255
+    }
+    if at != 0 || !common || !notify { return none }
+    let bar4 = gpu_base(0x20, read)
+    if bar4 == 0 { return none }
+    if bar == 4 && size == 0 { return GpuBars { regs: bar4, host: 0 } }
+    if bar != 2 || !device || !isr || size == 0 || (bar4 & (size - 1)) != 0 { return none }
+    let bar2 = gpu_base(0x18, read)
+    if bar2 == 0 || (bar2 < bar4 + size && bar4 < bar2 + GPU_WINDOW) { return none }
+    GpuBars { regs: bar2, host: bar4 }
+}
+
+// Only request native contexts when both features and the corresponding
+// host-visible PCI window are available. VirGL alone uses guest memory.
+pub fn gpu_features(bits: i64, shared: bool) -> i64 {
+    if bits == 0xffffffff || (bits & GPU_VIRGL) == 0 { return 0 }
+    if shared && (bits & GPU_BLOBS) == GPU_BLOBS { return GPU_BLOBS }
+    GPU_VIRGL
+}
+
+// Bound both retries and the number of GET_CAPSET_INFO commands.
+pub fn gpu_capsets(comptime generation: fn() -> i64, comptime read: fn() -> i64) -> i64 {
+    for attempt in 0..8 {
+        let before = generation()
+        let count = read()
+        if before != generation() { continue }
+        if count >= 1 && count <= 16 { return count }
+        return 0
+    }
+    0
 }

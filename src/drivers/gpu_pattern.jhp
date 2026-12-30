@@ -1,0 +1,19 @@
+// A short, opaque BGRA scan line. A render target cleared to the edge
+// color gets its middle half from a second, independently cleared surface.
+pub const WIDTH = 64
+pub const START = WIDTH / 4
+pub const COUNT = WIDTH / 2
+
+pub struct Colors { edge: u32, center: u32 }
+
+// Alternate on every pass so a stale texture cannot pass the next test.
+pub fn colors(pass: i64) -> Colors {
+    let blue = 0xff80baffu32
+    let mint = 0xff58e4c4u32
+    if (pass & 1) == 0 { Colors { edge: blue, center: mint } }
+    else { Colors { edge: mint, center: blue } }
+}
+
+pub fn expected(c: Colors, x: i64) -> u32 {
+    if x >= START && x < START + COUNT { c.center } else { c.edge }
+}

@@ -86,6 +86,19 @@ pub fn test_link(ctx: *Context) {
     }
 }
 
+// Complete a GPU test only on an explicit argument, without a path lookup.
+pub fn test_gpu(ctx: *Context) {
+    var matches = zeroed(cmd.Matches)
+    var s = zeroed(session.Session)
+    for row in [[":gp", ":gpu "], [":gpu ", ":gpu "], [":gpu te", ":gpu test"],
+        [":gpu s", ":gpu sdma"], [":gpu x", ":gpu x"]] {
+        var l = zeroed(line.Line)
+        expect(line.insert(&l, row[0]))
+        cmd.complete(ctx.mem, &s, &l, &matches)
+        expect_equal(line.text(&l), row[1])
+    }
+}
+
 // Complete only job PIDs still available for collection, including a common prefix.
 pub fn test_pids(ctx: *Context) {
     var matches = zeroed(cmd.Matches)

@@ -24,6 +24,7 @@ import "schedule.jhp" { COUNT }
 import "../boot/uefi.jhp" { handoff }
 import "../boot/info.jhp" { BootInfo }
 import "../drivers/framebuffer.jhp" as fb
+import "../drivers/gpu.jhp" as gpu
 import "../drivers/serial.jhp" as serial
 import "../drivers/keyboard.jhp" as keyboard
 import "../drivers/xhci.jhp" as xhci
@@ -98,6 +99,7 @@ struct Kernel {
     input: keys.Keys
     usb: *xhci.Controller
     ethernet: rtl8125.Adapter
+    graphics: gpu.Graphics
     polls: i64
     queue: sched.Queue
     frames: [COUNT]*trap.Frame
@@ -196,6 +198,7 @@ fn kernel_main(context: *u8) -> never {
     var devices = pci.scan()
     k.usb = xhci.init(&k.kernel, pci.addresses(&devices.xhci), k.info.tsc_per_tick, log)
     k.ethernet = rtl8125.init(&k.kernel, pci.addresses(&devices.rtl8125), log)
+    gpu.init(&k.graphics, &k.kernel, &k.info, pci.addresses(&devices.display), log)
     let scratch = frame_pages(k, 4096)
     k.disk = fs.mount(k.info.fs, k.info.fs_size as i64, scratch as *u8, 4096 * phys.PAGE_SIZE)
     if k.disk == null { panic(log, "Cannot mount the boot archive") }

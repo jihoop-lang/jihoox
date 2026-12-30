@@ -1,0 +1,66 @@
+// SDMA 7.0 packets for a private AMDGPU process address space. These
+// two addresses are valid only after the DRM driver maps our two GTT
+// objects. They are neither PCI addresses nor physical VRAM addresses.
+import "../../arch/x86_64/mmio.jhp" as mmio
+import "../gpu_pattern.jhp" as pattern
+import "../gpu_pattern.jhp" { WIDTH }
+
+pub const DATA_VA: u32 = 0x10000000
+pub const LIST_VA: u32 = 0x10001000
+pub const LIST_BYTES = 128
+pub const PIXELS = WIDTH * 2
+
+// Leave room on both sides of each span. The rest of the data page
+// stays poisoned so a wrong length, location or direction is observable.
+const SOURCE = 256
+const TARGET = 512
+const GUARD: u32 = 0x5aa55aa5
+const FILL32: u32 = 0x8000000b
+const COPY_LINEAR: u32 = 1
+
+// Counts are in bytes minus one. A NOP separates the fills from their
+// consumer. Pad to two 16-dword blocks with SDMA NOPs.
+fn commands(c: pattern.Colors) -> [32]u32 {
+    let src = DATA_VA + (4 * SOURCE) as u32
+    let dst = DATA_VA + (4 * TARGET) as u32
+    let length = (4 * WIDTH - 1) as u32
+    let middle = dst + (4 * pattern.START) as u32
+    let bytes = (4 * pattern.COUNT - 1) as u32
+    [FILL32, src, 0, c.center, length,
+        FILL32, dst, 0, c.edge, length, 0,
+        COPY_LINEAR, bytes, 0, src, 0, middle, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+fn word(base: *u8, i: i64) -> u32 { mmio.read(base + 4 * i) as u32 }
+
+// Do not submit an indirect buffer until its entire contents and the
+// separate destination page are visible and match what we wrote.
+pub fn prepare(list: *u8, data: *u8, c: pattern.Colors) -> bool {
+    let ib = commands(c)
+    for i in 0..1024 { mmio.write(data + 4 * i, GUARD as i64) }
+    for i, cmd in ib { mmio.write(list + 4 * i, cmd as i64) }
+    mmio.fence()
+    for i, cmd in ib { if word(list, i) != cmd { return false } }
+    for i in 0..1024 { if word(data, i) != GUARD { return false } }
+    true
+}
+
+// Called only after both the VirtIO context fence and AMD DMA fence
+// have completed. A partial, stale or empty transfer never counts.
+pub fn verify(list: *u8, data: *u8, c: pattern.Colors, row: [var]u32) -> bool {
+    if row.len != WIDTH { return false }
+    mmio.fence()
+    for i, cmd in commands(c) { if word(list, i) != cmd { return false } }
+    for i in 0..1024 {
+        let value = word(data, i)
+        if i >= SOURCE && i < SOURCE + WIDTH {
+            if value != c.center { return false }
+        } else if i >= TARGET && i < TARGET + WIDTH {
+            let x = i - TARGET
+            if x < 0 || x >= row.len || value != pattern.expected(c, x) { return false }
+            row[x] = value
+        } else if value != GUARD { return false }
+    }
+    true
+}

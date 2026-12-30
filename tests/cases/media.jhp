@@ -189,14 +189,43 @@ pub fn test_resume(ctx: *Context) {
     expect(read(ctx, work.IMAGE) == work_image)
 }
 
+fn record_qemu_args(ctx: *Context) {
+    jihoop(ctx, ["build", "--offline", "-e",
+            "fn main(argc: i64, argv: **u8) { for i in 1..argc { println(argv[i]) } }", "-o", "boot-test"])
+    set_env(ctx, "QEMU_SYSTEM_X86_64", "./boot-test")
+}
+
+// Only an explicit SDMA boot enables native contexts. Both paths use the interactive image.
+pub fn test_gpu(ctx: *Context) {
+    fixture(ctx)
+    record_qemu_args(ctx)
+    let cmd = [ctx.compiler, "build", "gpu", "--offline", ctx.opt, "--", "sdma"]
+    set_env(ctx, "JIHOOX_RENDER_NODE", "")
+    expect_command(ctx, cmd[..5], 1, AnyOutput, includes("use jihoop build gpu"))
+    expect_command(ctx, cmd, 1, AnyOutput, includes("set JIHOOX_RENDER_NODE"))
+    set_env(ctx, "JIHOOX_RENDER_NODE", "/gpu path/device,0")
+    expect_command(ctx, [ctx.compiler, "build", "gpu", "--offline", "--", "other"],
+        1, AnyOutput, includes("use jihoop build gpu"))
+    let amd = capture(ctx, cmd)
+    expect(contains(amd, "-vga\nstd\n-device\nvirtio-gpu-gl-pci,addr=0xb,blob=on,hostmem=64M,drm_native_context=on\n"))
+    let kernel = read(ctx, "out/esp/EFI/BOOT/BOOTX64.EFI")
+    let files = volume(ctx, "out/esp", kernel, "interactive")
+    let gl = capture(ctx, [ctx.compiler, "build", "gpu", "--offline", ctx.opt, "--", "virgl", "-vga", "none"])
+    expect(!contains(gl, "drm_native_context") && !contains(gl, "-vga\nstd"))
+    expect(contains(gl, "-device\nvirtio-gpu-gl-pci,addr=0xb\n") && contains(gl, "-vga\nnone\n"))
+    expect(volume(ctx, "out/esp", kernel, "interactive") == files)
+    for log in [amd, gl] {
+        expect(contains(log, "readonly=on,file=fat:out/esp\n"))
+        expect(contains(log, "-display\negl-headless,rendernode=/gpu path/device,,0\n"))
+    }
+}
+
 // Build and resume use the same NVMe namespace and read-only inbox.
 pub fn test_nvme(ctx: *Context) {
     fixture(ctx)
     mkdir(ctx, "host project")
     write(ctx, "host project/hello", "program")
-    jihoop(ctx, ["build", "--offline", "-e",
-            "fn main(argc: i64, argv: **u8) { for i in 1..argc { println(argv[i]) } }", "-o", "boot-test"])
-    set_env(ctx, "QEMU_SYSTEM_X86_64", "./boot-test")
+    record_qemu_args(ctx)
     let build = [ctx.compiler, "build", "nvme", "--offline", ctx.opt, "--",
         "--inbox", "host project", "-display", "none"]
     let start = capture(ctx, build)

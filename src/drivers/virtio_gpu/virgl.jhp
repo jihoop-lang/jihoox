@@ -1,0 +1,114 @@
+// A fixed off-screen VirGL workload. Only the kernel constructs messages.
+// The renderer owns two small textures, one context and one permanently
+// pinned page for the second texture. No display or scanout changes.
+import "control.jhp" as control
+import "control.jhp" { RESOURCE_UNREF, SUBMIT_3D }
+import "../../arch/x86_64/mmio.jhp" as mmio
+import "../gpu_pattern.jhp" as pattern
+import "../gpu_pattern.jhp" { WIDTH }
+
+pub const HEIGHT = 16
+pub const BYTES = pattern.WIDTH * HEIGHT * 4
+const RESOURCE_CREATE_3D = 0x204
+const ATTACH_BACKING = 0x106
+const DETACH_BACKING = 0x107
+const CTX_ATTACH_RESOURCE = 0x202
+const CTX_DETACH_RESOURCE = 0x203
+const TRANSFER_FROM_HOST_3D = 0x206
+const CONTEXT: u32 = 1
+const SOURCE: u32 = 1
+const TARGET: u32 = 2
+const BGRA: u32 = 1
+
+pub struct Renderer {
+    channel: control.Channel
+    failed: bool
+    passes: i64
+    row: [WIDTH]u32
+}
+
+fn send(r: *Renderer, op: i64, ctx: u32, words: []u32,
+    comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    let wait = op == SUBMIT_3D || op == TRANSFER_FROM_HOST_3D
+    let timeline = if wait { 0 } else { control.NO_FENCE }
+    control.call(&r.channel, op, ctx, words, control.OK, 0, timeline, submit)
+}
+
+fn setup(r: *Renderer, page: i64, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    if !control.create(&r.channel, CONTEXT, 0, "Jihoox", submit) { return false }
+    for id in [SOURCE, TARGET] {
+        // Texture 2D, BGRA8_UNORM, render target and sampler view.
+        let texture = [id, 2, BGRA, 10, WIDTH as u32, HEIGHT as u32, 1, 1, 0, 0, 0, 0]
+        if !send(r, RESOURCE_CREATE_3D, 0, texture[..], submit) ||
+            !send(r, CTX_ATTACH_RESOURCE, CONTEXT, [id, 0], submit) { return false }
+    }
+    send(r, ATTACH_BACKING, 0, [TARGET, 1, page as u32, (page >> 32) as u32, BYTES as u32, 0], submit)
+}
+
+// No render state is needed at the prompt. Retire it while the display
+// is still live, after the final transfer's fence has signalled.
+fn finish(r: *Renderer, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    for id in [TARGET, SOURCE] {
+        if !send(r, CTX_DETACH_RESOURCE, CONTEXT, [id, 0], submit) { return false }
+    }
+    control.destroy(&r.channel, CONTEXT, submit) &&
+        send(r, DETACH_BACKING, 0, [TARGET, 0], submit) &&
+        send(r, RESOURCE_UNREF, 0, [TARGET, 0], submit) &&
+        send(r, RESOURCE_UNREF, 0, [SOURCE, 0], submit)
+}
+
+const CREATE_SURFACE: u32 = ((5 << 16) | (8 << 8) | 1) as u32
+const FRAMEBUFFER: u32 = ((3 << 16) | 5) as u32
+const CLEAR: u32 = ((8 << 16) | 7) as u32
+const COPY_REGION: u32 = ((13 << 16) | 17) as u32
+const COLOR0: u32 = 4
+
+union Float { value: f32, bits: u32 }
+fn channel(value: u32) -> u32 {
+    (Float { value: (value & 255) as f32 / 255.0f32 }).bits
+}
+
+fn clear(id: u32, color: u32) -> [13]u32 {
+    [FRAMEBUFFER, 1, 0, id, CLEAR, COLOR0, channel(color >> 16), channel(color >> 8),
+        channel(color), channel(color >> 24), 0, 0, 0]
+}
+
+fn render(r: *Renderer, page: *u32, c: pattern.Colors, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    // Object and resource names are separate namespaces.
+    if !setup(r, page as i64, submit) || !send(r, SUBMIT_3D, CONTEXT, [48u32, 0,
+            CREATE_SURFACE, SOURCE, SOURCE, BGRA, 0, 0,
+            CREATE_SURFACE, TARGET, TARGET, BGRA, 0, 0], submit) { return false }
+    var list = zeroed([42]u32)
+    list[0] = 40u32 * 4
+    for i, word in clear(SOURCE, c.center) { list[2 + i] = word }
+    for i, word in clear(TARGET, c.edge) { list[15 + i] = word }
+    let copy: [14]u32 = [COPY_REGION, TARGET, 0, pattern.START as u32, 0, 0, SOURCE, 0,
+        0, 0, 0, pattern.COUNT as u32, HEIGHT as u32, 1]
+    for i, word in copy { list[28 + i] = word }
+    if !send(r, SUBMIT_3D, CONTEXT, list[..], submit) { return false }
+    // A no-op transfer must fail even if the previous frame was correct.
+    for i in 0..BYTES / 4 { page[i] = 0 }
+    mmio.fence()
+    if !send(r, TRANSFER_FROM_HOST_3D, CONTEXT, [
+            0, 0, 0, pattern.WIDTH as u32, HEIGHT as u32, 1, 0, 0, TARGET, 0, (pattern.WIDTH * 4) as u32, BYTES as u32], submit) { return false }
+    mmio.fence()
+    if !finish(r, submit) { return false }
+    for i in 0..BYTES / 4 {
+        if page[i] != pattern.expected(c, i % pattern.WIDTH) {
+            r.channel.operation = TRANSFER_FROM_HOST_3D
+            r.channel.reason = "pixel mismatch"
+            return false
+        }
+    }
+    for i in 0..r.row.len { r.row[i] = page[i] }
+    true
+}
+
+// A timeout or a device error leaves resources pinned and the context
+// unusable. Never retry with the same IDs or accept a late completion.
+pub fn test(r: *Renderer, page: *u32, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    if r.failed || page == null || (page as i64 & 4095) != 0 { return false }
+    if !render(r, page, pattern.colors(r.passes), submit) { r.failed = true; return false }
+    r.passes += 1
+    true
+}
