@@ -1,0 +1,13 @@
+// A normal JX64 program. The editor has no kernel pointers, privileges
+// or lifetime beyond its own address space.
+import std.task { context }
+import std.arena { release }
+import "source.jhp" as app
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let ctx = context(argc, argv)
+    defer release(ctx.mem)
+    let panel = app.open(ctx)
+    if panel == null { return 1 }
+    app.edit(panel)
+}

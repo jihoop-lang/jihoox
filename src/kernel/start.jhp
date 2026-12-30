@@ -15,7 +15,6 @@ import "../boot/clock.jhp" as wallclock
 import "../arch/x86_64/smp.jhp" as smp
 import "../arch/x86_64/smp.jhp" { MAX_CPUS }
 import "../process/output.jhp" as capture
-import "../process/diagnostic.jhp" as diagnostic
 import "timeout.jhp" as time
 import "schedule.jhp" { COUNT }
 import "../boot/uefi.jhp" { handoff }
@@ -40,16 +39,12 @@ import "../process/user.jhp" as user
 import "schedule.jhp" as sched
 import "terminal.jhp" as terminal
 import "../ui/line.jhp" as line
-import "../ui/dubeol.jhp" as dubeol
 import "session.jhp" as session
 import "commands.jhp" as commands
 import "browse.jhp" as browse
 import "invocation.jhp" as invocation
 import "commands.jhp" { JOB_SLOTS }
-import "../ui/editor.jhp" as editor
-import "../ui/editor/prompt.jhp" as edit_prompt
 import "edit_target.jhp" as edit_target
-import "../ui/syntax.jhp" as syntax
 import std.bytes { IntBuffer, format_int_text, copy_into }
 import std.repl as repl
 import "log.jhp" { Log, write, styled, transcript, number, hex, panic, emergency }
@@ -124,8 +119,6 @@ include "help.jhp"
 include "workspace.jhp"
 include "files.jhp"
 include "storage.jhp"
-include "source.jhp"
-include "check.jhp"
 
 fn kernel_main(context: *u8) -> never {
     let k = context as *Kernel

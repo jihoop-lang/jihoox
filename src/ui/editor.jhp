@@ -41,6 +41,13 @@ fn matches(b: *Buffer, data: str) -> bool {
     n >= 0 && n <= b.original.len && n == data.len && str(b.original[..n]) == data
 }
 
+pub fn original(b: *Buffer) -> str {
+    let n = b.saved
+    if n < 0 || n > b.original.len { return "" }
+    str(b.original[..n])
+}
+
+pub fn exists(b: *Buffer) -> bool { b.exists }
 pub fn dirty(b: *Buffer) -> bool { b.modified }
 pub fn revision(b: *Buffer) -> i64 { b.revision }
 

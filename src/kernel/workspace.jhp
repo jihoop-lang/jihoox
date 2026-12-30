@@ -5,9 +5,7 @@ struct Workspace {
     history: line.History
     input: line.Line
     matches: commands.Matches
-    buffer: editor.Buffer
     results: browse.Page
-    check_output: capture.Output
     devices: str
     overview: bool
 }
@@ -124,8 +122,6 @@ fn run_command(k: *Kernel, text: str, background: bool) {
     let path = if input.path == "" { "/examples/greet.jhp" } else { input.path }
     run_args(k, path, input.args)
 }
-
-fn run_file(k: *Kernel, path: str) { run_args(k, path, zeroed([]str)) }
 
 fn run_args(k: *Kernel, path: str, args: []str) {
     var full = zeroed(line.Line)
@@ -315,6 +311,7 @@ fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
         else if ps2 { "PS/2 keyboard   /   :sync /work" }
         else { "COM1   /   :sync /work" }
     }
+    k.screen_status = w.devices
     log.recording = false
     fb.clear(&log.console)
     fb.title(&log.console, "Workspace", w.devices)

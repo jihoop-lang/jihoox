@@ -17,35 +17,58 @@ fn message(p: *Panel, parts: []str) {
     if n >= 0 && n <= p.feedback.len { p.message = str(p.feedback[..n]) }
 }
 
-// The compiler runs on the saved file with --offline and never runs it.
-// Keep the ordinary error output in scrollback, even for a different file.
-fn check_buffer(k: *Kernel, w: *Workspace, p: *Panel) -> bool {
-    let log = &k.log
-    let b = &w.buffer
+// Give the program its own process group. Jihoox hands it terminal
+// interrupts while we wait, and restores our raw keys when it finishes.
+fn run_program(p: *Panel) -> bool {
+    close_panel(p)
+    println("Running", p.path)
+    let first = fb.lines(&p.screen)
+    var child = *p.ctx
+    child.mem = arena()
+    defer release(child.mem)
+    var cmd = command(&child, ["/bin/jihoop", "run", "--offline", p.absolute])
+    cmd.group = true
+    let result = process.run(child.mem, &cmd)
+    if result.error != 0 || !result.started { println("Cannot start Jihoop.") }
+    else if result.code != 0 || result.signal != 0 {
+        println("Exit status", if result.signal != 0 { 128 + result.signal } else { result.code })
+    }
+    p.output = fb.lines(&p.screen) - first
+    if !open_panel(p) { println("Editor view unavailable."); return false }
+    p.message = ""
+    true
+}
+
+// Parse compiler output in this process. Only this command can supply
+// a suggestion. Edits, undo and redo invalidate the previous revision.
+fn check_buffer(p: *Panel) -> bool {
+    let b = &p.buffer
     p.check = zeroed(Check)
     if editor.plain(b) { p.message = "Only .jhp files can be checked."; return true }
-    if !save_buffer(k, w, p) { return true }
-    var name = zeroed(line.Line)
-    if !program_path(k, &name, p.path) { return true }
-    let path = line.text(&name)
-    close_panel(k, w, p)
-    styled(log, "Checking ", fb.RUN)
-    write(log, path)
-    write(log, "\n")
-    let first = fb.lines(&log.console)
-    let output = &w.check_output
-    *output = zeroed(capture.Output)
-    let result = run_streams(k, ["/bin/jcheck", "--editor", path], "", output)
-    if log.partial { write(log, "\n") }
-    p.output = fb.lines(&log.console) - first
-    if !open_panel(k, p) { problem(log, "Editor view unavailable.\n"); return false }
-    if !editor.current(b, str(fs.file(k.disk, path)), fs.regular(k.disk, path)) {
+    if !save_buffer(p) { return true }
+    close_panel(p)
+    println("Checking", p.path)
+    let first = fb.lines(&p.screen)
+    var child = *p.ctx
+    child.mem = arena()
+    defer release(child.mem)
+    var cmd = command(&child, ["/bin/jihoop", "check", "--offline", "--en", "--diagnostics-json", p.absolute])
+    cmd.group = true
+    let result = process.capture(child.mem, &cmd, "", 0, 262144)
+    let errors = result.stderr
+    if errors != null && errors.len > 0 { write_all(2, errors.data, errors.len); }
+    p.output = fb.lines(&p.screen) - first
+    if !open_panel(p) { println("Editor view unavailable."); return false }
+    if !file.current(p.absolute, true, editor.original(b)) {
         p.message = "File changed during check. Reopen before editing."
-    } else if result == 0 { p.message = "Check passed. Ctrl+R runs the program." }
-    else if result == 130 { p.message = "Check cancelled." }
+    } else if result.error == -27 { p.message = "Too much compiler output. Try :check at the prompt." }
+    else if result.error != 0 || !result.started { p.message = "Cannot start the compiler." }
+    else if result.signal == 2 || result.code == 130 { p.message = "Check cancelled." }
+    else if result.code == 0 && result.signal == 0 { p.message = "Check passed. Ctrl+R runs the program." }
     else {
         let report = &p.check.report
-        if output.truncated || !diagnostic.read(report, capture.text(output), editor.text(b)) ||
+        if result.stdout == null || result.signal != 0 ||
+            !diagnostic.read(child.mem, report, str(view(result.stdout)), p.absolute, editor.text(b)) ||
             !editor.seek(b, report.offset) {
             p.message = "Check failed. Esc returns to compiler output."
             return true

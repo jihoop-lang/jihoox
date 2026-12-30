@@ -55,12 +55,11 @@ pub fn prepare_from(ctx: *Context, esp: str, mode: Mode, inbox: str) {
     host.target = "x86_64-uefi"
     set_env(&host, "JIHOOP_LIB", lib)
     executable(&host, format(ctx.mem, f"{inputs}/{entry}"), file)
-    // The editor's JSON client shares the kernel's diagnostic record.
-    // Build it against the same frozen sources and library in user mode.
-    let client = format(ctx.mem, f"{esp}.jcheck")
+    // Build the user-mode editor and kernel from the same snapshot.
+    let client = format(ctx.mem, f"{esp}.edit")
     var guest = host
     guest.target = "x86_64-jihoox"
-    executable(&guest, format(ctx.mem, f"{source}/client/check.jhp"), client)
+    executable(&guest, format(ctx.mem, f"{source}/client/edit.jhp"), client)
     expect_image(client, "x86_64-jihoox")
     pack.image(ctx, format(ctx.mem, f"{dir}/JIHOOX.FS"), pack.Inputs {
             compiler, client, lib: option(ctx, "JIHOOX_LIB", lib), root: "root", source, efi: file, mode, inbox

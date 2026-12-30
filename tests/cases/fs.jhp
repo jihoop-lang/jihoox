@@ -44,7 +44,7 @@ pub fn test_pack(ctx: *Context) {
     let v = fs.mount(image.data, image.len, alloc(ctx.mem, 65536), 65536)
     expect(v != null)
     expect_equal(str(fs.file(v, "/bin/jihoop")), "Jihoop\0x64")
-    expect_equal(str(fs.file(v, "/bin/jcheck")), "client")
+    expect_equal(str(fs.file(v, "/bin/edit")), "client")
     expect_equal(str(fs.file(v, "/boot/original.efi")), "firmware")
     expect_equal(str(fs.file(v, "/boot/mode")), "interactive")
     expect_equal(str(fs.file(v, "/boot/opt")), ctx.opt)

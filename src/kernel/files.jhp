@@ -51,7 +51,7 @@ fn file_command(k: *Kernel, w: *Workspace, name: str, path: str) {
         file_result(log, status, if name == ":mv" { "Moved.\n" } else { "Copied.\n" })
         return
     }
-    if name == ":edit" { edit_file(k, w, edit_target.resolve(k.disk, path)); return }
+    if name == ":edit" { edit_file(k, edit_target.resolve(k.disk, path)); return }
     if name == ":save" {
         let code = session.saved(s)
         if code.len == 0 { note(log, "No declarations to save.\n") }
@@ -184,5 +184,19 @@ fn open_result(k: *Kernel, w: *Workspace, arg: str) {
         line.insert(&position, ":");
         line.insert(&position, format_int_text(&buf, hit.column));
     }
-    edit_file(k, w, edit_target.Target { path, location: line.text(&position), exists: true })
+    edit_file(k, edit_target.Target { path, location: line.text(&position), exists: true })
+}
+
+// The session owns the path. The editor receives its own copy via the
+// normal launch record and cannot keep a reference to a kernel inode.
+fn edit_file(k: *Kernel, file: edit_target.Target) {
+    if !file.exists && !fs.creatable(k.disk, file.path) {
+        problem(&k.log, "Cannot create a file here. Use :ls to check the directory.\n")
+        return
+    }
+    let status = run(k, ["/bin/edit", file.path, file.location])
+    if status != 0 {
+        problem(&k.log, "Editor closed. ")
+        report_exit(k, status)
+    }
 }

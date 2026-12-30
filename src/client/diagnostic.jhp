@@ -1,0 +1,92 @@
+// Only the first error from an explicit check of the current file may
+// move the caret. Keep a bounded copy, independent of the compiler output.
+import std.arena { Arena }
+import std.bytes { copy_into }
+import std.json as json
+import std.option { value_or }
+import "../text.jhp" as cells
+
+pub struct Report {
+    offset: i64
+    length: i64
+    first: i64
+    remove: i64
+    private inserted: i64
+    private brief: i64
+    private message: [128]u8
+    private replacement: [128]u8
+}
+
+pub fn summary(r: *Report) -> str {
+    let n = r.brief
+    if n <= 0 || n > r.message.len { return "" }
+    str(r.message[..n])
+}
+
+pub fn suggestion(r: *Report) -> str {
+    let n = r.inserted
+    if n <= 0 || n > r.replacement.len { return "" }
+    str(r.replacement[..n])
+}
+
+fn span(source: str, start: i64, size: i64) -> bool {
+    start >= 0 && start <= source.len && size >= 0 && size <= source.len - start &&
+        cells.boundary(source, start) && cells.boundary(source, start + size)
+}
+
+// A proposed import may include one final LF. Every other character must
+// be visible in the confirmation prompt.
+pub fn preview(add: str) -> str {
+    let n = add.len
+    let text = if n > 0 && add[n - 1] == 10 { add[..n - 1] } else { add }
+    if !cells.printable(text) || cells.width(text) > 52 { return "" }
+    text
+}
+
+// An edit may affect a different token from the one the compiler marked.
+// Limit suggestions to a single visible token, or an insertion.
+pub fn mark(source: str, at: i64, size: i64) -> i64 {
+    if size <= 0 || size > 128 || !span(source, at, size) { return 0 }
+    let end = at + size
+    if at < 0 || end <= at || end > source.len { return 0 }
+    let part = source[at..end]
+    if !cells.printable(part) { return 0 }
+    cells.width(part)
+}
+
+fn number(obj: *json.Value, name: *u8) -> i64 {
+    value_or(json.as_int(json.field(obj, name)), -1)
+}
+
+fn text(obj: *json.Value, name: *u8) -> str {
+    value_or(json.as_string(json.field(obj, name)), "")
+}
+
+pub fn read(mem: *Arena, r: *Report, data: str, path: str, source: str) -> bool {
+    *r = zeroed(Report)
+    var input = data
+    for i, byte in data {
+        if byte == 10 && i >= 0 && i <= data.len { input = data[..i]; break }
+    }
+    let error = json.decode(mem, input)
+    if error == null || number(error, "version") != 1 || text(error, "severity") != "error" ||
+        text(error, "path") != path { return false }
+    r.offset = number(error, "offset")
+    r.length = number(error, "length")
+    if !span(source, r.offset, r.length) { return false }
+    let code = text(error, "code")
+    let message = text(error, "message")
+    let brief = if code == "" { message } else { format(mem, f"{code}   {message}") }
+    let shown = cells.prefix(brief, 62)
+    if shown == "" || !cells.printable(shown) || !copy_into(r.message[..], shown) { return false }
+    r.brief = shown.len
+    let fix = json.field(error, "fix")
+    if fix != null {
+        let add = text(fix, "replacement")
+        r.first = number(fix, "offset")
+        r.remove = number(fix, "length")
+        if span(source, r.first, r.remove) && (r.remove == 0 || mark(source, r.first, r.remove) > 0) &&
+            preview(add) != "" && copy_into(r.replacement[..], add) { r.inserted = add.len }
+    }
+    true
+}

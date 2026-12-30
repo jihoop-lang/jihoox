@@ -1,29 +1,25 @@
-import std.build { Context, jihoop, output, write, read }
+import std.build { Context, output, write, read }
 import std.testing { expect, expect_equal }
 import std.arena { alloc_one }
-import std.bytes { copy_into }
 import std.text { contains }
-import "../../src/process/diagnostic.jhp" as diag
+import "../../src/client/diagnostic.jhp" as diag
 import "../../src/ui/editor.jhp" as editor
 
-fn client(ctx: *Context) -> str {
-    let exe = format(ctx.mem, f"{ctx.tmp}/jcheck")
-    jihoop(ctx, ["build", "--offline", ctx.opt, "src/client/check.jhp", "-o", exe])
-    exe
+fn check(ctx: *Context, path: str) {
+    output(ctx, [ctx.compiler, "check", "--offline", "--en", "--diagnostics-json", path])
 }
 
 // A localized filename can have an error on one line and a fix on
 // another. Undo and redo invalidate the original report as well.
 pub fn test_correction(ctx: *Context) {
-    let exe = client(ctx)
     let path = format(ctx.mem, f"{ctx.tmp}/한 글.jhp")
     let source: str = "let 값 = 6\n값 += 1\n"
     write(ctx, path, source)
-    let result = output(ctx, [exe, "--editor", path])
+    let result = check(ctx, path)
     expect_equal(result.code, 1)
     expect(contains(result.stderr, "JH1002"))
     var report = zeroed(diag.Report)
-    expect(diag.read(&report, result.stdout, source))
+    expect(diag.read(ctx.mem, &report, result.stdout, path, source))
     expect_equal(report.offset, 16)
     expect_equal(report.length, 2)
     expect_equal(report.first, 0)
@@ -47,14 +43,13 @@ pub fn test_correction(ctx: *Context) {
 // Insert a complete import before a script. A clean check is silent
 // and must not run any of the user's source.
 pub fn test_import(ctx: *Context) {
-    let exe = client(ctx)
     let path = format(ctx.mem, f"{ctx.tmp}/import.jhp")
     let source: str = "println(sum([14,28]))\n"
     write(ctx, path, source)
-    let result = output(ctx, [exe, "--editor", path])
+    let result = check(ctx, path)
     expect_equal(result.code, 1)
     var report = zeroed(diag.Report)
-    expect(diag.read(&report, result.stdout, source))
+    expect(diag.read(ctx.mem, &report, result.stdout, path, source))
     expect_equal(diag.suggestion(&report), "import std.slice { sum }\n")
     expect_equal(report.remove, 0)
     let b = alloc_one(editor.Buffer, ctx.mem)
@@ -62,7 +57,7 @@ pub fn test_import(ctx: *Context) {
     expect(editor.correct(b, editor.revision(b), report.first, 0, diag.suggestion(&report)))
     let fixed = format(ctx.mem, f"{ctx.tmp}/fixed.jhp")
     write(ctx, fixed, editor.text(b))
-    let checked = output(ctx, [exe, "--editor", fixed])
+    let checked = check(ctx, fixed)
     expect_equal(checked.code, 0)
     expect_equal(checked.stdout, "")
     expect_equal(checked.stderr, "")
@@ -72,45 +67,38 @@ pub fn test_import(ctx: *Context) {
 
 // A primary error in an imported module cannot move the caret in main.
 pub fn test_foreign(ctx: *Context) {
-    let exe = client(ctx)
     let path = format(ctx.mem, f"{ctx.tmp}/main.jhp")
     write(ctx, path, "import \"child.jhp\" as child\nprintln(child.value())\n")
     write(ctx, format(ctx.mem, f"{ctx.tmp}/child.jhp"), "pub fn value() = undefined_value\n")
-    let result = output(ctx, [exe, "--editor", path])
+    let result = check(ctx, path)
     expect_equal(result.code, 1)
     expect(contains(result.stderr, "child.jhp"))
-    expect_equal(result.stdout, "")
+    var report = zeroed(diag.Report)
+    expect(!diag.read(ctx.mem, &report, result.stdout, path, read(ctx, path)))
 }
 
-// Only complete, versioned records with valid UTF-8 spans can move the
-// caret. Suppress a malformed fix without hiding a valid message.
-pub fn test_bounds() {
+// Only valid UTF-8 spans can move the caret. Suppress a malformed fix
+// without hiding a valid message. A new check drops all old suggestions.
+pub fn test_bounds(ctx: *Context) {
     var report = zeroed(diag.Report)
-    var dest = zeroed(diag.Report)
-    let data = slice_from(&report as *u8, size_of(diag.Report))
+    let path: str = "/main.jhp"
     let source: str = "한글"
-    report.tag = diag.TAG
-    report.offset = 3
-    report.length = 3
-    report.brief = 5
-    expect(copy_into(report.message[..], "error"))
-    report.inserted = 3
-    expect(copy_into(report.replacement[..], "foo"))
-    expect(diag.read(&dest, data, source))
-    expect_equal(diag.suggestion(&dest), "foo")
-    if data.len > 0 { expect(!diag.read(&dest, data[..data.len - 1], source)) }
+    let prefix: str = "{\"severity\":\"error\",\"version\":1,\"path\":\"/main.jhp\",\"message\":\"error\",\"length\":3,\"offset\":"
+    let fix: str = ",\"fix\":{\"length\":0,\"replacement\":\"foo\",\"offset\":"
+    let end: str = "}}"
+    let ok = format(ctx.mem, f"{prefix}3{fix}0{end}")
+    expect(diag.read(ctx.mem, &report, ok, path, source))
+    expect_equal(diag.suggestion(&report), "foo")
     for invalid in [-1, 1, 4, 8, 0x7fffffffffffffff] {
-        report.offset = invalid
-        expect(!diag.read(&dest, data, source))
-        report.offset = 3
-        report.first = invalid
-        expect(diag.read(&dest, data, source))
-        expect_equal(diag.suggestion(&dest), "")
+        let bad = format(ctx.mem, f"{prefix}{invalid}{fix}0{end}")
+        expect(!diag.read(ctx.mem, &report, bad, path, source))
+        let other = format(ctx.mem, f"{prefix}3{fix}{invalid}{end}")
+        expect(diag.read(ctx.mem, &report, other, path, source))
+        expect_equal(diag.suggestion(&report), "")
     }
-    report.first = 0
-    report.replacement[1] = 27
-    expect(diag.read(&dest, data, source))
-    expect_equal(diag.suggestion(&dest), "")
-    report.message[2] = 0
-    expect(!diag.read(&dest, data, source))
+    expect(!diag.read(ctx.mem, &report, "{", path, source))
+    expect_equal(diag.preview("ab\x1b"), "")
+    expect_equal(diag.preview("hidden\nline"), "")
+    expect_equal(diag.mark(source, 1, 3), 0)
+    expect_equal(diag.mark(source, 0, 3), 2)
 }
