@@ -1,7 +1,7 @@
 // Keyboard tests send keys through the monitor. The keyboardless test
 // talks to COM1 directly. All assertions read the guest's COM1 output.
 import libjihoop.platform { Pipe, os_pipe, os_write_pipe, os_close, os_millis, os_create_mode }
-import std.build { Context, cd, command, mkdir, read, replace_file }
+import std.build { Context, cd, command, jihoop, mkdir, read, replace_file }
 import std.slice { clone }
 import "../../tools/work.jhp" as work
 import std.string { to_c, view }
@@ -316,7 +316,7 @@ fn editor(ctx: *Context, vm: *Session) -> bool {
     send(ctx, vm, "y\r")
 }
 
-type Script = Keyboard | Jobs | Project | Files | Editor | Korean | Save | Restore | Recover | Offline
+type Script = Keyboard | Jobs | Project | Files | Editor | Korean | Isolation | Save | Restore | Recover | Offline
 
 fn persistence(ctx: *Context, vm: *Session, script: Script) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
@@ -373,7 +373,9 @@ fn run_session(ctx: *Context, devices: media.Devices, script: Script, esp: str, 
     let log = replace(ctx.mem, serial, ",", ",,")
     let studio = script == Save || script == Restore || script == Recover || script == Offline
     let via_serial = script != Keyboard || devices == media.UsbSerial
-    var cmd = if studio {
+    var cmd = if script == Isolation {
+        command(ctx, media.studio(ctx, esp, disk, ["-display", "none"]))
+    } else if studio {
         command(ctx, media.studio(ctx, esp, disk, ["-display", "none", "-vga", "none"]))
     } else if script == Editor || script == Korean {
         command(ctx, media.machine(ctx, esp, "512M", ["-display", "none"]))
@@ -400,6 +402,7 @@ fn run_session(ctx: *Context, devices: media.Devices, script: Script, esp: str, 
     os_close(input.read_fd)
     os_close(cmd.stdout)
     let passed = if studio { persistence(ctx, &vm, script) }
+    else if script == Isolation { isolation(ctx, &vm) }
     else if script == Editor { editor(ctx, &vm) }
     else if script == Korean { korean(ctx, &vm) }
     else if script == Files { files(ctx, &vm) }
@@ -515,4 +518,54 @@ fn korean(ctx: *Context, vm: *Session) -> bool {
 // Carry UTF-8 through completion, compilation, arguments and short reads.
 pub fn test_korean(ctx: *Context) {
     boot(ctx, media.Ps2, Korean)
+}
+
+// Use ordinary file operations to install a faulting editor only in this
+// disposable machine. Both launches use the normal :edit command. A
+// rejected load, a reboot or an editor that never draws must all fail.
+fn isolation(ctx: *Context, vm: *Session) -> bool {
+    if !await_text(ctx, vm, "jihoox> ") { return false }
+    if !serial(ctx, vm, [
+            [":inspect /bin/edit\r", "JX64 v1"],
+            [":edit /work/notes.txt\r", "Tab insert tab"],
+            ["saved before fault\x13", "Saved in RAM."], ["\x1b", "jihoox> "],
+            ["let before = 6\r", "Defined."],
+            [":mv /bin/edit -> /bin/original\r", "Moved."],
+            [":cp /inbox/fault -> /bin/edit\r", "Copied."]]) { return false }
+    let pid = start_job(ctx, vm, ":kernel")
+    if pid == "" { return false }
+    let start = vm.log.len
+    if !serial(ctx, vm, [[":edit /work/notes.txt\r", "Exit status 134\njihoox> "]]) { return false }
+    vm.waiting = "alternate screen restored before fault report"
+    let data = vm.log
+    if start < 0 || start >= data.len || !contains(data[start..], "\x1b[?1049h") ||
+        !contains(data[start..], "saved before fault") || !contains(data[start..], "\x1b[?1049lException 6 RIP ") {
+        return false
+    }
+    if !serial(ctx, vm, [
+            [":jobs\r", format(ctx.mem, f"{pid}   Running")],
+            ["before * 7\r", "\n42\njihoox> "],
+            [":mv /bin/edit -> /tmp/stopped\r", "Moved."],
+            [":mv /bin/original -> /bin/edit\r", "Moved."],
+            [":edit /work/notes.txt\r", "saved before fault"],
+            ["\x05 and after\x13", "Saved in RAM."], ["\x1b", "jihoox> "],
+            [":cat /work/notes.txt\r", "saved before fault and after\njihoox> "],
+            [format(ctx.mem, f":wait {pid}\r"), format(ctx.mem, f"PID {pid} exited with 0\njihoox> ")],
+            [":shutdown\r", "[y/N] "]]) { return false }
+    vm.waiting = "matching kernel after editor fault"
+    contains(vm.log, "[ok] Identical kernel image") && send(ctx, vm, "y\r")
+}
+
+// A page of UI, a raw keyboard and an editor fault cannot take down a
+// concurrent kernel rebuild. The faulting program never ships on boot media.
+pub fn test_isolation(ctx: *Context) {
+    let esp = format(ctx.mem, f"{ctx.tmp}/Isolation boot")
+    let disk = format(ctx.mem, f"{ctx.tmp}/work.img")
+    let input = format(ctx.mem, f"{ctx.tmp}/input")
+    mkdir(ctx, input)
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox",
+            "tests/fixtures/editor_fault.jhp", "-o", format(ctx.mem, f"{input}/fault")])
+    media.prepare_from(ctx, esp, media.Studio, input)
+    work.prepare(ctx, disk)
+    run_session(ctx, media.Ps2, Isolation, esp, disk, format(ctx.mem, f"{ctx.tmp}/fault.log"))
 }

@@ -1,0 +1,12 @@
+// Boot only in interactive/isolation. Draw the actual editor, then fault
+// in ring 3 without closing the screen or restoring the terminal.
+import std.task { context }
+import std.arena { release }
+import "../../src/client/source.jhp" as editor
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let ctx = context(argc, argv)
+    defer release(ctx.mem)
+    if editor.open(ctx) == null { return 1 }
+    asm { ud2 }
+}
