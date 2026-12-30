@@ -46,3 +46,15 @@ pub fn work_port() -> i64 {
     if port == 0 || !set_bits(config.WORK_SLOT, 5) { return 0 }
     port
 }
+
+// Enable register access first. The driver checks the controller and
+// takes it out of service before granting DMA access.
+pub fn work_nvme() -> i64 {
+    let base = config.work_nvme(read)
+    if base == 0 || !set_bits(config.WORK_SLOT, 2) { return 0 }
+    base
+}
+
+pub fn nvme_bus_master(base: i64) -> bool {
+    base != 0 && config.work_nvme(read) == base && set_bits(config.WORK_SLOT, 4)
+}

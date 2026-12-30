@@ -101,7 +101,7 @@ It keeps 256 undo steps. If the program changes the file on disk, the
 editor refuses to overwrite that version. The parent directory must exist
 before you open a new file.
 
-In [studio mode](studio.md), use `:sync` to keep `/work` across boots.
+In [NVMe](nvme.md) or [studio](studio.md) mode, use `:sync` to keep `/work` across boots.
 Other files and declarations live only in RAM.
 To start every boot with your program, put it at `root/main.jhp` in the
 host checkout and [rebuild the volume](../README.md#boot-from-the-workspace).
@@ -145,8 +145,8 @@ directory.
 ## Test, build and pass arguments
 
 Copy an entire project to an unused directory. The copy appears only
-after every file and empty directory has been staged in RAM. In studio
-mode, use `/work/demo` in place of `demo` below and run `:sync` to keep it.
+after every file and empty directory has been staged in RAM. With a workspace
+disk, use `/work/demo` in place of `demo` below and run `:sync` to keep it.
 
 ```text
 :cp /examples/project -> demo
@@ -277,7 +277,7 @@ each has switched tasks.
 | `:clear`, `:log`, `:system` | Clear the display, replay boot output, or inspect keyboard, memory and ACPI status. |
 | `:version`, `:hello`, `:files` | Print the compiler version, build the hello example, or exercise binary file I/O. |
 | `:kernel` | Rebuild from the guest's current source and compare with the original EFI image. |
-| `:disk`, `:sync` | Compare or save the `/work` tree in [studio mode](studio.md). |
+| `:disk`, `:sync` | Compare or save `/work` in [NVMe](nvme.md) or [studio](studio.md) mode. |
 | `:shutdown` | Ask to power off. Enter `y` and press Enter to confirm. Enter alone or Esc cancels. |
 
 Open delimiters, block comments and raw strings automatically continue

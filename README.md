@@ -53,11 +53,14 @@ To create a standalone 32 MiB FAT disk with mtools, run
 
 ## Save work between boots
 
-Run `jihoop build studio --offline -O3` to attach a separate QEMU workspace
-disk. Try `:edit /work/main.jhp`, save with **Ctrl+S**, return with **Esc**
-and enter **`:sync`**. The next studio boot restores the files. Use `:disk`
-to check for unsaved changes. [Back up the disk](docs/studio.md) before
-cleaning `out/`. The default boot still runs entirely in RAM.
+Run `jihoop build nvme --offline -O3` for a 64 MiB [NVMe workspace](docs/nvme.md)
+in QEMU. Try `:edit /work/main.jhp`, save to RAM with **Ctrl+S**, return
+with **Esc** and enter **`:sync`**. Use `:disk` to check for unsaved changes.
+After shutdown, `jihoop build resume --offline -- --nvme` restores the saved
+tree. Back up `out/nvme.img` while QEMU is stopped before cleaning `out/`.
+
+The default boot uses RAM only. To use an existing [studio](docs/studio.md)
+disk at `out/work.img`, run `jihoop build studio --offline -O3`.
 
 ## Boot a PC from USB
 
@@ -103,7 +106,8 @@ Open `:edit /examples/greet.jhp` and press **Ctrl+R**. Enter your name at
 the prompt. `:run` runs the same example directly.
 
 **To power off**, enter `:shutdown`, then `y` and Enter. An empty answer
-cancels. `:system` reports ACPI support. Save `/work` with `:sync` first in studio mode.
+cancels. `:system` reports ACPI support. With a workspace disk, save
+`/work` with `:sync` first. Shutdown does not save changes automatically.
 
 ## Check a change
 
@@ -111,6 +115,7 @@ cancels. `:system` reports ACPI support. Save `/work` with `:sync` first in stud
 jihoop test --groups
 jihoop test --offline -O3 elf/image regions/holes input/scancodes
 jihoop test --offline -O3 workspace editor framebuffer acpi
+jihoop test --offline -O3 pci/nvme nvme disk media/nvme interactive/nvme
 jihoop test --offline -O3 guest/compiler guest/smp
 jihoop test --offline -O0 guest/headless
 jihoop test --offline -O3 interactive/isolation interactive/shell
@@ -137,8 +142,9 @@ slices. The [user ABI](docs/kernel.md) also accepts compatible static ELF
 programs. Use `:inspect /hello` to see the image format and requested
 services. Use `std.thread`, `std.process` and
 `std.task` for concurrency. Dynamic linking, `fork`, pipes and networking
-are unavailable. Only [studio](docs/studio.md) persists snapshots of `/work`. Use trusted
-guest programs. An earlier USB build booted on a physical PC. Automatic
+are unavailable. The [NVMe driver](docs/nvme.md) targets a dedicated QEMU
+namespace. Hardware boots use RAM for guest files. Use trusted guest
+programs. An earlier USB build booted on a physical PC. Automatic
 checks cover QEMU. See the [hardware limits](docs/usb.md) before testing
 a different keyboard or relying on ACPI shutdown.
 

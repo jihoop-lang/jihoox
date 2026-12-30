@@ -74,6 +74,7 @@ fn unlink_at(v: *Volume, at: Location, flags: i64) -> i64 {
     if at.error != 0 { return at.error }
     let n = at.node
     if n == null { return -2 }
+    if n == v.mountpoint { return -16 }
     if flags == 0x200 {
         if !directory(n) { return -20 }
         if at.leaf.len == 0 || n.refs != 0 { return -16 }
@@ -113,6 +114,7 @@ fn move_at(v: *Volume, src: *Node, dst: Location, flags: i64) -> i64 {
     let tree = directory(src)
     if dst.error != 0 { return dst.error }
     if dst.leaf.len == 0 { return -16 }
+    if v.mountpoint != null && (src == v.mountpoint || dst.node == v.mountpoint) { return -16 }
     if dst.trailing && !tree { return -20 }
     if flags == RENAME_NOREPLACE && dst.node != null { return -17 }
     if src == dst.node { return 0 }

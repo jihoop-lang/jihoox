@@ -1,0 +1,189 @@
+// Directory numbers are local to a generation. Follow the parent match
+// established earlier in this traversal before looking up a replacement.
+fn prior(idx: *Index, next: *Index, parent: i64, tree: *fs.Tree) -> i64 {
+    var link = idx.heads[tree.inode & (MAX_ENTRIES - 1)] as i64
+    while link > 0 && link <= idx.files.len {
+        let file = idx.files[link - 1]
+        if file.inode == tree.inode { return link }
+        link = file.next as i64
+    }
+    var dir = 0
+    if parent > 0 && parent <= next.files.len {
+        dir = next.files[parent - 1].previous as i64
+        if dir == 0 { return 0 }
+    }
+    let table = idx.table
+    link = idx.names[name_bucket(dir, tree.name)] as i64
+    while link > 0 && link <= idx.files.len {
+        let file = idx.files[link - 1]
+        let end = file.offset as i64
+        let start = end - file.length as i64
+        if start >= FIELDS && start <= end && end <= table.len &&
+            get(table, start - FIELDS) == dir && str(table[start..end]) == tree.name { return link }
+        link = file.sibling as i64
+    }
+    0
+}
+
+// Only the confirmed generation needs protection. Any older blocks may be
+// reused, since the current tree is the fallback for this transaction.
+fn allocate(m: *Mount, old: *Index, next: *Index, data: []u8) -> i64 {
+    let address = blocks.allocate(old.taken[..], next.taken[..], FIRST, m.cursor)
+    let slot = m.queued
+    if slot < 0 || slot >= m.pending.len || address == 0 { return 0 }
+    m.cursor = address + 1
+    m.pending[slot] = Write { address, data }
+    m.queued += 1
+    address
+}
+
+fn release_writes(m: *Mount) {
+    for i in 0..m.queued {
+        if i >= m.pending.len { break }
+        m.pending[i] = zeroed(Write)
+    }
+    m.queued = 0
+}
+
+// CRC is an integrity check, never a test of byte equality. An unmodified
+// inode can keep its blocks directly. For a changed file, compare potential
+// matches to the actual stored bytes before sharing a block across roots.
+fn encode_file(m: *Mount, old: *Index, next: *Index, file: File, tree: *fs.Tree,
+    refs: [var]u8, repair: bool) -> bool {
+    let data = tree.data
+    if data.len <= INLINE { return copy_into(refs, data) }
+    let size = file.size as i64
+    let unchanged = file.inode == tree.inode && file.revision == tree.revision && size == data.len
+    let page = m.buffer
+    if page.len < BLOCK { return false }
+    for i in 0..pages(data.len) {
+        let start = i * BLOCK
+        let n = span(data.len - start)
+        let end = start + n
+        if start < 0 || n <= 0 || n > BLOCK || end < start || end > data.len { return false }
+        let source = data[start..end]
+        var address = 0
+        var sum = -1
+        if !repair && size > INLINE && span(size - start) == n {
+            let at = file.offset as i64 + i * REF
+            let candidate = get(old.table, at)
+            let checksum = get(old.table, at + 4)
+            if candidate < FIRST || candidate >= BLOCKS || old.taken[candidate] == 0 { return false }
+            if next.taken[candidate] == 0 {
+                if unchanged {
+                    address = candidate
+                    sum = checksum
+                } else {
+                    sum = crc(source)
+                    if sum == checksum {
+                        if !transfer(m, false, candidate, page[..BLOCK]) { return false }
+                        if str(page[..n]) == str(source) && blank(page[n..BLOCK]) { address = candidate }
+                    }
+                }
+            }
+        }
+        if address == 0 {
+            if sum < 0 { sum = crc(source) }
+            address = allocate(m, old, next, source)
+            if address == 0 { return false }
+        } else if !claim(next, address) { return false }
+        put(refs, i * REF, address)
+        put(refs, i * REF + 4, sum)
+    }
+    true
+}
+
+fn plan(m: *Mount, old: *Index, next: *Index, repair: bool) -> bool {
+    var tree = fs.descendants(m.volume, "/work")
+    if tree.inode == 0 { return false }
+    var root = zeroed(Root)
+    root.mode = tree.mode
+    root.generation = m.generation + 1
+    reset(next, root)
+    m.cursor = FIRST
+    m.parents[0] = 0
+    let table = next.table
+    var pos = 0
+    while fs.advance(&tree) {
+        let depth = tree.depth
+        let n = tree.data.len
+        let i = root.count
+        if depth < 1 || depth >= m.parents.len || i >= MAX_ENTRIES { return false }
+        let start = bounded_end(pos, FIELDS, table.len)
+        let payload = bounded_end(start, tree.name.len, table.len)
+        let end = bounded_end(payload, encoded(n), table.len)
+        if start < 0 || payload < start || end < payload || end > table.len { return false }
+        let parent = m.parents[depth - 1] as i64
+        put(table, pos, parent)
+        put(table, pos + 4, tree.name.len)
+        put(table, pos + 8, tree.mode)
+        put(table, pos + 12, n)
+        if !copy_into(table[start..payload], tree.name) { return false }
+        let id = prior(old, next, parent, &tree)
+        var file = zeroed(File)
+        if id > 0 && id <= old.files.len { file = old.files[id - 1] }
+        if !encode_file(m, old, next, file, &tree, table[payload..end], repair) { return false }
+        remember(next, i, tree.inode, tree.revision, n, payload, tree.name, id)
+        root.blocks += pages(n)
+        root.count += 1
+        m.parents[depth] = root.count as u16
+        pos = end
+    }
+    root.bytes = pos
+    next.root = root
+    true
+}
+
+fn identical(a: *Index, b: *Index) -> bool {
+    let n = a.root.bytes
+    let left = a.table
+    let right = b.table
+    n == b.root.bytes && n >= 0 && n <= left.len && n <= right.len &&
+        a.root.mode == b.root.mode && str(left[..n]) == str(right[..n])
+}
+
+// Allocation is monotonic. Submit adjacent writes together, stopping at
+// every gap so a shared or otherwise protected block is never overwritten.
+fn write_data(m: *Mount) -> bool {
+    let buffer = m.buffer
+    var i = 0
+    while i < m.queued {
+        if i < 0 || i >= m.pending.len { return false }
+        let address = m.pending[i].address
+        var run = 0
+        while run < BATCH && i < m.queued && i >= 0 && i < m.pending.len {
+            let w = m.pending[i]
+            if w.address != address + run { break }
+            let at = run * BLOCK
+            let end = at + BLOCK
+            if at < 0 || end < at || end > buffer.len || !copy_into(buffer[at..end], w.data) { return false }
+            for p in at + w.data.len..end {
+                if p < 0 || p >= buffer.len { return false }
+                buffer[p] = 0
+            }
+            run += 1
+            i += 1
+        }
+        let bytes = run * BLOCK
+        if bytes <= 0 || bytes > buffer.len || !transfer(m, true, address, buffer[..bytes]) { return false }
+    }
+    true
+}
+
+// Publish only after all new data and the alternate catalog are durable.
+// A failed barrier, including the final one, requires reopening the device.
+fn commit(m: *Mount, bank: i64, next: *Index) -> bool {
+    let bytes = next.root.bytes
+    let extent = rounded(bytes)
+    let table = next.table
+    if bytes < 0 || extent < bytes || extent > table.len || bytes > table.len { return false }
+    next.root.checksum = crc(table[..bytes])
+    for i in bytes..extent {
+        if i < 0 || i >= table.len { return false }
+        table[i] = 0
+    }
+    if !write_data(m) { return false }
+    if extent > 0 && !transfer(m, true, catalog(bank), table[..extent]) { return false }
+    var page = header(next.root)
+    m.dev.flush(m.dev.context) && transfer(m, true, 1 + bank, page[..]) && m.dev.flush(m.dev.context)
+}

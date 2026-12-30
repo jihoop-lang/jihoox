@@ -44,6 +44,7 @@ pub struct Volume {
     private next_inode: i64
     private root: Node
     private console: Node
+    private mountpoint: *Node
 }
 
 // An ordinary open owns its cursor inline. Passing the descriptor to a
@@ -385,31 +386,147 @@ pub fn discard(v: *Volume, path: str, expected: i64) -> i64 {
     unlink_at(v, at, if directory(at.node) { 0x200 } else { 0 })
 }
 
+// Iterate in byte order without recursion or a path-sized stack per level.
+// The disk index uses single components, while visit() needs full paths.
+// A cursor and its borrowed views last only under the filesystem lock.
+pub struct Tree {
+    private root: *Node
+    private current: *Node
+    name: str
+    mode: i64
+    inode: i64
+    revision: i64
+    length: i64
+    depth: i64
+    data: []u8
+}
+
+pub fn descendants(v: *Volume, path: str) -> Tree {
+    var t = zeroed(Tree)
+    if v == null { return t }
+    let n = walk(&v.root, path, null).node
+    if n == null || !directory(n) { return t }
+    t.root = n
+    t.current = n
+    t.inode = n.inode
+    t.mode = n.mode
+    t
+}
+
+pub fn advance(t: *Tree) -> bool {
+    var n = t.current
+    if n == null { return false }
+    var next = first_name(n)
+    while next == null && n != t.root {
+        t.length -= n.name.len + 1
+        t.depth -= 1
+        next = next_name(n)
+        n = n.parent
+    }
+    t.current = next
+    if next == null { return false }
+    t.depth += 1
+    t.length += next.name.len + 1
+    t.name = next.name
+    t.inode = next.inode
+    t.revision = next.revision
+    t.mode = next.mode
+    t.data = contents(next)
+    true
+}
+
+// A disk mount fills final, heap-owned buffers in a detached tree. It may
+// discard the whole candidate on a bad record without publishing a prefix.
+// Lack of heap space is distinct from damage to an on-disk generation.
+pub struct Staging {
+    private tree: Import
+    private dir: *Node
+    private depth: i64
+    private length: i64
+    full: bool
+}
+
+pub fn stage(v: *Volume, mode: i64) -> Staging {
+    var s = zeroed(Staging)
+    if v == null || child(&v.root, "work") != null || (mode & ~0o777) != OS_DIRECTORY { return s }
+    let root = named_inode(v, "work", mode)
+    if root == null { s.full = true; return s }
+    root.parent = root
+    s.tree = Import { volume: v, root }
+    s.dir = root
+    s.length = 5 // /work
+    s
+}
+
+pub struct Loaded { inode: i64, data: [var]u8 }
+
+// A directory's first list member is its latest insertion. Strict order
+// rejects duplicates and makes each valid disk tree have one traversal.
+pub fn load_child(s: *Staging, depth: i64, name: str, mode: i64, size: i64) -> Loaded {
+    let none = zeroed(Loaded)
+    let kind = mode & ~0o777
+    if s.dir == null || depth < 1 || depth > s.depth + 1 || size < 0 || size > FILE_MAX ||
+        (kind != OS_REGULAR && (kind != OS_DIRECTORY || size != 0)) || name.len < 1 ||
+        name.len > archive.NAME_MAX || name == "." || name == ".." { return none }
+    for byte in name { if byte == 0 || byte == '/' { return none } }
+    while s.depth >= depth {
+        s.length -= 1 + s.dir.name.len
+        s.dir = s.dir.parent
+        s.depth -= 1
+    }
+    let length = s.length + 1 + name.len
+    let last = s.dir.first
+    if length >= archive.PATH_MAX || (last != null && compare_name(last.name, name, false) >= 0) { return none }
+    let v = s.tree.volume
+    let n = create(v, s.dir, name, mode)
+    if n == null { s.full = true; return none }
+    var result = zeroed(Loaded)
+    if kind == OS_DIRECTORY {
+        s.dir = n
+        s.depth = depth
+        s.length = length
+    } else if size > 0 {
+        let data = heap.alloc(v.mem, size)
+        if data == null { s.full = true; return none }
+        n.data = data
+        n.len = size
+        n.capacity = size
+        result.data = slice_from(data, size)
+    }
+    result.inode = n.inode
+    result
+}
+
+pub fn finish_stage(s: *Staging, publish: bool) -> bool {
+    let tree = &s.tree
+    if tree.root == null { return false }
+    let v = tree.volume
+    let ok = publish && !s.full && child(&v.root, "work") == null
+    if ok {
+        attach(tree.root, &v.root)
+        v.mountpoint = tree.root
+    } else { abandon(tree) }
+    s.dir = null
+    tree.root = null
+    ok
+}
+
 // Visit each descendant once, before its children. Each callback borrows
 // the relative path and contents until it returns. It must not mutate the
 // tree or yield the lock. Stop at the first rejected entry.
 pub fn visit(comptime T: type, v: *Volume, path: str, ctx: *T,
     comptime accept: fn(*T, str, i64, []u8) -> bool) -> bool {
-    if v == null { return false }
-    let root = walk(&v.root, path, null).node
-    if root == null || !directory(root) { return false }
+    var tree = descendants(v, path)
+    if tree.root == null { return false }
     var name = zeroed([archive.PATH_MAX]u8)
-    var n = first_name(root)
-    var pos = 0
-    while n != null {
-        if pos < 0 || pos >= name.len { return false }
-        name[pos] = '/'
-        pos += 1
-        if pos < 0 || pos > name.len || !copy_into(name[pos..], n.name) { return false }
-        pos += n.name.len
-        if pos < 0 || pos >= name.len || !accept(ctx, str(name[..pos]), n.mode, contents(n)) { return false }
-        var next = first_name(n)
-        while next == null && n != root {
-            pos -= n.name.len + 1
-            next = next_name(n)
-            n = n.parent
+    while advance(&tree) {
+        let end = tree.length
+        let at = end - tree.name.len
+        if at < 1 || at > end || end >= name.len { return false }
+        name[at - 1] = '/'
+        if !copy_into(name[at..end], tree.name) || !accept(ctx, str(name[..end]), tree.mode, tree.data) {
+            return false
         }
-        n = next
     }
     true
 }

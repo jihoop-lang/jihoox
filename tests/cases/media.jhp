@@ -1,11 +1,14 @@
-import std.build { Context, cd, entries, files, jihoop, mkdir, read, set_env, write, replace_file }
+import std.build { Context, capture, cd, entries, files, jihoop, mkdir, read, set_env, write, replace_file }
 import std.slice { clone }
 import std.arena { alloc_slice }
+import std.string { to_c }
+import libjihoop.platform { os_file_info, os_symlink, os_rename_new, os_create_private, os_resize_file, os_close }
 import "../../tools/work.jhp" as work
 import std.text { contains, replace }
 import std.testing { AnyOutput, expect, expect_equal, expect_command, expect_image, includes }
 import std.vec as vec
 import "../../src/fs/archive.jhp" as archive
+import "../../src/fs/disk.jhp" as disk
 import "../../tools/media.jhp" as media
 import "../../tools/pack.jhp" as pack
 
@@ -79,7 +82,7 @@ fn volume(ctx: *Context, dir: str, efi: str, mode: str) -> []Entry {
     vec.view(v.files)
 }
 
-// All four volumes contain identical kernels and differ only in /boot/mode.
+// All five volumes contain identical kernels and differ only in /boot/mode.
 pub fn test_modes(ctx: *Context) {
     fixture(ctx)
     jihoop(ctx, ["build", "--offline", ctx.opt])
@@ -91,6 +94,8 @@ pub fn test_modes(ctx: *Context) {
     expect(volume(ctx, "out/check", efi, "verify") == expected)
     media.prepare(ctx, "out/studio", media.Studio)
     expect(volume(ctx, "out/studio", efi, "studio") == expected)
+    media.prepare(ctx, "out/nvme", media.Nvme)
+    expect(volume(ctx, "out/nvme", efi, "nvme") == expected)
 }
 
 // An edit between EFI compilation and packing cannot change the source seen by :kernel.
@@ -182,6 +187,77 @@ pub fn test_resume(ctx: *Context) {
     replace_file(ctx, fs, replace(ctx.mem, compiled, "/boot/modestudio", "/boot/modeverify"))
     expect_command(ctx, cmd, 1, AnyOutput, includes("expected matching studio boot files"))
     expect(read(ctx, work.IMAGE) == work_image)
+}
+
+// Build and resume use the same NVMe namespace and read-only inbox.
+pub fn test_nvme(ctx: *Context) {
+    fixture(ctx)
+    mkdir(ctx, "host project")
+    write(ctx, "host project/hello", "program")
+    jihoop(ctx, ["build", "--offline", "-e",
+            "fn main(argc: i64, argv: **u8) { for i in 1..argc { println(argv[i]) } }", "-o", "boot-test"])
+    set_env(ctx, "QEMU_SYSTEM_X86_64", "./boot-test")
+    let build = [ctx.compiler, "build", "nvme", "--offline", ctx.opt, "--",
+        "--inbox", "host project", "-display", "none"]
+    let start = capture(ctx, build)
+    let path = to_c(ctx.mem, work.NVME)
+    let saved = os_file_info(path, false)
+    expect(saved.status == 0 && saved.size == disk.SIZE && saved.links == 1)
+    expect_equal(os_file_info(to_c(ctx.mem, work.IMAGE), false).status, -2)
+    work.prepare_nvme(ctx, work.NVME)
+    let boot: str = "out/nvme/EFI/BOOT/JIHOOX.FS"
+    let archive = read(ctx, boot)
+    let files = volume(ctx, "out/nvme", read(ctx, "out/nvme/EFI/BOOT/BOOTX64.EFI"), "nvme")
+    var found = false
+    for entry in files {
+        if entry.name == "/inbox/hello" && entry.contents == "program" { found = true }
+    }
+    expect(found)
+    let resume = [ctx.compiler, "build", "resume", "--offline", "--", "--nvme", "-display", "none"]
+    let serial = disk.SERIAL
+    for log in [start, capture(ctx, resume)] {
+        expect(contains(log, "readonly=on,file=fat:out/nvme\n"))
+        expect(contains(log, "if=none,id=work,format=raw,file=out/nvme.img\n"))
+        expect(contains(log, format(ctx.mem, f"nvme,id=nvme,addr=0xa,serial={serial}\n")))
+        expect(contains(log, "nvme-ns,bus=nvme,drive=work,nsid=1\n-display\nnone\n"))
+        expect(!contains(log, "--nvme") && !contains(log, "--inbox") && !contains(log, "host project"))
+    }
+    write(ctx, "root/work", "occupied")
+    expect_command(ctx, build, 1, AnyOutput, includes("reserves /work"))
+    expect(read(ctx, boot) == archive)
+    replace_file(ctx, boot, replace(ctx.mem, archive, "/boot/modenvme", "/boot/modetest"))
+    expect_command(ctx, resume, 1, AnyOutput, includes("expected matching nvme boot files"))
+    let kept = os_file_info(path, false)
+    expect(kept.inode == saved.inode && kept.mtime_ns == saved.mtime_ns)
+}
+
+// NVMe extraction refuses links, foreign disks and existing exports.
+pub fn test_nvme_extract(ctx: *Context) {
+    fixture(ctx)
+    mkdir(ctx, "out")
+    work.prepare_nvme(ctx, work.NVME)
+    let cmd = [ctx.compiler, "build", "extract", "--offline", "--", "--nvme"]
+    let image = to_c(ctx.mem, work.NVME)
+    let saved = os_file_info(image, false)
+    expect_command(ctx, cmd, 0, includes("out/nvme-1"), AnyOutput)
+    write(ctx, "out/nvme-1/edited", "mine")
+    expect_command(ctx, cmd, 1, AnyOutput, includes("Move any previous export"))
+    expect_command(ctx, [ctx.compiler, "build", "extract", "--offline", "--", "--nvme", "previous"],
+        1, AnyOutput, includes("no earlier NVMe generation"))
+    expect_command(ctx, [ctx.compiler, "build", "extract", "--offline", "--", "--nvme", "older"],
+        1, AnyOutput, includes("use jihoop build extract"))
+    expect_equal(read(ctx, "out/nvme-1/edited"), "mine")
+    expect_equal(os_rename_new(image, "out/original.img"), 0)
+    expect_equal(os_symlink("original.img", image), 0)
+    expect_command(ctx, cmd, 1, AnyOutput, includes("expected a private 64 MiB"))
+    expect_equal(os_rename_new(image, "out/link"), 0)
+    let fd = os_create_private(image)
+    expect(fd >= 0)
+    expect_equal(os_resize_file(fd, disk.SIZE), 0)
+    expect_equal(os_close(fd), 0)
+    expect_command(ctx, cmd, 1, AnyOutput, includes("unrecognized Jihoox NVMe image"))
+    let kept = os_file_info("out/original.img", false)
+    expect(kept.inode == saved.inode && kept.mtime_ns == saved.mtime_ns)
 }
 
 // Only the requested visible project files appear in /inbox. Keep the

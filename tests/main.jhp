@@ -7,6 +7,7 @@ pub import "cases/replace.jhp" as replace
 pub import "cases/catalog.jhp" as catalog
 pub import "cases/physical.jhp" as physical
 pub import "cases/pci.jhp" as pci
+pub import "cases/nvme.jhp" as nvme
 pub import "cases/heap.jhp" as heap
 pub import "cases/regions.jhp" as regions
 pub import "cases/framebuffer.jhp" as framebuffer
@@ -27,6 +28,7 @@ pub import "cases/hid.jhp" as hid
 pub import "cases/xhci.jhp" as xhci
 pub import "cases/media.jhp" as media
 pub import "cases/snapshot.jhp" as snapshot
+pub import "cases/disk.jhp" as disk
 pub import "cases/invocation.jhp" as invocation
 pub import "cases/text.jhp" as text
 pub import "cases/diagnostic.jhp" as diagnostic

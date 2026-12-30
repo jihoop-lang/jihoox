@@ -34,7 +34,7 @@ fn relative(dir: str, path: str) -> str {
     path[i..]
 }
 
-pub type Mode = Interactive | Verify | Hardware | Studio
+pub type Mode = Interactive | Verify | Hardware | Studio | Nvme
 
 // Use the same file selection as the archive, with a fresh destination
 // beside the private boot tree. Only the completed boot tree is published.
@@ -58,13 +58,15 @@ fn name(mode: Mode) -> str {
         Verify => "verify"
         Hardware => "hardware"
         Studio => "studio"
+        Nvme => "nvme"
     }
 }
 
 // Include a read-only starting copy of the host image for the guest's
 // byte comparison. The guest compiler writes to a separate file.
 pub fn image(ctx: *Context, dest: str, inputs: Inputs) {
-    if inputs.inbox != "" && inputs.mode != Studio { fatal("only studio can import an inbox") }
+    let workspace = inputs.mode == Studio || inputs.mode == Nvme
+    if inputs.inbox != "" && !workspace { fatal("only studio and nvme can import an inbox") }
     let project = inbox.files(ctx, inputs.inbox)
     let library = files(ctx, inputs.lib)
     let extra = files(ctx, inputs.root)
@@ -92,8 +94,9 @@ pub fn image(ctx: *Context, dest: str, inputs: Inputs) {
         if project.len > 0 && (path == "inbox" || starts_with(path, "inbox/")) {
             fatal("the imported project requires /inbox to be free")
         }
-        if inputs.mode == Studio && (path == "work" || starts_with(path, "work/")) {
-            fatal("the studio target reserves /work for the workspace image")
+        if workspace && (path == "work" || starts_with(path, "work/")) {
+            let target = name(inputs.mode)
+            fatal(to_c(ctx.mem, format(ctx.mem, f"the {target} target reserves /work for the workspace image")))
         }
         if path == "bin" || path == "bin/jihoop" || starts_with(path, "bin/jihoop/") ||
             path == "bin/shell" || starts_with(path, "bin/shell/") ||

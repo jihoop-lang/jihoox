@@ -53,13 +53,39 @@ pub fn test_workspace() {
     for id in [0x10011af4, 0x10421af4, 0xffffffff] {
         for bar in [0x6001, 0x1, 0x6000, 0x6003, 0x16001] {
             let port = pci.work_port(fn(bdf, offset) => {
-                if bdf != 10 << 3 { return 0xffffffff }
-                if offset == 0 { return id }
-                if offset == 0x10 { return bar }
-                if offset == 0x2c { return 0x00021af4 }
-                0
-            })
+                    if bdf != 10 << 3 { return 0xffffffff }
+                    if offset == 0 { return id }
+                    if offset == 0x10 { return bar }
+                    if offset == 0x2c { return 0x00021af4 }
+                    0
+                })
             expect_equal(port, if id == 0x10011af4 && bar == 0x6001 { 0x6000 } else { 0 })
         }
+    }
+}
+
+// Only a valid NVMe BAR at the dedicated workspace slot is accepted.
+pub fn test_nvme() {
+    for row in [
+        [0x00101b36, 0x01080201, 0, 0xfe000000, 0xffff, 0xfe000000],
+        [0x00101b36, 0x01080201, 0x800000, 0x2004, 0x12, 0x1200002000],
+        [0xffffffff, 0x01080201, 0, 0xfe000004, 0, 0],
+        [0x00101b36, 0x01080101, 0, 0xfe000004, 0, 0],
+        [0x00101b36, 0x01080201, 0x10000, 0xfe000004, 0, 0],
+        [0x00101b36, 0x01080201, 0, 0xfe000001, 0, 0],
+        [0x00101b36, 0x01080201, 0, 0xfe00000c, 0, 0],
+        [0x00101b36, 0x01080201, 0, 0xfe001004, 0, 0],
+        [0x00101b36, 0x01080201, 0, 0xfe000004, 0x100000, 0],
+        [0x00101b36, 0x01080201, 0, 4, 0, 0]] {
+        let base = pci.work_nvme(fn(bdf, offset) => {
+                if bdf != 10 << 3 { return 0xffffffff }
+                if offset == 0 { return row[0] }
+                if offset == 8 { return row[1] }
+                if offset == 0x0c { return row[2] }
+                if offset == 0x10 { return row[3] }
+                if offset == 0x14 { return row[4] }
+                0
+            })
+        expect_equal(base, row[5])
     }
 }

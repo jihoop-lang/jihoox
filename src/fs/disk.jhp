@@ -1,0 +1,288 @@
+// A dedicated Jihoox workspace volume. Sector numbers at the driver
+// boundary are always in 512-byte units. On disk, every request is a
+// whole number of 4 KiB blocks, including both commit records.
+import "../drivers/block.jhp" as block
+import "ramfs.jhp" as fs
+import "encoding.jhp" { get, put, crc }
+import "archive.jhp" { PATH_MAX, NAME_MAX, MAX_IMAGE }
+import "bounds.jhp" { bounded_end }
+import "disk/blocks.jhp" as blocks
+import std.bytes { copy_into }
+import "../memory/words.jhp" { clear }
+import libjihoop.file { OS_DIRECTORY }
+
+pub const BLOCK = 4096
+const BLOCKS = 16384
+pub const SIZE = BLOCKS * BLOCK
+pub const HEAP = 64 * 1024 * 1024
+pub const SERIAL: str = "JIHOOX-DISK-V1"
+pub const MAX_ENTRIES = 8192
+const MAGIC: str = "JXDISK01"
+const COMMIT: str = "JXROOT01"
+const SECTORS = BLOCK / block.SECTOR
+// Keep enough free blocks to replace every file in one transaction.
+// Block 0 identifies the filesystem, 1 and 2 are roots and 3 is reserved.
+// Two catalogs occupy the rest of the first 6 MiB.
+pub const MAX_BLOCKS = 7424
+const FIRST = BLOCKS - 2 * MAX_BLOCKS
+const TABLE = (FIRST - 4) / 2
+const TABLE_BYTES = TABLE * BLOCK
+const BATCH = 16
+pub const SCRATCH = 2 * TABLE_BYTES + BATCH * BLOCK
+const INLINE = 64
+const FIELDS = 16
+const REF = 8
+
+struct Root {
+    generation: i64
+    count: i64
+    mode: i64
+    bytes: i64
+    blocks: i64
+    checksum: i64
+}
+
+// RAM inode numbers survive a rename. They are hints for locating the
+// previous block list and are never serialized as disk identifiers.
+struct File {
+    inode: i64
+    revision: i64
+    size: u32
+    offset: u32
+    length: u16
+    next: u16
+    sibling: u16
+    previous: u16
+}
+
+struct Index {
+    root: Root
+    table: [var]u8
+    taken: [BLOCKS]i64
+    files: [MAX_ENTRIES]File
+    heads: [MAX_ENTRIES]u16
+    names: [MAX_ENTRIES]u16
+}
+
+struct Write { address: i64, data: []u8 }
+
+// Allocate off the stack. The catalog and allocation map in the current
+// slot stay immutable while we construct the next generation in the other.
+pub struct Mount {
+    generation: i64
+    count: i64
+    recovered: bool
+    private dev: *block.Device
+    private volume: *fs.Volume
+    private active: i64
+    private index: [2]Index
+    private buffer: [var]u8
+    private parents: [PATH_MAX]u16
+    private pending: [MAX_BLOCKS]Write
+    private queued: i64
+    private cursor: i64
+    private failed: bool
+    private readonly: bool
+}
+
+fn signature() -> [BLOCK]u8 {
+    var data = zeroed([BLOCK]u8)
+    copy_into(data[..], MAGIC);
+    put(data[..], 8, BLOCK)
+    put(data[..], 12, BLOCKS)
+    put(data[..], 16, FIRST)
+    put(data[..], 20, MAX_ENTRIES)
+    put(data[..], 24, INLINE)
+    put(data[..], 28, crc(data[..28]))
+    data
+}
+
+pub fn identified(data: []u8) -> bool {
+    let expected = signature()
+    data.len >= BLOCK && str(data[..BLOCK]) == str(expected[..])
+}
+
+fn header(r: Root) -> [BLOCK]u8 {
+    var data = zeroed([BLOCK]u8)
+    copy_into(data[..], COMMIT);
+    put(data[..], 8, r.generation)
+    put(data[..], 12, r.count)
+    put(data[..], 16, r.mode)
+    put(data[..], 20, r.bytes)
+    put(data[..], 24, r.blocks)
+    put(data[..], 28, r.checksum)
+    put(data[..], 32, crc(data[..32]))
+    data
+}
+
+// Called only on the host, before exclusively creating a private image.
+pub fn format_disk(data: [var]u8) -> bool {
+    if data.len != SIZE { return false }
+    for i in 0..data.len { data[i] = 0 }
+    let magic = signature()
+    var root = zeroed(Root)
+    root.generation = 1
+    root.mode = OS_DIRECTORY | 0o755
+    let first = header(root)
+    copy_into(data, magic[..]) && copy_into(data[BLOCK..], first[..])
+}
+
+fn transfer(m: *Mount, write: bool, address: i64, data: [var]u8) -> bool {
+    if m.failed || address < 0 || address >= BLOCKS || (address == 0 && write) ||
+        data.len == 0 || data.len % BLOCK != 0 || data.len > (BLOCKS - address) * BLOCK { return false }
+    if !m.dev.transfer(m.dev.context, write, address * SECTORS, data) {
+        m.failed = true
+        return false
+    }
+    true
+}
+
+fn reset(idx: *Index, root: Root) {
+    idx.root = root
+    for i in 0..idx.heads.len { idx.heads[i] = 0; idx.names[i] = 0 }
+    clear(idx.taken[..])
+}
+
+fn name_bucket(parent: i64, name: str) -> i64 {
+    var h = parent
+    for byte in name { h = (31 * h + byte as i64) & (MAX_ENTRIES - 1) }
+    h & (MAX_ENTRIES - 1)
+}
+
+// Inode lookup finds moved files. Parent plus component lookup finds
+// replacement files, even after a sibling was inserted or removed.
+fn remember(idx: *Index, i: i64, inode: i64, revision: i64, size: i64,
+    offset: i64, name: str, previous: i64) {
+    if i < 0 || i >= idx.files.len { return }
+    let bucket = inode & (MAX_ENTRIES - 1)
+    let key = name_bucket(get(idx.table, offset - name.len - FIELDS), name)
+    idx.files[i] = File {
+        inode, revision, size: size as u32, offset: offset as u32, length: name.len as u16,
+        next: idx.heads[bucket], sibling: idx.names[key], previous: previous as u16
+    }
+    idx.heads[bucket] = (i + 1) as u16
+    idx.names[key] = (i + 1) as u16
+}
+
+fn claim(idx: *Index, address: i64) -> bool {
+    blocks.mark(idx.taken[..], FIRST, address)
+}
+
+fn rounded(n: i64) -> i64 { (n + BLOCK - 1) & -BLOCK }
+fn pages(n: i64) -> i64 { if n <= INLINE { 0 } else { rounded(n) / BLOCK } }
+fn encoded(n: i64) -> i64 { if n <= INLINE { n } else { pages(n) * REF } }
+fn span(n: i64) -> i64 { if n < BLOCK { n } else { BLOCK } }
+fn catalog(bank: i64) -> i64 { 4 + bank * TABLE }
+
+include "disk/read.jhp"
+
+// Try the latest valid root first. For extraction of the previous tree,
+// validate and discard the latest one before publishing the older one.
+// A device or allocation failure is never evidence of a damaged tree.
+pub fn open(m: *Mount, dev: *block.Device, v: *fs.Volume, previous: bool, scratch: [var]u8) -> bool {
+    if m == null || m.generation != 0 || dev == null || dev.transfer == null ||
+        v == null || fs.item(v, "/work").inode != 0 || scratch.len < SCRATCH { return false }
+    m.index[0].table = scratch[..TABLE_BYTES]
+    m.index[1].table = scratch[TABLE_BYTES..2 * TABLE_BYTES]
+    m.buffer = scratch[2 * TABLE_BYTES..SCRATCH]
+    m.dev = dev
+    m.volume = v
+    m.failed = false
+    m.readonly = previous || dev.flush == null
+    m.recovered = false
+    var data = zeroed([BLOCK]u8)
+    if !transfer(m, false, 0, data[..]) || !identified(data[..]) { return false }
+    var roots = zeroed([2]Root)
+    for i in 0..2 {
+        if !transfer(m, false, 1 + i, data[..]) { return false }
+        roots[i] = metadata(data[..], i)
+        if roots[i].generation == 0 && !blank(data[..]) { m.recovered = true }
+    }
+    let first = if roots[1].generation > roots[0].generation { 1 } else { 0 }
+    if roots[first].generation > 1 && roots[first ^ 1].generation == 0 { m.recovered = true }
+    var skip = previous
+    for attempt in 0..2 {
+        let bank = first ^ attempt
+        let root = roots[bank]
+        if root.generation == 0 { continue }
+        var s = fs.stage(v, root.mode)
+        let valid = load(m, bank, root, &s)
+        let installed = fs.finish_stage(&s, valid && !skip)
+        if m.failed || s.full { return false }
+        if !valid { m.recovered = true; continue }
+        if skip { skip = false; continue }
+        if !installed { return false }
+        m.active = bank
+        m.generation = root.generation
+        m.count = root.count
+        return true
+    }
+    false
+}
+
+pub type Result = Clean | Dirty | Saved | Full | Invalid | Unavailable | ReadOnly
+pub struct Status {
+    result: Result
+    count: i64
+    bytes: i64
+    blocks: i64
+    written: i64
+}
+
+include "disk/write.jhp"
+
+// The caller holds the filesystem lock throughout planning and publication.
+// Even a status request reports the required space when the tree is full.
+// No writes occur until the complete transaction has been checked.
+pub fn sync(m: *Mount, save: bool) -> Status {
+    var status = zeroed(Status)
+    status.result = Unavailable
+    if m == null || m.generation <= 0 || m.failed { return status }
+    let current = m.active
+    if current < 0 || current >= m.index.len { return status }
+    let bank = current ^ 1
+    if bank < 0 || bank >= m.index.len { return status }
+    let old = &m.index[current]
+    let next = &m.index[bank]
+    status.result = Invalid
+    var tree = fs.descendants(m.volume, "/work")
+    if tree.inode == 0 { return status }
+    while fs.advance(&tree) {
+        if tree.length + 5 >= PATH_MAX { return status }
+        status.count += 1
+        status.bytes += tree.data.len
+        status.blocks += pages(tree.data.len)
+    }
+    if status.count > MAX_ENTRIES || status.blocks > MAX_BLOCKS {
+        status.result = Full
+        return status
+    }
+    if save && (m.readonly || m.generation == 0xffffffff) {
+        status.result = ReadOnly
+        return status
+    }
+    defer release_writes(m)
+    let repair = save && m.recovered
+    if !plan(m, old, next, repair) {
+        if m.failed { m.generation = 0; status.result = Unavailable }
+        return status
+    }
+    if !repair && m.queued == 0 && identical(old, next) {
+        status.result = Clean
+        return status
+    }
+    if !save { status.result = Dirty; return status }
+    if !commit(m, bank, next) {
+        m.failed = true
+        m.generation = 0
+        status.result = Unavailable
+        return status
+    }
+    m.active = bank
+    m.generation = next.root.generation
+    m.count = next.root.count
+    m.recovered = false
+    status.written = m.queued
+    status.result = Saved
+    status
+}

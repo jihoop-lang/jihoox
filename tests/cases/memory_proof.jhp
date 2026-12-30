@@ -6,36 +6,53 @@ fn checker(ctx: *Context) -> str {
     if configured == "" { "jproof" } else { configured }
 }
 
-// Every accepted user buffer ends inside the same address window where it began.
-pub fn test_user(ctx: *Context) {
-    let vc = format(ctx.mem, f"{ctx.tmp}/regions.jvc")
-    let core = format(ctx.mem, f"{ctx.tmp}/regions.jvir")
-    let source: str = "src/memory/regions.jhp"
+fn verify_ranges(ctx: *Context, source: str) {
+    let vc = format(ctx.mem, f"{ctx.tmp}/ranges.jvc")
+    let core = format(ctx.mem, f"{ctx.tmp}/ranges.jvir")
     jihoop(ctx, ["check", "--offline", "--lib", "--target", "uefi", "--vc-proof", vc, source])
     jihoop(ctx, ["check", "--offline", "--lib", "--target", "uefi", "--vc-core", core, source])
     expect_command(ctx, [checker(ctx), vc, core], 0, includes("matched expected Core"), exact(""))
 }
 
-fn export_proof(ctx: *Context, option: str, path: str) {
+// Every accepted user buffer ends inside the same address window where it began.
+pub fn test_user(ctx: *Context) {
+    verify_ranges(ctx, "src/memory/regions.jhp")
+}
+
+// Sector offsets and byte lengths fit exactly within the selected disk.
+pub fn test_transfer(ctx: *Context) {
+    verify_ranges(ctx, "src/drivers/block.jhp")
+}
+
+fn export_proof(ctx: *Context, option: str, path: str, source: str) {
     // Mutable slice proofs concern unoptimized Core. The executable tests
     // separately exercise the resulting machine code at both optimization levels.
-    jihoop(ctx, ["check", "--offline", "--lib", "--target", "x86_64-uefi", "-O0", option, path, "src/memory/frames.jhp"])
+    jihoop(ctx, ["check", "--offline", "--lib", "--target", "x86_64-uefi", "-O0", option, path, source])
+}
+
+fn replay(ctx: *Context, source: str, count: i64) {
+    let tool = checker(ctx)
+    let vc = format(ctx.mem, f"{ctx.tmp}/allocation.jvc")
+    let core = format(ctx.mem, f"{ctx.tmp}/allocation.jvir")
+    let proof = format(ctx.mem, f"{ctx.tmp}/allocation.jcube")
+    let goals = format(ctx.mem, f"{ctx.tmp}/allocation.jgoals")
+    export_proof(ctx, "--vc-proof", vc, source)
+    export_proof(ctx, "--vc-core", core, source)
+    expect_command(ctx, [tool, vc, core], 0, includes("matched expected Core"), exact(""))
+    export_proof(ctx, "--cubical-proof", proof, source)
+    export_proof(ctx, "--cubical-goals", goals, source)
+    expect_command(ctx, [tool, proof, goals], 0,
+        exact(format(ctx.mem, f"checked cubical theorems: {count}\nmatched expected cubical goals\n")), exact(""))
 }
 
 // Replay the actual frame allocator against the exported Core and theorem goals.
 pub fn test_replay(ctx: *Context) {
-    let tool = checker(ctx)
-    let vc = format(ctx.mem, f"{ctx.tmp}/frames.jvc")
-    let core = format(ctx.mem, f"{ctx.tmp}/frames.jvir")
-    let proof = format(ctx.mem, f"{ctx.tmp}/frames.jcube")
-    let goals = format(ctx.mem, f"{ctx.tmp}/frames.jgoals")
-    export_proof(ctx, "--vc-proof", vc)
-    export_proof(ctx, "--vc-core", core)
-    expect_command(ctx, [tool, vc, core], 0, includes("matched expected Core"), exact(""))
-    export_proof(ctx, "--cubical-proof", proof)
-    export_proof(ctx, "--cubical-goals", goals)
-    expect_command(ctx, [tool, proof, goals], 0,
-        exact("checked cubical theorems: 4\nmatched expected cubical goals\n"), exact(""))
+    replay(ctx, "src/memory/frames.jhp", 4)
+}
+
+// The disk allocator skips live blocks and cannot mark a block twice.
+pub fn test_disk(ctx: *Context) {
+    replay(ctx, "src/fs/disk/blocks.jhp", 2)
 }
 
 // The optimized identity-window predicate agrees for every pair of u64 words.

@@ -1,0 +1,63 @@
+// A memory-backed disk for the same transfer and flush functions that the
+// kernel uses. Fail one numbered operation and keep a short write history.
+import std.arena { alloc_slice, alloc }
+import std.build { Context }
+import std.bytes { copy_into }
+import std.slice { clone }
+import std.testing { expect }
+import "../src/drivers/block.jhp" as block
+import "../src/fs/ramfs.jhp" as fs
+
+pub struct Disk {
+    data: [var]u8
+    operations: i64
+    fail: i64
+    writes: i64
+    flushes: i64
+    trace: [16]i64
+    private alignment: i64
+}
+
+fn record(disk: *Disk, offset: i64) {
+    let i = disk.writes + disk.flushes
+    if i >= 0 && i < disk.trace.len { disk.trace[i] = offset }
+}
+
+fn transfer(context: *u8, write: bool, sector: i64, buffer: [var]u8) -> bool {
+    let disk = context as *Disk
+    disk.operations += 1
+    if disk.operations == disk.fail { return false }
+    let bytes = disk.data
+    if sector < 0 || sector > bytes.len / block.SECTOR { return false }
+    let start = sector * block.SECTOR
+    let end = start + buffer.len
+    if start < 0 || end < start || end > bytes.len { return false }
+    let align = disk.alignment
+    expect(align > 0 && start % align == 0 && buffer.len % align == 0)
+    if !write { return copy_into(buffer, bytes[start..end]) }
+    expect(sector > 0)
+    record(disk, start)
+    disk.writes += 1
+    copy_into(bytes[start..end], buffer)
+}
+
+fn flush(context: *u8) -> bool {
+    let disk = context as *Disk
+    disk.operations += 1
+    record(disk, -1)
+    disk.flushes += 1
+    disk.operations != disk.fail
+}
+
+pub fn device(ctx: *Context, disk: *Disk, size: i64, alignment: i64) -> block.Device {
+    disk.data = alloc_slice(u8, ctx.mem, size)
+    disk.alignment = alignment
+    block.Device { context: disk as *u8, transfer: transfer, flush: flush }
+}
+
+pub fn volume(ctx: *Context, size: i64) -> *fs.Volume {
+    let image = clone(u8, ctx.mem, "JXFS\x01\0\0\0\0\0\0\0")
+    let disk = fs.mount(image.data, image.len, alloc(ctx.mem, size), size)
+    expect(disk != null)
+    disk
+}

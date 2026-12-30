@@ -1,0 +1,31 @@
+pub fn get(data: []u8, pos: i64) -> i64 {
+    var word = 0
+    for i in 0..4 {
+        let at = pos + i
+        if at < 0 || at >= data.len { return -1 }
+        word = word | ((data[at] as i64) << (i * 8))
+    }
+    word
+}
+
+pub fn put(data: [var]u8, pos: i64, word: i64) {
+    for i in 0..4 {
+        let at = pos + i
+        if at >= 0 && at < data.len { data[at] = (word >> (8 * i)) as u8 }
+    }
+}
+
+// CRC-32/ISO-HDLC detects torn writes. Images are still trusted inputs.
+pub fn crc(data: []u8) -> i64 {
+    var table = zeroed([256]u32)
+    for i in 0..table.len {
+        var n = i
+        for bit in 0..8 {
+            n = (n >> 1) ^ (if (n & 1) != 0 { 0xedb88320 } else { 0 })
+        }
+        table[i] = n as u32
+    }
+    var value = 0xffffffff
+    for byte in data { value = (value >> 8) ^ table[(value ^ byte as i64) & 255] as i64 }
+    value ^ 0xffffffff
+}

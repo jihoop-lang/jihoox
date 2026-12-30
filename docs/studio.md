@@ -7,6 +7,9 @@ Run `jihoop build studio --offline -O3` in the Jihoox checkout. Add
 8 MiB file at `out/work.img`. Later launches reuse it. The EFI files in
 `out/studio` are rebuilt separately and attached read-only.
 
+Studio uses virtio and stores two full snapshots. For a larger workspace
+with block-level updates, see the separate [NVMe disk](nvme.md).
+
 For another boot with the same kernel and starting files, use
 `jihoop build resume --offline -- -display none`. It checks that the EFI
 image matches the studio archive and reuses the existing disk. It skips

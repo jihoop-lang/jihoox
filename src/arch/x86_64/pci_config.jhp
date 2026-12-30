@@ -38,14 +38,25 @@ pub fn memory(low: i64, high: i64) -> i64 {
     (high << 32) | base
 }
 
-// The optional workspace device has a fixed slot on QEMU's root bus.
-// Only a transitional virtio block device with an assigned I/O BAR fits.
+// Both workspace transports use the same fixed slot on QEMU's root bus.
+// Never search other controllers for a writable disk.
 pub const WORK_SLOT = 10 << 3
 
+// Only a transitional virtio block device with an assigned I/O BAR fits.
 pub fn work_port(comptime read: fn(i64, i64) -> i64) -> i64 {
     if read(WORK_SLOT, 0) != 0x10011af4 || read(WORK_SLOT, 0x2c) != 0x00021af4 ||
         (read(WORK_SLOT, 0x0c) & 0x7f0000) != 0 { return 0 }
     let bar = read(WORK_SLOT, 0x10)
     if (bar & 0x3f) != 1 || bar < 0x1000 || bar > 0xffc1 { return 0 }
     bar & 0xffc0
+}
+
+// Require an NVMe memory controller, a type 0 header and a non-prefetchable
+// memory BAR. Page one holds registers and page two the first doorbells.
+pub fn work_nvme(comptime read: fn(i64, i64) -> i64) -> i64 {
+    if !present(read(WORK_SLOT, 0)) || (read(WORK_SLOT, 8) >> 8) != 0x010802 ||
+        (read(WORK_SLOT, 0x0c) & 0x7f0000) != 0 { return 0 }
+    let low = read(WORK_SLOT, 0x10)
+    if (low & 0x1fff) != 0 && (low & 0x1fff) != 4 { return 0 }
+    memory(low, if (low & 4) == 0 { 0 } else { read(WORK_SLOT, 0x14) })
 }

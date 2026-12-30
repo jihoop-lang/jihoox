@@ -19,7 +19,7 @@ fn turn_off(k: *Kernel) {
         problem(log, "ACPI power off is unavailable on this machine.\n")
         return
     }
-    if k.storage.state.generation != 0 {
+    if storage_mounted(&k.storage) {
         storage_info(k, false)
         styled(log, "Power off Jihoox? Unsaved RAM changes will be lost. [y/N] ", fb.VALUE)
     } else { styled(log, "Power off Jihoox? All RAM files will be lost. [y/N] ", fb.VALUE) }
@@ -27,6 +27,10 @@ fn turn_off(k: *Kernel) {
     if terminal.edit(log, &k.input, &reply) != 10 || !commands.confirm(line.text(&reply)) {
         note(log, "Shutdown cancelled.\n")
         return
+    }
+    if k.storage.mount != null {
+        if !nvme.shutdown(&k.storage.nvme) { problem(log, "NVMe shutdown could not be confirmed.\n") }
+        k.storage.mount = null
     }
     styled(log, "Powering off...\n", fb.OKAY)
     cpu.disable()
@@ -164,7 +168,7 @@ fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
     w.devices = if usb { "USB keyboard   /   RAM only" }
     else if ps2 { "PS/2 keyboard   /   RAM only" }
     else { "COM1   /   RAM only" }
-    let mounted = k.storage.state.generation != 0
+    let mounted = storage_mounted(&k.storage)
     if mounted {
         w.devices = if usb { "USB keyboard   /   :sync /work" }
         else if ps2 { "PS/2 keyboard   /   :sync /work" }
@@ -209,7 +213,9 @@ fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
         note(log, "   Copy the imported project before editing\n")
     }
     if mounted {
-        if k.storage.state.recovered { styled(log, "Recovered a valid workspace snapshot.\n", fb.VALUE) }
+        if k.storage.state.recovered || (k.storage.mount != null && k.storage.mount.recovered) {
+            styled(log, "Recovered a valid workspace snapshot.\n", fb.VALUE)
+        }
         styled(log, ":sync", fb.RUN)
         note(log, " saves /work to disk. Other files stay in RAM. ")
     } else {

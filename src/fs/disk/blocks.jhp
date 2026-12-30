@@ -1,0 +1,51 @@
+// The current and proposed catalogs own separate allocation maps. Zero
+// denotes a free block. Block zero is always reserved, so a zero result
+// can also report failure without confusing it with a data address.
+import std.verified.functional { find }
+
+pure fn free(value: i64) -> bool = value == 0
+
+verified fn claim(map: [var]i64, first: i64, address: i64) -> i64
+    ensures result == 0 || (0 < first <= result < map.len && result == address)
+    ensures forall(i, 0, map.len, result == 0 || i != result || (old(map[i]) == 0 && map[i] == 1))
+    ensures forall(i, 0, map.len, (result != 0 && i == result) || map[i] == old(map[i]))
+{
+    if first <= 0 || address < first || address >= map.len || map[address] != 0 { return 0 }
+    map[address] = 1
+    address
+}
+
+// A transaction advances the cursor after each successful reservation.
+// A reused block is already in the live map. New blocks come only from
+// its complement, even when the input contains arbitrary nonzero words.
+verified fn available(live: []i64, first: i64, cursor: i64) -> i64
+    ensures result == 0 || (0 < first <= cursor <= result < live.len)
+    ensures forall(i, 0, live.len, result == 0 || i != result || live[i] == 0)
+{
+    if first <= 0 || cursor < first || cursor >= live.len { return 0 }
+    let address = cursor + find(live[cursor..], free)
+    if address == live.len { return 0 }
+    address
+}
+
+theorem protectedBlock(n: Int64, a: Int64 -> Int64, first: Int64, c: Int64,
+    ok: int_requires(available)(n, a, first, c), i: Int64, live: Path(Bool, 0 < i && i < n && a(i) != 0, true))
+    -> Path(Bool, int_model(available)(n, a, first, c) != i, true) by { contract at [i] }
+
+theorem claimedOnce(n: Int64, a: Int64 -> Int64, first: Int64, x: Int64, y: Int64,
+    ok: int_requires(claim)(n, a, first, x),
+    again: int_requires(claim)(n, snd(int_model(claim)(n, a, first, x)), first, y),
+    hit: Path(Bool, fst(int_model(claim)(n, a, first, x)) == x && x > 0, true))
+    -> Path(Bool, fst(int_model(claim)(n, snd(int_model(claim)(n, a, first, x)), first, y)) != x, true) by {
+    contract at [x]
+}
+
+// The caller lends each catalog's own allocation map under the kernel lock.
+pub fn mark(map: [var]i64, first: i64, address: i64) -> bool {
+    claim(map, first, address) != 0
+}
+
+pub fn allocate(live: []i64, pending: [var]i64, first: i64, cursor: i64) -> i64 {
+    let address = available(live, first, cursor)
+    claim(pending, first, address)
+}

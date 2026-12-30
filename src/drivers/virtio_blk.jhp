@@ -6,7 +6,7 @@ import "../arch/x86_64/pci.jhp" as pci
 import "../arch/x86_64/mmio.jhp" as mmio
 import "../arch/x86_64/timer.jhp" as timer
 import "../memory/physical.jhp" as phys
-import "../fs/snapshot.jhp" as snap
+import "block.jhp" { SECTOR, Device, fits }
 import std.bytes { copy_into }
 
 const PAGE = phys.PAGE_SIZE
@@ -27,6 +27,7 @@ pub struct Controller {
     private used: i64
     private header: i64
     private cycles: i64
+    private bytes: i64
     private index: i64
     private ready: bool
 }
@@ -76,8 +77,8 @@ fn request(c: *Controller, op: i64, sector: i64, bytes: i64) -> bool {
 
 fn transfer(context: *u8, write: bool, sector: i64, data: [var]u8) -> bool {
     let c = context as *Controller
-    if !c.ready || sector < 0 || data.len % snap.SECTOR != 0 || data.len > snap.SIZE ||
-        sector > (snap.SIZE - data.len) / snap.SECTOR || (write && sector == 0) { return false }
+    if !c.ready || data.len % SECTOR != 0 || !fits(c.bytes, sector, data.len) ||
+        (write && sector == 0) { return false }
     let area = (c.header + PAGE) as *u8
     if area == null { return false }
     var start = 0
@@ -88,7 +89,7 @@ fn transfer(context: *u8, write: bool, sector: i64, data: [var]u8) -> bool {
         let block = data[start..end]
         let buffer = slice_from(area, size)
         if write && !copy_into(buffer, block) { return false }
-        if !request(c, if write { WRITE } else { READ }, sector + start / snap.SECTOR, size) { return false }
+        if !request(c, if write { WRITE } else { READ }, sector + start / SECTOR, size) { return false }
         if !write && !copy_into(block, buffer) { return false }
         start = end
     }
@@ -100,8 +101,9 @@ fn flush(context: *u8) -> bool {
     c.ready && request(c, BARRIER, 0, 0)
 }
 
-pub fn init(c: *Controller, pages: *phys.Allocator, tick: i64, device: *snap.Device) -> bool {
-    if !timer.valid_tick(tick) || size_of(Descriptor) != 16 { return false }
+pub fn init(c: *Controller, pages: *phys.Allocator, tick: i64, serial: str, bytes: i64, device: *Device) -> bool {
+    if !timer.valid_tick(tick) || size_of(Descriptor) != 16 || serial.len < 1 || serial.len >= 20 ||
+        bytes <= 0 || bytes % SECTOR != 0 { return false }
     let port = pci.work_port()
     if port == 0 { return false }
     cpu.out8(port + 18, 0)
@@ -110,7 +112,7 @@ pub fn init(c: *Controller, pages: *phys.Allocator, tick: i64, device: *snap.Dev
     cpu.out8(port + 18, 3) // DRIVER
     let features = cpu.in32(port)
     if (features & (READ_ONLY | FLUSH)) != FLUSH ||
-        cpu.in32(port + 20) != snap.SIZE / snap.SECTOR || cpu.in32(port + 24) != 0 { return false }
+        cpu.in32(port + 20) != bytes / SECTOR || cpu.in32(port + 24) != 0 { return false }
     cpu.out32(port + 4, FLUSH)
     cpu.out16(port + 14, 0)
     let count = cpu.in16(port + 12)
@@ -132,10 +134,11 @@ pub fn init(c: *Controller, pages: *phys.Allocator, tick: i64, device: *snap.Dev
     let identity = (c.header + PAGE) as *u8
     if identity == null { return false }
     let id = slice_from(identity, 20)
-    if id.len <= snap.SERIAL.len || str(id[..snap.SERIAL.len]) != snap.SERIAL || id[snap.SERIAL.len] != 0 {
+    if id.len <= serial.len || str(id[..serial.len]) != serial || id[serial.len] != 0 {
         return false
     }
+    c.bytes = bytes
     c.ready = true
-    *device = snap.Device { context: c as *u8, transfer: transfer, flush: flush }
+    *device = Device { context: c as *u8, transfer: transfer, flush: flush }
     true
 }

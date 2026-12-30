@@ -8,5 +8,10 @@ pub fn write(address: *u8, value: i64) {
     asm { in rcx = address; in rax = value; mov [rcx], eax }
 }
 
+// NVMe admin queue base registers accept one aligned 64-bit write.
+pub fn write64(address: *u8, value: i64) {
+    asm { in rcx = address; in rax = value; mov [rcx], rax }
+}
+
 // Order the contents of a DMA buffer against its ownership bit.
 pub fn fence() { asm { mfence } }

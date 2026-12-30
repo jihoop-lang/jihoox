@@ -5,10 +5,11 @@ import std.path as path
 import std.string { from_c, to_c }
 import std.text { replace }
 import std.testing { expect_image }
-pub import "pack.jhp" { Mode, Interactive, Verify, Hardware, Studio }
+pub import "pack.jhp" { Mode, Interactive, Verify, Hardware, Studio, Nvme }
 import "pack.jhp" as pack
 import "../project.jhp" as config
 import "../src/fs/snapshot.jhp" as snap
+import "../src/fs/disk.jhp" as diskfs
 
 fn option(ctx: *Context, key: str, fallback: str) -> str {
     let value = getenv(ctx, key)
@@ -126,4 +127,15 @@ pub fn studio(ctx: *Context, esp: str, file: str, extra: []str) -> []str {
     let disk = format(ctx.mem, f"if=none,id=work,format=raw,file={name}")
     let device = format(ctx.mem, f"virtio-blk-pci,drive=work,addr=0xa,disable-modern=on,disable-legacy=off,serial={serial}")
     machine(ctx, esp, "512M", arguments(ctx, ["-drive", disk, "-device", device], extra))
+}
+
+// Attach only namespace 1 to the controller at 00:0a.0. The firmware
+// still boots the read-only EFI volume, independently of the NVMe driver.
+pub fn nvme(ctx: *Context, esp: str, file: str, extra: []str) -> []str {
+    let name = drive(ctx, file)
+    let serial = diskfs.SERIAL
+    let disk = format(ctx.mem, f"if=none,id=work,format=raw,file={name}")
+    let controller = format(ctx.mem, f"nvme,id=nvme,addr=0xa,serial={serial}")
+    let devices = ["-drive", disk, "-device", controller, "-device", "nvme-ns,bus=nvme,drive=work,nsid=1"]
+    machine(ctx, esp, "512M", arguments(ctx, devices, extra))
 }

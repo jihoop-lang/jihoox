@@ -3,7 +3,7 @@
 import std.build { context, fresh_directory }
 import std.arena { release }
 import std.io { fatal }
-import "media.jhp" { prepare_from, disk, Hardware, Interactive, Studio }
+import "media.jhp" { prepare_from, disk, Hardware, Interactive, Studio, Nvme }
 
 fn main(argc: i64, argv: **u8) {
     let ctx = context(argc, argv)
@@ -14,15 +14,19 @@ fn main(argc: i64, argv: **u8) {
     let opt = args[1]
     let stage = args[args.len - 1]
     let inbox = if args.len == 4 { args[2] } else { "" }
-    if args.len == 4 && (target != "studio" || inbox == "") { fatal("expected a studio inbox directory") }
-    if (target != "esp" && target != "image" && target != "hardware" && target != "studio") ||
+    let workspace = target == "studio" || target == "nvme"
+    if args.len == 4 && (!workspace || inbox == "") { fatal("expected a workspace inbox directory") }
+    if (target != "esp" && target != "image" && target != "hardware" && !workspace) ||
         (opt != "-O0" && opt != "-O3") || !fresh_directory(ctx, "out", stage) {
-        fatal("expected esp, image, studio or hardware, an optimization level and a fresh output directory")
+        fatal("expected esp, image, studio, nvme or hardware, an optimization level and a fresh output directory")
     }
     ctx.opt = opt
     let volume = if target == "image" { "esp" } else { target }
     let esp = format(ctx.mem, f"{stage}/{volume}")
-    let mode = if target == "hardware" { Hardware } else if target == "studio" { Studio } else { Interactive }
+    let mode = if target == "hardware" { Hardware }
+    else if target == "studio" { Studio }
+    else if target == "nvme" { Nvme }
+    else { Interactive }
     prepare_from(ctx, esp, mode, inbox)
     if target == "image" { disk(ctx, esp, format(ctx.mem, f"{stage}/jihoox.img")) }
 }

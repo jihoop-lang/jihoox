@@ -54,11 +54,15 @@ jihoop build boot --offline -O3
 
 ## 다시 부팅해도 파일 유지하기
 
-`jihoop build studio --offline -O3`로 QEMU에 작업용 디스크를 따로 연결하세요.
-`:edit /work/main.jhp`를 열고 **Ctrl+S**로 저장한 뒤 **Esc**로 나와
-**`:sync`**를 입력하세요. 다음 studio 부팅 때 파일이 복원됩니다. `:disk`로
-저장 여부를 확인할 수 있습니다. `out/`을 정리하기 전에
-[디스크를 백업하세요](docs/ko/studio.md). 기본 부팅은 계속 RAM만 사용합니다.
+`jihoop build nvme --offline -O3`로 QEMU에 64 MiB
+[NVMe 작업 디스크](docs/ko/nvme.md)를 연결하세요. `:edit /work/main.jhp`를 열고
+**Ctrl+S**로 RAM에 저장한 뒤 **Esc**로 나와 **`:sync`**를 입력하세요.
+`:disk`로 변경 여부를 확인할 수 있습니다. 종료 후
+`jihoop build resume --offline -- --nvme`로 부팅하면 저장한 파일이 복원됩니다.
+`out/`을 정리하기 전에 QEMU를 끄고 `out/nvme.img`를 백업하세요.
+
+기본 부팅은 RAM만 사용합니다. 기존 [studio](docs/ko/studio.md) 디스크
+`out/work.img`는 `jihoop build studio --offline -O3`로 계속 쓸 수 있습니다.
 
 ## USB로 PC 부팅하기
 
@@ -104,7 +108,8 @@ build.wait().code
 
 **전원을 끄려면** `:shutdown`을 입력한 뒤 확인 질문에 `y`를 쓰고 Enter를
 누르세요. Enter만 누르면 취소합니다. `:system`으로 ACPI 종료 지원 여부를
-확인할 수 있습니다. studio 모드에서는 종료 전에 `:sync`로 `/work`를 저장하세요.
+확인할 수 있습니다. 작업 디스크를 쓰면 종료 전에 `:sync`로 `/work`를
+저장하세요. 종료할 때 자동으로 저장하지 않습니다.
 
 ## 변경 사항 확인하기
 
@@ -112,6 +117,7 @@ build.wait().code
 jihoop test --groups
 jihoop test --offline -O3 elf/image regions/holes input/scancodes
 jihoop test --offline -O3 workspace editor framebuffer acpi
+jihoop test --offline -O3 pci/nvme nvme disk media/nvme interactive/nvme
 jihoop test --offline -O3 guest/compiler guest/smp
 jihoop test --offline -O0 guest/headless
 jihoop test --offline -O3 interactive/isolation interactive/shell
@@ -138,7 +144,8 @@ QEMU의 OVMF 환경에서 테스트합니다. EFI 이미지는 서명하지 않�
 `:inspect /hello`로 실행 파일 형식과 요청한 서비스를 확인하세요.
 동시 실행에는 `std.thread`, `std.process`, `std.task`를
 사용하세요. 동적 링크, `fork`, 파이프와 네트워크는 지원하지 않습니다.
-[studio 모드](docs/ko/studio.md)에서만 `/work`의 스냅샷을 저장합니다. 신뢰할 수 있는 게스트 프로그램을
+[NVMe 드라이버](docs/ko/nvme.md)는 QEMU의 전용 네임스페이스를 대상으로 합니다.
+실기기 부팅에서는 RAM에 파일을 저장합니다. 신뢰할 수 있는 게스트 프로그램을
 사용하세요. 이전 USB 빌드의 실기기 부팅을 확인했고 자동 검사는 QEMU에서
 수행합니다. 키보드와 ACPI 종료 지원 범위는 [실기기 안내](docs/ko/usb.md)를 참고하세요.
 

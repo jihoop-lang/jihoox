@@ -1,0 +1,506 @@
+import std.arena { alloc_one, alloc_slice }
+import std.build { Context }
+import std.bytes { copy_into }
+import std.slice { clone }
+import std.text { repeat }
+import std.testing { expect, expect_equal, fail }
+import libjihoop.jihoox as jx
+import "../../testing/block.jhp" { Disk, device, volume }
+import "../../src/drivers/block.jhp" as block
+import "../../src/fs/ramfs.jhp" as fs
+import "../../src/fs/disk.jhp" as disk
+import "../../src/fs/disk/blocks.jhp" as blocks
+import "../../src/fs/encoding.jhp" { get, put, crc }
+
+const BLOCK = disk.BLOCK
+const SMALL = 128 * 1024
+
+struct Fixture {
+    image: Disk
+    dev: block.Device
+    mount: *disk.Mount
+    v: *fs.Volume
+    scratch: [var]u8
+}
+
+fn start(ctx: *Context, f: *Fixture, size: i64, previous: bool) -> bool {
+    f.v = volume(ctx, size)
+    f.mount = alloc_one(disk.Mount, ctx.mem)
+    disk.open(f.mount, &f.dev, f.v, previous, f.scratch)
+}
+
+fn fresh(ctx: *Context, heap: i64) -> *Fixture {
+    let f = alloc_one(Fixture, ctx.mem)
+    f.dev = device(ctx, &f.image, disk.SIZE, BLOCK)
+    f.scratch = alloc_slice(u8, ctx.mem, disk.SCRATCH)
+    expect(disk.format_disk(f.image.data))
+    expect(start(ctx, f, heap, false))
+    expect_equal(f.mount.generation, 1)
+    expect(!f.mount.recovered && f.image.writes == 0)
+    f
+}
+
+fn saved(f: *Fixture, generation: i64, written: i64) {
+    let before = f.image.flushes
+    let result = disk.sync(f.mount, true)
+    expect(result.result == disk.Saved)
+    expect_equal(f.mount.generation, generation)
+    expect_equal(result.written, written)
+    expect_equal(f.image.flushes, before + 2)
+}
+
+// Block allocation excludes reserved, live and already claimed addresses.
+pub fn test_allocation(ctx: *Context) {
+    let live = [0, 0, -1, 0, 7, 0]
+    let pending = alloc_slice(i64, ctx.mem, live.len)
+    expect(!blocks.mark(pending, 2, 1))
+    expect(!blocks.mark(pending, 2, live.len))
+    expect_equal(blocks.allocate(live[..], pending, 2, 1), 0)
+    expect_equal(blocks.allocate(live[..], pending, 2, 2), 3)
+    expect_equal(blocks.allocate(live[..], pending, 2, 2), 0)
+    expect(!blocks.mark(pending, 2, 3))
+    expect_equal(blocks.allocate(live[..], pending, 2, 4), 5)
+    expect_equal(blocks.allocate(live[..], pending, 2, 6), 0)
+    for i, value in pending {
+        expect_equal(value, if i == 3 || i == 5 { 1 } else { 0 })
+    }
+}
+
+// Invalid, occupied and read-only volumes never receive writes.
+pub fn test_mount(ctx: *Context) {
+    let f = fresh(ctx, SMALL)
+    let image = f.image.data
+    if image.len != disk.SIZE { fail("bad disk size") }
+    expect(disk.identified(image[..BLOCK]))
+    expect(!disk.identified(image[..BLOCK - 1]))
+    expect(!disk.format_disk(image[..BLOCK]))
+    let prior = f.image.operations
+    let m = alloc_one(disk.Mount, ctx.mem)
+    expect(!disk.open(m, &f.dev, f.v, false, f.scratch))
+    let short = alloc_slice(u8, ctx.mem, disk.SCRATCH - 1)
+    expect(!disk.open(m, &f.dev, volume(ctx, SMALL), false, short))
+    expect_equal(f.image.operations, prior)
+    image[BLOCK - 1] = 1
+    expect(!start(ctx, f, SMALL, false))
+    expect_equal(fs.item(f.v, "/work").inode, 0)
+    expect(disk.sync(f.mount, true).result == disk.Unavailable)
+    image[BLOCK - 1] = 0
+    expect(!start(ctx, f, SMALL, true))
+    expect_equal(fs.item(f.v, "/work").inode, 0)
+    f.dev.flush = null
+    expect(start(ctx, f, SMALL, false))
+    expect(fs.save(f.v, "/work/new", "edit", false))
+    expect(disk.sync(f.mount, true).result == disk.ReadOnly)
+    expect_equal(f.image.writes, 0)
+}
+
+// Inline and block-backed files round-trip and a clean sync issues no I/O.
+pub fn test_tree(ctx: *Context) {
+    let f = fresh(ctx, SMALL)
+    expect_equal(fs.make_dir(f.v, "/work/예제"), 0)
+    expect_equal(fs.make_dir(f.v, "/work/예제/빈 폴더"), 0)
+    expect(fs.save(f.v, "/work/empty", "", false))
+    expect(fs.save(f.v, "/outside", "temporary", false))
+    let sizes = [1, 64, 65, BLOCK - 1, BLOCK, BLOCK + 1]
+    for n in sizes {
+        let data = alloc_slice(u8, ctx.mem, n)
+        for i in 0..data.len { data[i] = i as u8 }
+        expect(fs.save(f.v, format(ctx.mem, f"/work/예제/a {n}"), data, false))
+    }
+    let status = disk.sync(f.mount, false)
+    expect(status.result == disk.Dirty)
+    expect_equal(status.count, 9)
+    expect_equal(status.blocks, 5)
+    expect_equal(f.image.writes, 0)
+    saved(f, 2, 5)
+    let prior = f.image.operations
+    expect(disk.sync(f.mount, true).result == disk.Clean)
+    expect_equal(f.image.operations, prior)
+    expect(start(ctx, f, SMALL, false))
+    expect_equal(f.mount.generation, 2)
+    expect_equal(f.mount.count, 9)
+    expect_equal(fs.item(f.v, "/outside").inode, 0)
+    expect(fs.item(f.v, "/work/예제/빈 폴더").directory)
+    expect(fs.regular(f.v, "/work/empty"))
+    for n in sizes {
+        let data = fs.file(f.v, format(ctx.mem, f"/work/예제/a {n}"))
+        expect_equal(data.len, n)
+        for i, byte in data { expect(byte == i as u8) }
+    }
+    expect(disk.sync(f.mount, false).result == disk.Clean)
+    expect_equal(fs.transfer(f.v, "/work", "/moved", true), -16)
+    expect_equal(fs.discard(f.v, "/work", fs.item(f.v, "/work").inode), -16)
+    expect(start(ctx, f, SMALL, true))
+    expect_equal(f.mount.generation, 1)
+    expect_equal(fs.item(f.v, "/work/empty").inode, 0)
+    expect(disk.sync(f.mount, true).result == disk.ReadOnly)
+}
+
+fn access(context: *u8, address: i64, n: i64, write: bool) -> bool {
+    let start = context as i64
+    !write && address >= start && n >= 0 && n <= BLOCK && address - start <= BLOCK - n
+}
+
+// Pin the mountpoint and recheck path lengths after an ancestor rename.
+pub fn test_paths(ctx: *Context) {
+    let f = fresh(ctx, SMALL)
+    expect_equal(fs.make_dir(f.v, "/other"), 0)
+    var user = zeroed([BLOCK]u8)
+    expect(copy_into(user[..], "/work\0../work\0/other\0"))
+    var p = zeroed(fs.Process)
+    fs.init(&p, f.v, "")
+    p.context = &user[0]
+    p.access = access
+    let base = p.context as i64
+    let dir = fs.native(&p, jx.NR_OPENAT, -100, base, 0, 0, 0)
+    expect(dir >= 3)
+    expect_equal(fs.native(&p, jx.NR_RENAMEAT2, -100, base + 14, dir, base + 6, 2), -16)
+    expect_equal(fs.native(&p, jx.NR_RENAMEAT2, dir, base + 6, -100, base + 14, 2), -16)
+    expect_equal(fs.native(&p, jx.NR_FCHMOD, dir, 0o750, 0, 0, 0), 0)
+    fs.finish(&p)
+    expect_equal(fs.discard(f.v, "/work", fs.item(f.v, "/work").inode), -16)
+    var path: str = "/work/x"
+    expect_equal(fs.make_dir(f.v, path), 0)
+    let component = repeat(ctx.mem, "d", 255)
+    for i in 0..15 {
+        path = format(ctx.mem, f"{path}/{component}")
+        expect_equal(fs.make_dir(f.v, path), 0)
+    }
+    let name = repeat(ctx.mem, "f", 247)
+    let file = format(ctx.mem, f"{path}/{name}")
+    expect_equal(file.len, 4095)
+    expect(fs.save(f.v, file, "end", false))
+    expect(fs.save(f.v, "/work/z", "next", false))
+    saved(f, 2, 0)
+    let before = f.image.operations
+    expect_equal(fs.transfer(f.v, "/work/x", "/work/xx", true), 0)
+    expect(disk.sync(f.mount, true).result == disk.Invalid)
+    expect_equal(f.image.operations, before)
+    expect(start(ctx, f, SMALL, false))
+    expect_equal(fs.item(f.v, "/work").mode, 0o750)
+    expect_equal(str(fs.file(f.v, file)), "end")
+    expect_equal(str(fs.file(f.v, "/work/z")), "next")
+}
+
+// At the last generation, preserve the readable tree and refuse saves.
+pub fn test_rollover(ctx: *Context) {
+    let f = fresh(ctx, SMALL)
+    let raw = f.image.data
+    if raw.len < 2 * BLOCK { fail("short image") }
+    let root = raw[BLOCK..2 * BLOCK]
+    put(root, 8, 0xffffffff)
+    put(root, 32, crc(root[..32]))
+    expect(start(ctx, f, SMALL, false))
+    expect_equal(f.mount.generation, 0xffffffff)
+    expect(fs.save(f.v, "/work/new", "edit", false))
+    expect(disk.sync(f.mount, false).result == disk.Dirty)
+    expect(disk.sync(f.mount, true).result == disk.ReadOnly)
+    expect_equal(f.image.writes, 0)
+    expect_equal(f.mount.generation, 0xffffffff)
+}
+
+// Rewriting one block, renaming and changing mode preserve all other blocks.
+pub fn test_incremental(ctx: *Context) {
+    let f = fresh(ctx, SMALL)
+    let bytes = alloc_slice(u8, ctx.mem, 3 * BLOCK)
+    expect(fs.save(f.v, "/work/file", bytes, false))
+    saved(f, 2, 3)
+    var user = zeroed([BLOCK]u8)
+    expect(copy_into(user[..], "/work/file"))
+    var p = zeroed(fs.Process)
+    fs.init(&p, f.v, "")
+    p.context = &user[0]
+    p.access = access
+    let fd = fs.native(&p, jx.NR_OPENAT, -100, p.context as i64, 2, 0, 0)
+    expect(fd >= 3)
+    let at = BLOCK + 7
+    expect_equal(fs.native(&p, jx.NR_LSEEK, fd, at, 0, 0, 0), at)
+    expect_equal(fs.native(&p, jx.NR_WRITE, fd, p.context as i64, 1, 0, 0), 1)
+    expect(disk.sync(f.mount, false).result == disk.Dirty)
+    saved(f, 3, 1)
+    expect_equal(fs.native(&p, jx.NR_FCHMOD, fd, 0o701, 0, 0, 0), 0)
+    expect_equal(fs.make_dir(f.v, "/work/a"), 0)
+    expect_equal(fs.transfer(f.v, "/work/file", "/work/a/z", true), 0)
+    saved(f, 4, 0)
+    if bytes.len < 3 * BLOCK { fail("short test file") }
+    bytes[at] = '/'
+    expect(fs.save(f.v, "/work/a/z", bytes, true))
+    expect(disk.sync(f.mount, true).result == disk.Clean)
+    expect_equal(f.mount.generation, 4)
+    // The old fd still owns the unlinked inode.
+    expect_equal(fs.native(&p, jx.NR_WRITE, fd, p.context as i64, 1, 0, 0), 1)
+    fs.finish(&p)
+    expect(disk.sync(f.mount, false).result == disk.Clean)
+    bytes[0] = 'x'
+    expect(fs.save(f.v, "/work/a/z", bytes, true))
+    saved(f, 5, 1)
+    expect(start(ctx, f, SMALL, false))
+    expect_equal(fs.item(f.v, "/work/a/z").mode, 0o701)
+    expect_equal(str(fs.file(f.v, "/work/a/z")), str(bytes))
+    bytes[0] = 0
+    expect(start(ctx, f, SMALL, true))
+    expect_equal(str(fs.file(f.v, "/work/a/z")), str(bytes))
+}
+
+// Truncate a mounted file, extend it through a hole, then save an empty tree.
+pub fn test_truncate(ctx: *Context) {
+    let f = fresh(ctx, SMALL)
+    let path = "/work/data"
+    let end = 2 * BLOCK
+    expect(fs.save(f.v, path, repeat(ctx.mem, "x", end + 1), false))
+    saved(f, 2, 3)
+    expect(start(ctx, f, SMALL, false))
+    var user = zeroed([BLOCK]u8)
+    expect(copy_into(user[..], path))
+    var p = zeroed(fs.Process)
+    fs.init(&p, f.v, "")
+    p.context = &user[0]
+    p.access = access
+    let fd = fs.native(&p, jx.NR_OPENAT, -100, p.context as i64, 0x202, 0, 0)
+    expect(fd >= 3)
+    saved(f, 3, 0)
+    expect_equal(fs.native(&p, jx.NR_LSEEK, fd, end, 0, 0, 0), end)
+    expect_equal(fs.native(&p, jx.NR_WRITE, fd, p.context as i64, 1, 0, 0), 1)
+    fs.finish(&p)
+    saved(f, 4, 3)
+    expect(start(ctx, f, SMALL, true))
+    expect(fs.regular(f.v, path) && fs.file(f.v, path).len == 0)
+    expect(start(ctx, f, SMALL, false))
+    let data = fs.file(f.v, path)
+    if data.len != end + 1 { fail("wrong length after extending a truncated file") }
+    for i, byte in data { expect_equal(byte, if i == end { '/' } else { 0u8 }) }
+    expect_equal(fs.discard(f.v, path, fs.item(f.v, path).inode), 0)
+    saved(f, 5, 0)
+    expect(start(ctx, f, SMALL, false))
+    expect_equal(f.mount.generation, 5)
+    expect_equal(f.mount.count, 0)
+    expect_equal(fs.item(f.v, path).inode, 0)
+}
+
+// Batch adjacent writes and stop at every live block in a fragmented file.
+pub fn test_runs(ctx: *Context) {
+    let heap = 512 * 1024
+    let f = fresh(ctx, heap)
+    let data = alloc_slice(u8, ctx.mem, 33 * BLOCK + 3)
+    for i in 0..data.len { data[i] = (i / BLOCK + 1) as u8 }
+    expect(fs.save(f.v, "/work/big", data, false))
+    saved(f, 2, 34)
+    expect_equal(f.image.writes, 5) // 16 + 16 + 2 pages, catalog, root
+    for i in 0..data.len { if i % (2 * BLOCK) == 0 { data[i] = 100 } }
+    expect(fs.save(f.v, "/work/big", data, true))
+    saved(f, 3, 17)
+    expect_equal(f.image.writes, 9)
+    let previous = clone(u8, ctx.mem, data)
+    for i in 0..data.len { if i % (2 * BLOCK) == 0 { data[i] = 101 } }
+    expect(fs.save(f.v, "/work/big", data, true))
+    saved(f, 4, 17)
+    expect_equal(f.image.writes, 9 + 17 + 2)
+    expect(start(ctx, f, heap, false))
+    expect_equal(f.mount.generation, 4)
+    expect(str(fs.file(f.v, "/work/big")) == str(data))
+    expect(start(ctx, f, heap, true))
+    expect_equal(f.mount.generation, 3)
+    expect(str(fs.file(f.v, "/work/big")) == str(previous))
+}
+
+// An interrupted commit exposes one complete tree and blocks further writes.
+pub fn test_barriers(ctx: *Context) {
+    let f = fresh(ctx, SMALL)
+    let bytes = alloc_slice(u8, ctx.mem, BLOCK)
+    expect(fs.save(f.v, "/work/x", bytes, false))
+    saved(f, 2, 1)
+    let log = f.image.trace
+    expect(log[0] > log[1] && log[1] > 2 * BLOCK)
+    expect_equal(log[2], -1)
+    expect_equal(log[3], 2 * BLOCK)
+    expect_equal(log[4], -1)
+    if bytes.len == 0 { fail("short test data") }
+    bytes[0] = 123
+    for failure in 1..6 {
+        expect(fs.save(f.v, "/work/x", bytes, true))
+        f.image.fail = f.image.operations + failure
+        expect(disk.sync(f.mount, true).result == disk.Unavailable)
+        expect_equal(f.mount.generation, 0)
+        let before = f.image.operations
+        expect(disk.sync(f.mount, true).result == disk.Unavailable)
+        expect_equal(f.image.operations, before)
+        expect(start(ctx, f, SMALL, false))
+        let file = fs.file(f.v, "/work/x")
+        if file.len != BLOCK { fail("incomplete save") }
+        expect_equal(f.mount.generation, if failure == 5 { 3 } else { 2 })
+        expect_equal(file[0], if failure == 5 { 123u8 } else { 0u8 })
+    }
+    let writes = f.image.writes
+    for failure in 1..6 {
+        f.image.fail = f.image.operations + failure
+        expect(!start(ctx, f, SMALL, false))
+        expect_equal(fs.item(f.v, "/work").inode, 0)
+    }
+    expect_equal(f.image.writes, writes)
+}
+
+// Recover a torn data block and repair with an independent copy on sync.
+pub fn test_recovery(ctx: *Context) {
+    let f = fresh(ctx, SMALL)
+    let data = alloc_slice(u8, ctx.mem, 2 * BLOCK)
+    if data.len < 2 * BLOCK { fail("short data") }
+    expect(fs.save(f.v, "/work/data", data, false))
+    saved(f, 2, 2)
+    let slot = f.image.writes + f.image.flushes
+    data[0] = 1
+    expect(fs.save(f.v, "/work/data", data, true))
+    expect(fs.save(f.v, "/work/before", "partial", false))
+    saved(f, 3, 1)
+    if slot < 0 || slot >= f.image.trace.len { fail("missing data write") }
+    let offset = f.image.trace[slot]
+    let raw = f.image.data
+    if offset <= 0 || offset >= raw.len { fail("invalid data offset") }
+    raw[offset] = 2
+    let writes = f.image.writes
+    expect(!start(ctx, f, SMALL, true))
+    expect_equal(fs.item(f.v, "/work").inode, 0)
+    expect(start(ctx, f, SMALL, false))
+    expect(f.mount.recovered)
+    expect_equal(f.mount.generation, 2)
+    expect_equal(fs.item(f.v, "/work/before").inode, 0)
+    data[0] = 0
+    expect(str(fs.file(f.v, "/work/data")) == str(data))
+    expect(disk.sync(f.mount, false).result == disk.Clean)
+    expect_equal(f.image.writes, writes)
+    saved(f, 3, 2)
+    expect(!f.mount.recovered)
+    let old = f.image.trace[0]
+    if old <= 0 || old >= raw.len { fail("invalid original offset") }
+    raw[old] = 3
+    expect(start(ctx, f, SMALL, false))
+    expect_equal(f.mount.generation, 3)
+    expect(str(fs.file(f.v, "/work/data")) == str(data))
+    // Destroy both roots. Keep the unrelated RAM tree untouched.
+    if raw.len < 3 * BLOCK { fail("short disk") }
+    raw[BLOCK] = 0
+    raw[2 * BLOCK] = 0
+    expect(!start(ctx, f, SMALL, false))
+    expect_equal(fs.item(f.v, "/work").inode, 0)
+    expect(disk.sync(f.mount, true).result == disk.Unavailable)
+}
+
+// Reject aliased blocks, bad names and malformed metadata even with valid CRCs.
+pub fn test_catalog(ctx: *Context) {
+    let f = fresh(ctx, SMALL)
+    expect(fs.save(f.v, "/work/a", alloc_slice(u8, ctx.mem, 2 * BLOCK), false))
+    expect(fs.save(f.v, "/work/b", alloc_slice(u8, ctx.mem, BLOCK), false))
+    saved(f, 2, 3)
+    let raw = f.image.data
+    let slot = f.image.writes - 2
+    if slot < 0 || slot >= f.image.trace.len { fail("missing table write") }
+    let offset = f.image.trace[slot]
+    let end = offset + BLOCK
+    if raw.len < 3 * BLOCK || offset < 3 * BLOCK || end < offset || end > raw.len { fail("short catalog") }
+    let root = raw[2 * BLOCK..3 * BLOCK]
+    let table = raw[offset..end]
+    let original = clone(u8, ctx.mem, table)
+    let commit = clone(u8, ctx.mem, root)
+    // Two records. 16-byte header, one-byte name, then 8 bytes per block.
+    let first = 17
+    let second = 33
+    let bytes = 58
+    if table.len < bytes + 1 || get(root, 20) != bytes { fail("unexpected record layout") }
+    for change in 0..16 {
+        expect(copy_into(table, original) && copy_into(root, commit))
+        if change == 0 { put(table, 0, 1) }
+        if change == 1 { put(table, second, 1) }
+        if change == 2 { put(table, 4, 0xffffffff) }
+        if change == 3 { put(table, 12, 0xffffffff) }
+        if change == 4 { put(table, 8, 0o40755) }
+        if change == 5 { table[16] = '.' }
+        if change == 6 { table[16] = '/' }
+        if change == 7 { table[second + 16] = 'a' }
+        if change == 8 { put(table, first, 1) }
+        if change == 9 { put(table, first, disk.SIZE / BLOCK) }
+        if change == 10 { put(table, first + 8, get(table, first)) }
+        if change == 11 { put(table, second + first, get(table, first)) }
+        if change == 12 { table[bytes] = 1 }
+        if change == 13 { put(root, 12, 1) }
+        if change == 14 { put(root, 24, 2) }
+        if change == 15 { put(root, 8, 3) }
+        put(root, 28, crc(table[..bytes]))
+        put(root, 32, crc(root[..32]))
+        expect(start(ctx, f, SMALL, false))
+        expect(f.mount.recovered && f.mount.generation == 1)
+        expect_equal(fs.item(f.v, "/work/a").inode, 0)
+        expect_equal(fs.item(f.v, "/work/b").inode, 0)
+    }
+}
+
+// I/O and memory failures leave no partial tree and never roll back silently.
+pub fn test_failure(ctx: *Context) {
+    let f = fresh(ctx, SMALL)
+    let data = alloc_slice(u8, ctx.mem, BLOCK * 4)
+    expect(fs.save(f.v, "/work/data", data, false))
+    saved(f, 2, 4)
+    expect(!start(ctx, f, 8192, false))
+    expect_equal(fs.item(f.v, "/work").inode, 0)
+    for i in 0..32 {
+        f.image.fail = f.image.operations + 5
+        let v = volume(ctx, 24000)
+        expect(!disk.open(f.mount, &f.dev, v, false, f.scratch))
+        expect_equal(fs.item(v, "/work").inode, 0)
+        expect(fs.save(v, "/fits", data, false))
+    }
+    expect(start(ctx, f, SMALL, false))
+    expect(fs.save(f.v, "/work/data", data, true))
+    let writes = f.image.writes
+    f.image.fail = f.image.operations + 1
+    expect(disk.sync(f.mount, true).result == disk.Unavailable)
+    expect_equal(f.image.writes, writes)
+    expect_equal(f.mount.generation, 0)
+}
+
+// Replace all 7,424 blocks in one save and reject one extra block before I/O.
+pub fn test_capacity(ctx: *Context) {
+    let f = fresh(ctx, disk.HEAP)
+    let data = alloc_slice(u8, ctx.mem, disk.MAX_BLOCKS / 2 * BLOCK)
+    for path in ["/work/a", "/work/b"] { expect(fs.save(f.v, str(path), data, false)) }
+    saved(f, 2, disk.MAX_BLOCKS)
+    let before = f.image.operations
+    expect(fs.save(f.v, "/work/c", alloc_slice(u8, ctx.mem, 65), false))
+    let status = disk.sync(f.mount, true)
+    expect(status.result == disk.Full)
+    expect_equal(status.blocks, disk.MAX_BLOCKS + 1)
+    expect_equal(f.image.operations, before)
+    expect_equal(f.mount.generation, 2)
+    expect_equal(fs.discard(f.v, "/work/c", fs.item(f.v, "/work/c").inode), 0)
+    for i in 0..data.len { data[i] = 1 }
+    for path in ["/work/a", "/work/b"] { expect(fs.save(f.v, str(path), data, true)) }
+    saved(f, 3, disk.MAX_BLOCKS)
+    expect(start(ctx, f, disk.HEAP, false))
+    expect(str(fs.file(f.v, "/work/a")) == str(data))
+    expect(str(fs.file(f.v, "/work/b")) == str(data))
+    expect(start(ctx, f, disk.HEAP, true))
+    for i in 0..data.len { data[i] = 0 }
+    expect(str(fs.file(f.v, "/work/a")) == str(data))
+    expect(str(fs.file(f.v, "/work/b")) == str(data))
+}
+
+// Fit 8,192 maximum-length names with inline data and refuse one more.
+pub fn test_entries(ctx: *Context) {
+    let f = fresh(ctx, disk.HEAP)
+    let suffix = repeat(ctx.mem, "a", 250)
+    let text = repeat(ctx.mem, "b", 64)
+    var last: str = ""
+    for i in 10000..10000 + disk.MAX_ENTRIES {
+        last = format(ctx.mem, f"/work/{i}{suffix}")
+        expect(fs.save(f.v, last, text, false))
+    }
+    saved(f, 2, 0)
+    let before = f.image.operations
+    expect_equal(fs.make_dir(f.v, "/work/extra"), 0)
+    let status = disk.sync(f.mount, true)
+    expect(status.result == disk.Full)
+    expect_equal(status.count, disk.MAX_ENTRIES + 1)
+    expect_equal(f.image.operations, before)
+    expect(start(ctx, f, disk.HEAP, false))
+    expect_equal(f.mount.count, disk.MAX_ENTRIES)
+    expect_equal(str(fs.file(f.v, last)), text)
+    expect_equal(fs.item(f.v, "/work/extra").inode, 0)
+}

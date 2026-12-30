@@ -136,6 +136,7 @@ fn write(p: *Process, h: *Handle, fd: i64, address: i64, count: i64) -> i64 {
     if !allowed(p, address, count, false) { return -14 }
     if !reserve(p.volume, n, end) { return -28 }
     copy_bytes(n.data + at, address as *u8, count)
+    n.revision += 1
     cursor(h).offset = end
     if end > n.len { n.len = end }
     count

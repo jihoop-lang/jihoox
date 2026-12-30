@@ -1,0 +1,106 @@
+fn blank(data: []u8) -> bool {
+    for byte in data { if byte != 0 { return false } }
+    true
+}
+
+// Odd generations use block 1 and even ones block 2. Re-encoding checks
+// the magic, checksum and every reserved byte before trusting any length.
+fn metadata(data: []u8, bank: i64) -> Root {
+    let r = Root {
+        generation: get(data, 8), count: get(data, 12), mode: get(data, 16),
+        bytes: get(data, 20), blocks: get(data, 24), checksum: get(data, 28)
+    }
+    if r.generation <= 0 || ((r.generation - 1) & 1) != bank || r.count < 0 ||
+        r.count > MAX_ENTRIES || (r.mode & ~0o777) != OS_DIRECTORY ||
+        r.bytes < r.count * (FIELDS + 1) || r.bytes > TABLE * BLOCK ||
+        r.blocks < 0 || r.blocks > MAX_BLOCKS { return zeroed(Root) }
+    let expected = header(r)
+    if str(expected[..]) != str(data) { return zeroed(Root) }
+    r
+}
+
+fn valid_run(buffer: []u8, refs: []u8, first: i64, n: i64) -> bool {
+    if n <= 0 || n > buffer.len || !blank(buffer[n..]) { return false }
+    for j in 0..buffer.len / BLOCK {
+        let at = j * BLOCK
+        let end = at + span(n - at)
+        if at < 0 || end <= at || end > buffer.len ||
+            crc(buffer[at..end]) != get(refs, (first + j) * REF + 4) { return false }
+    }
+    true
+}
+
+// The table has already passed its checksum. Check each run before I/O,
+// including aliases within or between files. Read adjacent blocks together
+// and verify each checksum independently, including a short last block.
+fn load_file(m: *Mount, idx: *Index, refs: []u8, data: [var]u8) -> bool {
+    if data.len <= INLINE { return copy_into(data, refs) }
+    let buffer = m.buffer
+    let count = pages(data.len)
+    var i = 0
+    while i < count {
+        let address = get(refs, i * REF)
+        var run = 0
+        while run < BATCH && i + run < count && get(refs, (i + run) * REF) == address + run {
+            if !claim(idx, address + run) { return false }
+            run += 1
+        }
+        let length = run * BLOCK
+        if length <= 0 || length > buffer.len || !transfer(m, false, address, buffer[..length]) {
+            return false
+        }
+        let start = i * BLOCK
+        let n = if length < data.len - start { length } else { data.len - start }
+        if n <= 0 || n > length || n > buffer.len || !valid_run(buffer[..length], refs, i, n) ||
+            start < 0 || start > data.len || !copy_into(data[start..], buffer[..n]) { return false }
+        i += run
+    }
+    true
+}
+
+// Record numbers begin at one. Zero denotes /work. Only the directories
+// on the current traversal path may be parents. A record cannot form a
+// cycle, follow a regular file as a directory or reopen an older sibling.
+fn load(m: *Mount, bank: i64, root: Root, tree: *fs.Staging) -> bool {
+    if bank < 0 || bank >= m.index.len || tree.full { return false }
+    let idx = &m.index[bank]
+    reset(idx, root)
+    let bytes = root.bytes
+    let table = idx.table
+    let extent = rounded(bytes)
+    if bytes < 0 || extent < bytes || bytes > table.len || extent > table.len { return false }
+    if extent > 0 && !transfer(m, false, catalog(bank), table[..extent]) { return false }
+    let data = table[..bytes]
+    if crc(data) != root.checksum || !blank(table[bytes..extent]) { return false }
+    m.parents[0] = 0
+    var depth = 0
+    var pos = 0
+    var total = 0
+    for i in 0..root.count {
+        let start = bounded_end(pos, FIELDS, data.len)
+        if start < 0 { return false }
+        let parent = get(data, pos)
+        let names = get(data, pos + 4)
+        let mode = get(data, pos + 8)
+        let size = get(data, pos + 12)
+        if names <= 0 || names > NAME_MAX || size < 0 || size > MAX_IMAGE { return false }
+        let payload = bounded_end(start, names, data.len)
+        let end = bounded_end(payload, encoded(size), data.len)
+        if payload < start || end < payload || end > data.len { return false }
+        while depth > 0 && depth < m.parents.len && m.parents[depth] as i64 != parent { depth -= 1 }
+        if depth < 0 || depth >= m.parents.len - 1 || m.parents[depth] as i64 != parent { return false }
+        let name = str(data[start..payload])
+        total += pages(size)
+        if total > root.blocks { return false }
+        let dst = fs.load_child(tree, depth + 1, name, mode, size)
+        if dst.inode == 0 || !load_file(m, idx, data[payload..end], dst.data) { return false }
+        remember(idx, i, dst.inode, 0, size, payload, name, 0)
+        if (mode & OS_DIRECTORY) != 0 {
+            depth += 1
+            if depth < 1 || depth >= m.parents.len { return false }
+            m.parents[depth] = (i + 1) as u16
+        }
+        pos = end
+    }
+    pos == data.len && total == root.blocks
+}

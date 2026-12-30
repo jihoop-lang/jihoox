@@ -87,6 +87,7 @@ fn exchange_nodes(a: *Node, b: *Node) -> i64 {
 
 fn truncate(v: *Volume, n: *Node) {
     if n.capacity != 0 { heap.free(v.mem, n.data); }
+    n.revision += 1
     n.data = null
     n.len = 0
     n.capacity = 0

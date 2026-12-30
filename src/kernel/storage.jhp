@@ -1,39 +1,120 @@
-// Only the opt-in studio boot archive requests a disk, before SMP startup.
-// Later the prompt snapshots a consistent view under the kernel lock. Guest
-// programs still only see the RAM filesystem.
+// Only an explicit boot archive selects a workspace transport, before SMP
+// startup. Init holds the kernel lock throughout each later transaction.
 struct Storage {
     requested: bool
-    controller: block.Controller
-    device: snapshot.Device
+    controller: virtio.Controller
+    nvme: nvme.Controller
+    mount: *diskfs.Mount
+    device: block.Device
     state: snapshot.State
     scratch: [var]u8
 }
 
-fn open_storage(k: *Kernel) -> bool {
+fn storage_mounted(store: *Storage) -> bool {
+    store.state.generation != 0 || (store.mount != null && store.mount.generation != 0)
+}
+
+// Nothing in the boot tree has escaped yet. Publish the larger cache only
+// after the controller, volume and every file pass validation. Retain the
+// original RAM tree if there is insufficient memory or the disk is bad.
+fn open_nvme(k: *Kernel) -> bool {
     let store = &k.storage
-    store.requested = true
-    if !block.init(&store.controller, &k.pages, k.info.tsc_per_tick, &store.device) { return false }
+    if !nvme.init(&store.nvme, &k.kernel, k.info.tsc_per_tick, diskfs.SERIAL, diskfs.SIZE, &store.device) {
+        return false
+    }
+    let heap_pages = diskfs.HEAP / phys.PAGE_SIZE
+    let index_pages = (size_of(diskfs.Mount) + phys.PAGE_SIZE - 1) / phys.PAGE_SIZE
+    let state_pages = index_pages + diskfs.SCRATCH / phys.PAGE_SIZE
+    let area = phys.alloc(&k.pages, heap_pages)
+    let state = phys.alloc(&k.pages, state_pages)
+    if area != 0 && state != 0 {
+        let disk = fs.mount(k.info.fs, k.info.fs_size as i64, area as *u8, diskfs.HEAP)
+        let tables = (state + index_pages * phys.PAGE_SIZE) as *u8
+        let mount = state as *diskfs.Mount
+        if tables != null {
+            let scratch = slice_from(tables, diskfs.SCRATCH)
+            if disk != null && diskfs.open(mount, &store.device, disk, false, scratch) {
+                k.disk = disk
+                store.mount = mount
+                return true
+            }
+        }
+    }
+    if area != 0 { phys.free(&k.pages, area, heap_pages); }
+    if state != 0 { phys.free(&k.pages, state, state_pages); }
+    nvme.shutdown(&store.nvme);
+    false
+}
+
+fn open_studio(k: *Kernel) -> bool {
+    let store = &k.storage
+    if !virtio.init(&store.controller, &k.pages, k.info.tsc_per_tick, snapshot.SERIAL,
+        snapshot.SIZE, &store.device) { return false }
     let addr = phys.alloc(&k.pages, snapshot.LIMIT / phys.PAGE_SIZE) as *u8
     if addr == null { return false }
     let data = slice_from(addr, snapshot.LIMIT)
     let state = snapshot.open(&store.device, data)
     let n = state.bytes
     if state.generation == 0 || n < 0 || n > data.len ||
-        !fs.restore_work(k.disk, data[..n], state.count) { return false }
+        !fs.restore_work(k.disk, data[..n], state.count) {
+        phys.free(&k.pages, addr as i64, snapshot.LIMIT / phys.PAGE_SIZE);
+        return false
+    }
     store.scratch = data
     store.state = state
     true
+}
+
+fn nvme_info(log: *Log, mount: *diskfs.Mount, save: bool) {
+    let status = diskfs.sync(mount, save)
+    let result = status.result
+    if result == diskfs.Unavailable {
+        problem(log, "Disk I/O failed. Saving is disabled until reboot.\n")
+        return
+    }
+    if result == diskfs.Invalid {
+        problem(log, "Cannot save /work. Check the paths and file types.\n")
+        return
+    }
+    if result == diskfs.ReadOnly {
+        problem(log, "This volume is read-only. Export the files before replacing the image.\n")
+        return
+    }
+    if result == diskfs.Full { styled(log, "/work exceeds disk capacity. Saved copy unchanged.", fb.ERROR) }
+    else if result == diskfs.Saved { styled(log, "Saved /work", fb.OKAY) }
+    else if result == diskfs.Clean { styled(log, "/work matches disk", fb.OKAY) }
+    else { styled(log, "/work has unsaved changes", fb.VALUE) }
+    write(log, "   generation ")
+    number(log, mount.generation)
+    write(log, "\n  NVMe   ")
+    number(log, status.count)
+    write(log, " of ")
+    number(log, diskfs.MAX_ENTRIES)
+    write(log, " entries   ")
+    number(log, status.bytes)
+    write(log, " file bytes\n  ")
+    number(log, status.blocks)
+    write(log, " of ")
+    number(log, diskfs.MAX_BLOCKS)
+    write(log, " data blocks (4 KiB)")
+    if result == diskfs.Saved {
+        write(log, "   ")
+        number(log, status.written)
+        write(log, " written")
+    }
+    write(log, "\n")
 }
 
 fn storage_info(k: *Kernel, save: bool) {
     let log = &k.log
     let store = &k.storage
     let state = &store.state
-    if state.generation == 0 {
+    if !storage_mounted(store) {
         if store.requested { problem(log, "Workspace disk unavailable. Check the image before rebooting.\n") }
-        else { note(log, "RAM only. Boot with jihoop build studio to save /work.\n") }
+        else { note(log, "RAM only. Boot with jihoop build nvme or jihoop build studio to save /work.\n") }
         return
     }
+    if store.mount != null { nvme_info(log, store.mount, save); return }
     if !fs.item(k.disk, "/work").directory {
         problem(log, "Missing /work directory. The saved copy is unchanged.\n")
         return

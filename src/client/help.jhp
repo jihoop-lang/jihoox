@@ -32,7 +32,7 @@ fn help(topic: str) {
         print("  :grep /examples -> 안녕하세요   글 찾기    :open 1   첫 결과 열기\n")
         print("  :test /examples/project       프로젝트 테스트\n")
         print("  :bg :kernel                   커널 다시 빌드    :jobs   작업 목록\n\n")
-        note("  studio 모드에서는 :sync로 /work를 디스크에 저장하세요.\n")
+        note("  nvme와 studio 모드에서는 :sync로 /work를 디스크에 저장하세요.\n")
         note("  :shutdown으로 종료하면 RAM에만 있던 파일은 사라집니다.\n")
     } else if topic == "code" {
         console.styled("Jihoop declarations and expressions\n\n", console.RUN)
@@ -53,7 +53,7 @@ fn help(topic: str) {
         print("  :cp old -> new            Copy a file or directory\n")
         print("  :mv old -> new            Move a file or directory\n")
         print("  :rm path                  Confirm removal of a file or empty directory\n\n")
-        note("  In studio mode use :disk to check /work and :sync to save it.\n")
+        note("  In nvme and studio modes use :disk to check /work and :sync to save it.\n")
     } else if topic == "editor" {
         console.styled("Edit a file\n\n", console.RUN)
         print("  :edit /examples/greet.jhp:7:11   Open a file at a line and column\n")
@@ -63,7 +63,7 @@ fn help(topic: str) {
         print("  Ctrl+Z undo    Ctrl+Y redo                 Ctrl+G go to line[:column]\n")
         print("  Ctrl+F find    Ctrl+N next match           Ctrl+P previous match\n")
         print("  While searching, use Tab for replacement and Ctrl+T for replace all.\n\n")
-        note("  Save to RAM before leaving the editor. In studio mode :sync saves /work.\n")
+        note("  Ctrl+S saves to RAM. In nvme and studio modes :sync saves /work to disk.\n")
     } else if topic == "projects" {
         console.styled("Build a project\n\n", console.RUN)
         print("  :cp /examples/project -> demo\n  :check demo\n  :test demo\n")

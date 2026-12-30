@@ -5,8 +5,10 @@ import std.bytes { copy_into }
 import libjihoop.file { OS_DIRECTORY, OS_REGULAR }
 import "archive.jhp" as archive
 import "bounds.jhp" { bounded_end }
+import "encoding.jhp" { get, put }
+pub import "encoding.jhp" { crc }
+pub import "../drivers/block.jhp" { Device, SECTOR }
 
-pub const SECTOR = 512
 pub const SIZE = 8 * 1024 * 1024
 pub const LIMIT = SIZE / 2 - 4096
 pub const MAX_ENTRIES = 4096
@@ -14,12 +16,6 @@ pub const SERIAL: str = "JIHOOX-WORK-V1"
 const BANK = SIZE / (2 * SECTOR)
 const MAGIC: str = "JXWORK01"
 const COMMIT: str = "JXSAVE01"
-
-pub struct Device {
-    context: *u8
-    transfer: fn(*u8, bool, i64, [var]u8) -> bool
-    flush: fn(*u8) -> bool
-}
 
 // A generation of zero means the disk is unavailable. Never enable a
 // write after an ambiguous I/O error. Reopen and validate both banks first.
@@ -30,38 +26,6 @@ pub struct State {
     count: i64
     checksum: i64
     recovered: bool
-}
-
-fn get(data: []u8, pos: i64) -> i64 {
-    var word = 0
-    for i in 0..4 {
-        let at = pos + i
-        if at < 0 || at >= data.len { return -1 }
-        word = word | ((data[at] as i64) << (i * 8))
-    }
-    word
-}
-
-fn put(data: [var]u8, pos: i64, word: i64) {
-    for i in 0..4 {
-        let at = pos + i
-        if at >= 0 && at < data.len { data[at] = (word >> (8 * i)) as u8 }
-    }
-}
-
-// CRC-32/ISO-HDLC detects torn writes. Images are still trusted inputs.
-pub fn crc(data: []u8) -> i64 {
-    var table = zeroed([256]u32)
-    for i in 0..table.len {
-        var n = i
-        for bit in 0..8 {
-            n = (n >> 1) ^ (if (n & 1) != 0 { 0xedb88320 } else { 0 })
-        }
-        table[i] = n as u32
-    }
-    var value = 0xffffffff
-    for byte in data { value = (value >> 8) ^ table[(value ^ byte as i64) & 255] as i64 }
-    value ^ 0xffffffff
 }
 
 fn header(state: State) -> [SECTOR]u8 {

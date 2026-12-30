@@ -1,0 +1,140 @@
+// NVMe Base 2.0, memory-based queues and the NVM command set. All DMA
+// addresses point into page-aligned kernel memory on little-endian x86-64.
+import std.bytes { copy_into }
+import "../../arch/x86_64/mmio.jhp" as mmio
+import "../../memory/layout.jhp" { PAGE_SIZE }
+import "../block.jhp" { SECTOR, fits }
+
+pub const REGISTERS = 2 * PAGE_SIZE
+pub const ENTRIES = 16
+pub const CHUNK = 16 * PAGE_SIZE
+
+// CC selects the NVM command set and 4 KiB memory pages. Bound all four
+// doorbells (admin and I/O queues) within the second mapped register page.
+pub fn stride(low: i64, high: i64, version: i64) -> i64 {
+    let step = 4 << (high & 15)
+    let command_sets = (high >> 5) & 255
+    let min_page = (high >> 16) & 15
+    if version < 0x10000 || version >= 0x30000 || low == 0xffffffff ||
+        (low & 0xffff) < ENTRIES - 1 || (command_sets & 0x81) != 1 || min_page != 0 ||
+        PAGE_SIZE + 3 * step > REGISTERS - 4 { return 0 }
+    step
+}
+
+// Identify Controller. The serial is exactly 20 bytes, padded with spaces.
+// Return the smaller of MDTS and the pinned transfer area, in bytes.
+pub fn identify(data: []u8, serial: str) -> i64 {
+    if data.len != PAGE_SIZE || serial.len < 1 || serial.len > 20 { return 0 }
+    for i in 0..20 {
+        let byte = if i < serial.len { serial[i] } else { 32u8 }
+        if data[4 + i] != byte { return 0 }
+    }
+    let sq = data[512]
+    let cq = data[513]
+    if (sq & 15) != 6 || (sq >> 4) < 6 || (cq & 15) != 4 || (cq >> 4) < 4 ||
+        (data[516] | data[517] | data[518] | data[519]) == 0 { return 0 }
+    let shift = data[77] as i64
+    if shift == 0 || shift >= 4 { CHUNK } else { PAGE_SIZE << shift }
+}
+
+// Identify Namespace. No thin capacity, protection information, metadata
+// or write protection. We do not enable extended LBA format indexes.
+pub fn logical_size(data: []u8, bytes: i64) -> i64 {
+    if data.len != PAGE_SIZE || bytes <= 0 || data[25] > 15 || data[26] > data[25] ||
+        (data[29] & 7) != 0 || (data[99] & 1) != 0 { return 0 }
+    let pos = 128 + 4 * data[26] as i64
+    if pos < 128 || pos > data.len - 4 || data[pos] != 0 || data[pos + 1] != 0 { return 0 }
+    let shift = data[pos + 2] as i64
+    if shift != 9 && shift != 12 { return 0 }
+    let size = if shift == 9 { SECTOR } else { PAGE_SIZE }
+    var limits = zeroed([2]i64)
+    if !copy_into(slice_from(&limits[0] as *u8, 16), data[..16]) ||
+        bytes % size != 0 || limits[0] != bytes / size || limits[1] != limits[0] { return 0 }
+    size
+}
+
+fn aligned(logical: i64, write: bool, sector: i64, size: i64) -> bool {
+    (logical == SECTOR || logical == PAGE_SIZE) && sector >= 0 && size >= 0 &&
+        (logical == SECTOR || sector % (PAGE_SIZE / SECTOR) == 0) &&
+        size % logical == 0 && !(write && sector == 0)
+}
+
+// Validate the entire caller range in 512-byte units before translating
+// any part into namespace LBAs. Sector zero identifies the host image.
+pub fn valid_transfer(capacity: i64, logical: i64, write: bool, sector: i64, size: i64) -> bool {
+    aligned(logical, write, sector, size) && logical > 0 && capacity % logical == 0 &&
+        fits(capacity, sector, size)
+}
+
+pub struct Command {
+    opcode: u8, flags: u8, id: u16, nsid: u32
+    reserved: i64, metadata: i64
+    first: i64, second: i64
+    cdw10: u32, cdw11: u32, cdw12: u32
+    rest: [3]u32
+}
+
+// The page immediately preceding the transfer area holds a static PRP
+// list. PRP2 points directly to page two for a two-page request.
+pub fn prepare_list(data: i64) {
+    let list = (data - PAGE_SIZE) as *i64
+    for i in 1..CHUNK / PAGE_SIZE { list[i - 1] = data + i * PAGE_SIZE }
+}
+
+pub fn io(write: bool, sector: i64, size: i64, logical: i64, data: i64) -> Command {
+    var cmd = zeroed(Command)
+    if logical <= 0 || size <= 0 || size > CHUNK || !aligned(logical, write, sector, size) { return cmd }
+    let lba = if logical == SECTOR { sector } else { sector / (PAGE_SIZE / SECTOR) }
+    cmd.opcode = if write { 1u8 } else { 2u8 }
+    cmd.nsid = 1
+    cmd.first = data
+    if size > 2 * PAGE_SIZE { cmd.second = data - PAGE_SIZE }
+    else if size > PAGE_SIZE { cmd.second = data + PAGE_SIZE }
+    cmd.cdw10 = lba as u32
+    cmd.cdw11 = (lba >> 32) as u32
+    cmd.cdw12 = (size / logical - 1) as u32
+    cmd
+}
+
+// Each queue pair has equal ring lengths and at most one outstanding
+// command. The next SQ slot and CQ slot always have the same index.
+pub struct Queue {
+    private id: i64
+    private sequence: i64
+    private requests: *Command
+    private responses: *u8
+    private tail: *u8
+    private head: *u8
+}
+
+pub fn start(id: i64, sq: i64, cq: i64, bells: *u8, step: i64) -> Queue {
+    let tail = bells + 2 * id * step
+    Queue { id, sequence: 0, requests: sq as *Command, responses: cq as *u8, tail, head: tail + step }
+}
+
+pub fn submit(q: *Queue, cmd: Command) {
+    let slot = q.sequence % ENTRIES
+    q.requests[slot] = cmd
+    q.requests[slot].id = q.sequence as u16
+    mmio.fence()
+    mmio.write(q.tail, (slot + 1) % ENTRIES)
+}
+
+pub type Completion = Pending | Success | Failed
+
+// A clear CQ starts at phase one. Never consume a stale slot on wrap or
+// accept a response for a different command, queue or submission head.
+pub fn poll(q: *Queue) -> Completion {
+    let slot = q.sequence % ENTRIES
+    let entry = q.responses + 16 * slot
+    let status = mmio.read(entry + 12)
+    let phase = 1 ^ ((q.sequence / ENTRIES) & 1)
+    if ((status >> 16) & 1) != phase { return Pending }
+    mmio.fence()
+    let next = (slot + 1) % ENTRIES
+    if status != (q.sequence | (phase << 16)) ||
+        mmio.read(entry + 8) != ((q.id << 16) | next) { return Failed }
+    q.sequence = (q.sequence + 1) & 0xffff
+    mmio.write(q.head, next)
+    Success
+}

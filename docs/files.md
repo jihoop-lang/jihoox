@@ -7,7 +7,8 @@ in `EFI/BOOT`. The [UEFI loader](../src/boot/uefi.jhp) reads the archive
 from the same volume as the kernel before it exits boot services.
 The [RAM filesystem](../src/fs/ramfs.jhp) then owns the guest's directory
 tree. Files written by one program are visible to later programs in the
-same boot. Only [studio mode](studio.md) restores a saved `/work` on reboot.
+same boot. [NVMe](nvme.md) and [studio](studio.md) restore a saved
+`/work` on reboot. In either mode, run `:sync` to persist changes.
 
 ## Add a file
 
@@ -38,7 +39,8 @@ It writes `/rebuilt.efi`. A background rebuild with `:bg :kernel` writes
 `/boot/original.efi`. The test volume sets `/boot/mode` to `verify`.
 Interactive volumes use `interactive`. The [USB build](usb.md) selects
 `hardware` to run the comparison at startup and keep accepting input.
-The `studio` archive enables a separate workspace disk. All four modes run the same kernel. These files
+The `nvme` and `studio` archives select an NVMe or virtio workspace
+disk respectively. All five modes run the same kernel. These files
 follow the ordinary RAM filesystem rules, so this is a reproducibility
 check for trusted inputs.
 
@@ -169,7 +171,7 @@ a changed directory invalidates the cached next entry. The numeric
 position still applies, even when another handle shares the cursor.
 On x86-64, the index and links add 48 bytes per node. Path storage and
 cursor state add 5.5 KiB per process. The [heap](memory.md) uses 128 KiB
-to track allocations in 16 MiB.
+to track allocations in 16 MiB, or 512 KiB in 64 MiB with an NVMe mount.
 
 ### Read a page from a JX64 program
 

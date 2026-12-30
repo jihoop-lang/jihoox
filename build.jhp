@@ -29,31 +29,55 @@ pub fn image(ctx: *Context) {
     println("Ready in out/jihoox.img")
 }
 
-// Boot with an independent workspace image. Only :sync changes its contents.
-pub fn studio(ctx: *Context) {
+// Publish just the EFI files. A rebuild never replaces the workspace disk.
+fn workspace(ctx: *Context, target: str) -> []str {
     var extra = ctx.args
     if extra.len > 0 && extra[0] == "--inbox" {
         if extra.len < 2 || extra[1] == "" { fatal("use --inbox followed by a directory") }
-        publish(ctx, "out", ["studio"], [ctx.compiler, "tools/stage.jhp", "studio", ctx.opt, extra[1]])
+        publish(ctx, "out", [target], [ctx.compiler, "tools/stage.jhp", target, ctx.opt, extra[1]])
         extra = extra[2..]
         println("Project available at /inbox. Copy it to /work to save edits.")
-    } else { publish(ctx, "out", ["studio"], [ctx.compiler, "tools/stage.jhp", "studio", ctx.opt]) }
+    } else { publish(ctx, "out", [target], [ctx.compiler, "tools/stage.jhp", target, ctx.opt]) }
+    extra
+}
+
+// Boot with an independent workspace image. Only :sync changes its contents.
+pub fn studio(ctx: *Context) {
+    let extra = workspace(ctx, "studio")
     work.prepare(ctx, work.IMAGE)
     println("Use :sync to save /work to out/work.img")
     run(ctx, media.studio(ctx, "out/studio", work.IMAGE, extra))
 }
 
-// Recover a saved workspace into a fresh directory without launching QEMU.
-pub fn extract(ctx: *Context) {
-    let args = ctx.args
-    if args.len > 1 || (args.len == 1 && args[0] != "previous") {
-        fatal("use jihoop build extract [-- previous]")
-    }
-    work.extract(ctx, work.IMAGE, args.len == 1)
+// Boot with a separate NVMe namespace for the /work filesystem.
+pub fn nvme(ctx: *Context) {
+    let extra = workspace(ctx, "nvme")
+    work.prepare_nvme(ctx, work.NVME)
+    println("Use :sync to save /work to out/nvme.img")
+    run(ctx, media.nvme(ctx, "out/nvme", work.NVME, extra))
 }
 
-// Restart the last published studio without cross-compiling or repacking.
+// Export a workspace to a fresh directory. Use -- --nvme for the NVMe disk.
+pub fn extract(ctx: *Context) {
+    var args = ctx.args
+    let nvme = args.len > 0 && args[0] == "--nvme"
+    if nvme { args = args[1..] }
+    if args.len > 1 || (args.len == 1 && args[0] != "previous") {
+        fatal("use jihoop build extract [-- [--nvme] [previous]]")
+    }
+    if nvme { work.extract_nvme(ctx, work.NVME, args.len == 1) }
+    else { work.extract(ctx, work.IMAGE, args.len == 1) }
+}
+
+// Restart the last studio build or use -- --nvme to restart the NVMe build.
 pub fn resume(ctx: *Context) {
+    let args = ctx.args
+    if args.len > 0 && args[0] == "--nvme" {
+        work.resume_nvme(ctx, "out/nvme", work.NVME)
+        println("Reusing out/nvme. Run jihoop build nvme to pick up host changes.")
+        run(ctx, media.nvme(ctx, "out/nvme", work.NVME, args[1..]))
+        return
+    }
     work.resume(ctx, "out/studio", work.IMAGE)
     println("Reusing out/studio. Run jihoop build studio to pick up host changes.")
     run(ctx, media.studio(ctx, "out/studio", work.IMAGE, ctx.args))

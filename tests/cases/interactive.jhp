@@ -1,9 +1,11 @@
 // Keyboard tests send keys through the monitor. The keyboardless test
 // talks to COM1 directly. All assertions read the guest's COM1 output.
 import libjihoop.platform { Pipe, os_pipe, os_write_pipe, os_close, os_millis, os_create_mode }
+import std.arena { arena, release }
 import std.build { Context, cd, command, jihoop, mkdir, read, replace_file }
 import std.slice { clone }
 import "../../tools/work.jhp" as work
+import "../../src/fs/disk.jhp" as volume
 import std.string { to_c, view }
 import std.text { contains, replace, split, starts_with }
 import std.testing { expect, expect_equal, fail }
@@ -319,10 +321,17 @@ fn editor(ctx: *Context, vm: *Session) -> bool {
     send(ctx, vm, "y\r")
 }
 
-type Script = Keyboard | Jobs | Project | Files | Editor | Korean | Isolation | Shell | Save | Restore | Recover | Offline
+type Script = Keyboard | Jobs | Project | Files | Editor | Korean | Isolation | Shell | Save | Restore | Recover | Offline | Foreign
+
+const NVME_MOUNT: str = "[ok] NVMe workspace mounted at /work"
+
+fn uses_workspace(script: Script) -> bool {
+    script == Save || script == Restore || script == Recover || script == Offline || script == Foreign
+}
 
 fn persistence(ctx: *Context, vm: *Session, script: Script) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
+    let nvme = contains(vm.log, NVME_MOUNT)
     if script == Save {
         if !serial(ctx, vm, [
                 [":disk\r", "/work matches disk   generation 1"],
@@ -334,12 +343,23 @@ fn persistence(ctx: *Context, vm: *Session, script: Script) -> bool {
                 [":cp /bin/jihoop -> /work/compiler\r", "Copied."],
                 [":cp /hello -> /work/answer\r", "Copied."],
                 ["let x = 42\r", "Defined."],
-                [":save /work/src/my notes.jhp\r", "Saved in RAM."],
+                [":save /work/src/my notes.jhp\r", "Saved in RAM."]]) { return false }
+        // Keep more than one legacy snapshot's worth of binary data and
+        // wrap the NVMe queue while writing the first project.
+        if nvme && !serial(ctx, vm, [
+                [":cp /bin/jihoop -> /work/second\r", "Copied."],
+                [":cp /bin/jihoop -> /work/third\r", "Copied."],
+                [":edit /work/src/main.jhp\r", "Ctrl+S save"],
+                ["fn main() {\rprintln(6 * 7)\r}\x13", "Saved in RAM."], ["\x1b", "jihoox> "]]) { return false }
+        if !serial(ctx, vm, [
                 [":disk\r", "/work has unsaved changes"],
                 [":sync\r", "Saved /work   generation 2"],
                 [":sync\r", "/work matches disk   generation 2"],
                 [":mkdir /work/unsaved\r", "Directory created."]]) { return false }
     } else if script == Restore {
+        if nvme && !serial(ctx, vm, [
+                [":run /work/src/main.jhp\r", "\n42\njihoox> "],
+                [":inspect /work/third\r", "JX64 v1"]]) { return false }
         if !serial(ctx, vm, [
                 [":disk\r", "/work matches disk   generation 2"],
                 [":stat /work/unsaved\r", "Path not found."],
@@ -347,7 +367,11 @@ fn persistence(ctx: *Context, vm: *Session, script: Script) -> bool {
                 [":run /work/answer\r", "Exit status 42"],
                 [":inspect /work/compiler\r", "JX64 v1"],
                 [":load /work/src/my notes.jhp\r", "Declarations loaded."],
-                ["x\r", "\n42\njihoox> "],
+                ["x\r", "\n42\njihoox> "]]) { return false }
+        if nvme && !serial(ctx, vm, [
+                [":rm /work/second\r", "[y/N] "], ["y\r", "Removed."],
+                [":cp /hello -> /work/second\r", "Copied."]]) { return false }
+        if !serial(ctx, vm, [
                 [":mv /work/answer -> /work/new\r", "Moved."],
                 [":sync\r", "Saved /work   generation 3"]]) { return false }
     } else if script == Recover {
@@ -374,11 +398,10 @@ fn boot(ctx: *Context, devices: media.Devices, script: Script) {
 
 fn run_session(ctx: *Context, devices: media.Devices, script: Script, esp: str, disk: str, serial: str) {
     let log = replace(ctx.mem, serial, ",", ",,")
-    let studio = script == Save || script == Restore || script == Recover || script == Offline
     let via_serial = script != Keyboard || devices == media.UsbSerial
-    var cmd = if script == Isolation {
+    let cmd = if script == Isolation {
         command(ctx, media.studio(ctx, esp, disk, ["-display", "none"]))
-    } else if studio {
+    } else if uses_workspace(script) {
         command(ctx, media.studio(ctx, esp, disk, ["-display", "none", "-vga", "none"]))
     } else if script == Editor || script == Korean || script == Shell {
         command(ctx, media.machine(ctx, esp, "512M", ["-display", "none"]))
@@ -390,6 +413,11 @@ fn run_session(ctx: *Context, devices: media.Devices, script: Script, esp: str, 
         command(ctx, media.qemu(ctx, disk, "512M", devices,
                 ["-display", "none", "-monitor", "stdio", "-serial", format(ctx.mem, f"file:{log}")]))
     }
+    replay(ctx, devices, script, serial, via_serial, cmd);
+}
+
+fn replay(ctx: *Context, devices: media.Devices, script: Script, serial: str, via_serial: bool, setup: process.Command) -> str {
+    var cmd = setup
     var input = zeroed(Pipe)
     expect_equal(os_pipe(&input), 0)
     cmd.stdin = input.read_fd
@@ -404,7 +432,7 @@ fn run_session(ctx: *Context, devices: media.Devices, script: Script, esp: str, 
     expect_equal(process.start(ctx.mem, &cmd, &vm.child), 0)
     os_close(input.read_fd)
     os_close(cmd.stdout)
-    let passed = if studio { persistence(ctx, &vm, script) }
+    let passed = if uses_workspace(script) { persistence(ctx, &vm, script) }
     else if script == Isolation { isolation(ctx, &vm) }
     else if script == Shell { restart(ctx, &vm) }
     else if script == Editor { editor(ctx, &vm) }
@@ -429,6 +457,7 @@ fn run_session(ctx: *Context, devices: media.Devices, script: Script, esp: str, 
     if !passed || !stopped || status.code != 0 || status.signal != 0 || !contains(vm.log, "Powering off...") {
         fail(format(ctx.mem, f"Interactive boot failed while waiting for '{vm.waiting}'\n{vm.log}"))
     }
+    vm.log
 }
 
 // After a PS/2 edit and a compiler error the normal FAT boot can still rebuild itself.
@@ -490,6 +519,70 @@ pub fn test_studio(ctx: *Context) {
     replace_file(ctx, disk, str(data))
     run_session(ctx, media.Ps2, Offline, esp, disk, format(ctx.mem, f"{ctx.tmp}/offline.log"))
     expect(read(ctx, disk) == str(data))
+}
+
+fn nvme_session(ctx: *Context, esp: str, disk: str, script: Script, log: str) {
+    let headless = ["-display", "none", "-vga", "none"]
+    let four_k = ["-display", "none", "-vga", "none", "-global", "nvme-ns.logical_block_size=4096",
+        "-global", "nvme-ns.physical_block_size=4096", "-global", "nvme.mdts=1"]
+    let extra = if script == Restore { four_k[..] } else { headless[..] }
+    let args = clone(str, ctx.mem, media.nvme(ctx, esp, disk, extra))
+    if script == Foreign {
+        var changed = false
+        for i, arg in args {
+            if starts_with(arg, "nvme,") && contains(arg, volume.SERIAL) {
+                args[i] = replace(ctx.mem, arg, volume.SERIAL, "FOREIGN")
+                changed = true
+            }
+        }
+        expect(changed)
+    }
+    let output = replay(ctx, media.Ps2, script, format(ctx.mem, f"{ctx.tmp}/{log}"), true, command(ctx, args))
+    expect_equal(contains(output, NVME_MOUNT), script != Foreign && script != Offline)
+    if script == Save { expect(contains(output, "512-byte logical blocks")) }
+    if script == Restore { expect(contains(output, "4096-byte logical blocks")) }
+    expect(!contains(output, "NVMe shutdown could not be confirmed."))
+}
+
+// For each read-only boot, compare the entire temporary image. Keep the
+// large buffers only until this boot has finished.
+fn nvme_unchanged(ctx: *Context, esp: str, disk: str, script: Script, damage: i64, log: str) {
+    var temp = *ctx
+    temp.mem = arena()
+    defer release(temp.mem)
+    let path = to_c(temp.mem, disk)
+    let before = file.read(temp.mem, path, volume.SIZE)
+    if before == null || before.len != volume.SIZE { fail("incorrect NVMe image size") }
+    if damage > 0 && damage < before.len {
+        before.data[damage] = before.data[damage] ^ 1
+        replace_file(&temp, disk, str(view(before)))
+    }
+    nvme_session(&temp, esp, disk, script, log)
+    let after = file.read(temp.mem, path, volume.SIZE)
+    expect(after != null && str(view(before)) == str(view(after)))
+}
+
+// Save and recover an NVMe project across 512-byte and 4 KiB namespace boots.
+pub fn test_nvme(ctx: *Context) {
+    let esp = format(ctx.mem, f"{ctx.tmp}/NVMe boot")
+    let disk = format(ctx.mem, f"{ctx.tmp}/NVMe, test.img")
+    media.prepare_from(ctx, esp, media.Nvme, "root/examples/project")
+    work.prepare_nvme(ctx, disk)
+    nvme_session(ctx, esp, disk, Save, "save.log")
+    work.prepare_nvme(ctx, disk)
+    nvme_session(ctx, esp, disk, Restore, "restore.log")
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "out")
+    work.extract_nvme(ctx, disk, false)
+    work.extract_nvme(ctx, disk, true)
+    expect(read(ctx, "out/nvme-3/new") == read(ctx, "out/nvme-2/answer"))
+    expect(read(ctx, "out/nvme-3/second") == read(ctx, "out/nvme-2/answer"))
+    expect(read(ctx, "out/nvme-3/third") == read(ctx, "out/nvme-2/second"))
+    expect(contains(read(ctx, "out/nvme-3/src/main.jhp"), "println(6 * 7)"))
+    cd(ctx, ctx.root)
+    nvme_unchanged(ctx, esp, disk, Foreign, 0, "foreign.log")
+    nvme_unchanged(ctx, esp, disk, Recover, volume.BLOCK, "recover.log")
+    nvme_unchanged(ctx, esp, disk, Offline, 2 * volume.BLOCK, "offline.log")
 }
 
 // Edit a running program and plain text with both framebuffer and COM1 active.

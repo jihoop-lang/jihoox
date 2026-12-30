@@ -1,0 +1,194 @@
+// One NVMe controller on the dedicated workspace slot, namespace 1.
+// Init submits one command at a time with interrupts masked. DMA never
+// touches caller memory, even if a command completes after a timeout.
+import std.bytes { copy_into }
+import "../arch/x86_64/cpu.jhp" { pause }
+import "../arch/x86_64/mmio.jhp" as mmio
+import "../arch/x86_64/pci.jhp" as pci
+import "../arch/x86_64/timer.jhp" as timer
+import "../memory/paging.jhp" as vm
+import "../memory/physical.jhp" as phys
+import "block.jhp" as block
+import "nvme/layout.jhp" as layout
+
+const PAGE = phys.PAGE_SIZE
+const CC = 0x14
+const CSTS = 0x1c
+const IDENTIFY: u8 = 6
+const SET_FEATURES: u8 = 9
+const CREATE_CQ: u8 = 5
+const CREATE_SQ: u8 = 1
+const DELETE_CQ: u8 = 4
+const DELETE_SQ: u8 = 0
+
+pub struct Controller {
+    private regs: *u8
+    private admin: layout.Queue
+    private io: layout.Queue
+    private data: i64
+    private cycles: i64
+    private bytes: i64
+    private logical: i64
+    private chunk: i64
+    private ready: bool
+}
+
+fn wait_for(c: *Controller, mask: i64, value: i64, cycles: i64) -> bool {
+    let start = timer.tsc()
+    for spin in 0..50000000 {
+        let status = mmio.read(c.regs + CSTS)
+        if (status & 2) != 0 { return false } // Controller fatal status or missing BAR.
+        if (status & mask) == value { return true }
+        if timer.tsc() - start >= cycles { break }
+        pause()
+    }
+    false
+}
+
+// Never advance a queue after a failed command. A late DMA completion
+// can only modify the permanently pinned transfer or completion pages.
+fn issue(c: *Controller, queue: *layout.Queue, cmd: layout.Command) -> bool {
+    layout.submit(queue, cmd)
+    let start = timer.tsc()
+    for spin in 0..50000000 {
+        let result = layout.poll(queue)
+        if result == layout.Success { return true }
+        if result == layout.Failed || timer.tsc() - start >= c.cycles { break }
+        if (spin & 255) == 255 && (mmio.read(c.regs + CSTS) & 3) != 1 { break }
+        pause()
+    }
+    c.ready = false
+    false
+}
+
+fn transfer(context: *u8, write: bool, sector: i64, data: [var]u8) -> bool {
+    let c = context as *Controller
+    if !c.ready || !layout.valid_transfer(c.bytes, c.logical, write, sector, data.len) { return false }
+    let base = c.data as *u8
+    if base == null { return false }
+    var at = 0
+    while at < data.len {
+        let n = if data.len - at < c.chunk { data.len - at } else { c.chunk }
+        let end = at + n
+        if at < 0 || end <= at || end > data.len || n <= 0 || n > layout.CHUNK { return false }
+        let part = data[at..end]
+        let buffer = slice_from(base, n)
+        if write && !copy_into(buffer, part) { return false }
+        let cmd = layout.io(write, sector + at / block.SECTOR, n, c.logical, c.data)
+        if cmd.nsid == 0 || !issue(c, &c.io, cmd) { return false }
+        if !write && !copy_into(part, buffer) { return false }
+        at = end
+    }
+    true
+}
+
+fn flush(context: *u8) -> bool {
+    let c = context as *Controller
+    var cmd = zeroed(layout.Command) // NVM Flush, opcode 0.
+    cmd.nsid = 1
+    c.ready && issue(c, &c.io, cmd)
+}
+
+fn identify(c: *Controller, serial: str, bytes: i64) -> bool {
+    var cmd = zeroed(layout.Command)
+    cmd.opcode = IDENTIFY
+    cmd.first = c.data
+    cmd.cdw10 = 1 // Identify Controller
+    if !issue(c, &c.admin, cmd) { return false }
+    let data = c.data as *u8
+    if data == null { return false }
+    let page = slice_from(data, PAGE)
+    c.chunk = layout.identify(page, serial)
+    if c.chunk == 0 { return false }
+    cmd.nsid = 1
+    cmd.cdw10 = 0 // Identify Namespace
+    if !issue(c, &c.admin, cmd) { return false }
+    c.logical = layout.logical_size(page, bytes)
+    c.bytes = bytes
+    c.logical != 0
+}
+
+fn create_io(c: *Controller, sq: i64, cq: i64) -> bool {
+    var cmd = zeroed(layout.Command)
+    cmd.opcode = SET_FEATURES
+    cmd.cdw10 = 7 // Number of Queues. Both requested counts are zero based.
+    if !issue(c, &c.admin, cmd) { return false }
+    cmd.opcode = CREATE_CQ
+    cmd.first = cq
+    cmd.cdw10 = (((layout.ENTRIES - 1) << 16) | 1) as u32
+    cmd.cdw11 = 1 // Physically contiguous, interrupts disabled.
+    if !issue(c, &c.admin, cmd) { return false }
+    cmd.opcode = CREATE_SQ
+    cmd.first = sq
+    cmd.cdw11 = 0x10001 // Pair with CQ 1.
+    issue(c, &c.admin, cmd)
+}
+
+// The caller selects both the expected identity and exact byte capacity.
+// Only the special workspace boot mode probes this controller, before SMP.
+pub fn init(c: *Controller, s: *vm.Space, tick: i64, serial: str, bytes: i64, device: *block.Device) -> bool {
+    if !timer.valid_tick(tick) || size_of(layout.Command) != 64 || serial.len < 1 || serial.len > 20 ||
+        bytes <= 0 || bytes % block.SECTOR != 0 { return false }
+    let bar = pci.work_nvme()
+    if bar == 0 { return false }
+    let regs = vm.mmio(s, bar, layout.REGISTERS)
+    if regs == null { return false }
+    let cap = mmio.read(regs)
+    let step = layout.stride(cap, mmio.read(regs + 4), mmio.read(regs + 8))
+    if step == 0 { return false }
+    c.regs = regs
+    c.cycles = tick * timer.HZ * 2
+    let timeout = ((cap >> 24) + 1) * tick * timer.HZ / 2
+    let old = mmio.read(regs + CC)
+    if (old & 1) != 0 {
+        if !wait_for(c, 1, 1, timeout) { return false }
+        mmio.write(regs + CC, old & ~1)
+    }
+    if !wait_for(c, 1, 0, timeout) || !pci.nvme_bus_master(bar) { return false }
+
+    // Four cleared queue pages, the PRP list and a 64 KiB transfer area.
+    // All remain pinned for this boot once controller setup begins.
+    let dma = phys.alloc(s.pages, 5 + layout.CHUNK / PAGE)
+    if dma == 0 { return false }
+    c.data = dma + 5 * PAGE
+    layout.prepare_list(c.data)
+    c.admin = layout.start(0, dma, dma + PAGE, regs + PAGE, step)
+    c.io = layout.start(1, dma + 2 * PAGE, dma + 3 * PAGE, regs + PAGE, step)
+    mmio.fence()
+    mmio.write(regs + 0x0c, 0xffffffff) // INTMS, poll completions.
+    let depth = layout.ENTRIES - 1
+    mmio.write(regs + 0x24, (depth << 16) | depth) // AQA
+    mmio.write64(regs + 0x28, dma) // ASQ
+    mmio.write64(regs + 0x30, dma + PAGE) // ACQ
+    mmio.write(regs + CC, (4 << 20) | (6 << 16) | 1) // 16-byte CQE, 64-byte SQE, EN
+    if !wait_for(c, 1, 1, timeout) { return false }
+    if !identify(c, serial, bytes) || !create_io(c, dma + 2 * PAGE, dma + 3 * PAGE) {
+        // Leave a rejected namespace with no queues active. The pages
+        // remain pinned even if the controller cannot acknowledge reset.
+        mmio.write(regs + CC, mmio.read(regs + CC) & ~1)
+        wait_for(c, 1, 0, timeout);
+        return false
+    }
+    c.ready = true
+    *device = block.Device { context: c as *u8, transfer: transfer, flush: flush }
+    true
+}
+
+pub fn logical_size(c: *Controller) -> i64 { c.logical }
+
+// All commands were synchronous. Retire the submission queue before its
+// completion queue, request normal shutdown, then wait for CSTS.SHST=2.
+pub fn shutdown(c: *Controller) -> bool {
+    if !c.ready { return false }
+    c.ready = false
+    var cmd = zeroed(layout.Command)
+    cmd.opcode = DELETE_SQ
+    cmd.cdw10 = 1
+    if !issue(c, &c.admin, cmd) { return false }
+    cmd.opcode = DELETE_CQ
+    if !issue(c, &c.admin, cmd) { return false }
+    let config = mmio.read(c.regs + CC)
+    if (config & 0xc001) != 1 { return false }
+    mmio.write(c.regs + CC, config | (1 << 14))
+    wait_for(c, 12, 8, c.cycles)
+}

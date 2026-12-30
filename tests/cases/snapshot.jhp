@@ -1,46 +1,18 @@
 import std.testing { expect, expect_equal, fail }
 import std.build { Context, cd, mkdir, write, read }
 import "../../tools/work.jhp" as work
-import std.arena { alloc_slice, alloc }
-import std.bytes { copy_into }
+import std.arena { alloc_slice }
+import "../../testing/block.jhp" { Disk, volume, device }
 import std.slice { clone }
+import std.text { repeat }
 import libjihoop.file { OS_DIRECTORY, OS_REGULAR }
 import "../../src/fs/snapshot.jhp" as snap
 import "../../src/fs/ramfs.jhp" as fs
 
-struct Disk {
-    data: [var]u8
-    operations: i64
-    fail: i64
-    writes: i64
-    flushes: i64
-}
-
-fn transfer(context: *u8, write: bool, sector: i64, buffer: [var]u8) -> bool {
-    let disk = context as *Disk
-    disk.operations += 1
-    if disk.operations == disk.fail { return false }
-    let bytes = disk.data
-    let start = sector * snap.SECTOR
-    let end = start + buffer.len
-    if start < 0 || end < start || end > bytes.len || buffer.len % snap.SECTOR != 0 { return false }
-    if !write { return copy_into(buffer, bytes[start..end]) }
-    expect(sector > 0)
-    disk.writes += 1
-    return copy_into(bytes[start..end], buffer)
-}
-
-fn flush(context: *u8) -> bool {
-    let disk = context as *Disk
-    disk.operations += 1
-    disk.flushes += 1
-    disk.operations != disk.fail
-}
-
 fn storage(ctx: *Context, disk: *Disk) -> snap.Device {
-    disk.data = alloc_slice(u8, ctx.mem, snap.SIZE)
+    let dev = device(ctx, disk, snap.SIZE, snap.SECTOR)
     expect(snap.format_disk(disk.data))
-    snap.Device { context: disk as *u8, transfer: transfer, flush: flush }
+    dev
 }
 
 fn payload(data: [var]u8, text: str) -> snap.Writer {
@@ -132,13 +104,6 @@ pub fn test_bounds() {
     expect_equal(w.count, 2)
 }
 
-fn volume(ctx: *Context, size: i64) -> *fs.Volume {
-    let image = clone(u8, ctx.mem, "JXFS\x01\0\0\0\0\0\0\0")
-    let disk = fs.mount(image.data, image.len, alloc(ctx.mem, size), size)
-    expect(disk != null)
-    disk
-}
-
 // Round-trip nested and empty entries, binary data, permissions and
 // independent file storage. Files outside /work never enter the snapshot.
 pub fn test_tree(ctx: *Context) {
@@ -223,6 +188,33 @@ pub fn test_extract(ctx: *Context) {
     expect_equal(read(ctx, "out/work-2/src/a b"), "old\0data")
     write(ctx, "out/work-3/empty/check", "present")
     expect(read(ctx, work.IMAGE) == str(disk.data))
+}
+
+// Export a 4095-byte guest path without counting the host directory against it.
+pub fn test_extract_path(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "out")
+    var disk = zeroed(Disk)
+    var dev = storage(ctx, &disk)
+    let scratch = alloc_slice(u8, ctx.mem, 65536)
+    var state = snap.open(&dev, scratch)
+    var w = snap.writer(scratch)
+    let name = repeat(ctx.mem, "a", 255)
+    var path: str = ""
+    for i in 0..15 {
+        path = format(ctx.mem, f"{path}/{name}")
+        expect(snap.append(&w, path, OS_DIRECTORY | 0o755, ""))
+    }
+    let leaf = repeat(ctx.mem, "b", 249)
+    path = format(ctx.mem, f"{path}/{leaf}")
+    expect_equal(path.len + 5, 4095)
+    expect(snap.append(&w, path, OS_REGULAR | 0o700, "full path"))
+    expect(snap.save(&dev, &state, &w))
+    write(ctx, work.IMAGE, str(disk.data))
+    work.extract(ctx, work.IMAGE, false)
+    cd(ctx, "out/work-2")
+    if path.len < 2 { fail("missing filename") }
+    expect_equal(read(ctx, path[1..]), "full path")
 }
 
 // A probe compares every path, mode and byte without replacing the saved

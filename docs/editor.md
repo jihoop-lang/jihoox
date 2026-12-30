@@ -92,6 +92,9 @@ opens it at line 3.
 
 **Ctrl+S** saves to the [RAM filesystem](files.md). If a running program
 has changed the file, saving stops to avoid overwriting those changes.
+For a file under `/work` on [NVMe](nvme.md) or [studio](studio.md), press
+**Esc** after saving and enter `:sync` at the prompt to keep it across boots.
+
 The editor keeps up to 256 undo steps and 128 KiB of history, counting
 both versions of the edited range. Large replacements may evict older
 steps. Moving the cursor and saving preserve redo. A new edit clears redo.

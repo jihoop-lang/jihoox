@@ -46,7 +46,9 @@ empty request, an invalid size or exhaustion returns null.
 
 Each 16-byte header links to its neighbors in address order. A separate
 bitmap marks live headers, using one bit per 16-byte position. It takes
-128 KiB of the RAM filesystem's 16 MiB heap. `heap.free(h, p)` checks the
+128 KiB of the RAM filesystem's default 16 MiB heap. A successful
+[NVMe mount](nvme.md) replaces that heap with a 64 MiB heap and a
+512 KiB bitmap inside it. `heap.free(h, p)` checks the
 address, alignment and bit before reading a header. It can then merge
 both adjacent holes in constant time. Allocation still searches for a
 large enough hole starting from the previous hint.
@@ -109,6 +111,13 @@ frame number. The proofs assume a valid, exclusive slice of frame states.
 They cover the table operations in unoptimized Core. Firmware parsing,
 physical backing, synchronization, heap operations, optimization and
 machine code lie outside that proof.
+
+`memory_proof/transfer` checks the [block device range](../src/drivers/block.jhp)
+against a 512-byte sector offset plus a byte count, including inputs at
+the signed 64-bit limit. `memory_proof/disk` checks the [NVMe filesystem's
+allocation maps](../src/fs/disk/blocks.jhp). The two theorems exclude live
+blocks from the free search and duplicate claims from the pending map.
+See [NVMe recovery](nvme.md#capacity-and-recovery) for the I/O tests.
 
 `memory_proof/window` checks the separate `physical.direct` predicate.
 It accepts a resource only when the base is inside the identity window

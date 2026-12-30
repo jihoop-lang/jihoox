@@ -1,0 +1,160 @@
+import std.testing { expect, expect_equal, fail }
+import std.bytes { copy_into }
+import "../../src/drivers/nvme/layout.jhp" as nvme
+import "../../src/drivers/block.jhp" as block
+
+// Check doorbell bounds, page size, queue depth and NVM command support.
+pub fn test_capabilities() {
+    expect_equal(nvme.stride(0x0f0107ff, 0x00400020, 0x10400), 4)
+    expect_equal(nvme.stride(15, 0x00000828, 0x20000), 1024)
+    for bad in [[14, 32, 0x10400], [0xffffffff, 32, 0x10400], [15, 0, 0x10400],
+        [15, 0x10020, 0x10400], [15, 0x1020, 0x10400], [15, 0x29, 0x10400],
+        [15, 0x2f, 0x10400], [15, 32, 0], [15, 32, 0xffffffff]] {
+        expect_equal(nvme.stride(bad[0], bad[1], bad[2]), 0)
+    }
+}
+
+// Verify the padded serial, queue entry sizes, namespace count and MDTS.
+pub fn test_identify() {
+    var id = zeroed([4096]u8)
+    expect(copy_into(id[4..24], "JIHOOX-DISK-V1      "))
+    id[512] = 0x66
+    id[513] = 0x44
+    id[516] = 1
+    let serial = "JIHOOX-DISK-V1"
+    for limit in [[0, 65536], [1, 8192], [2, 16384], [3, 32768], [4, 65536], [255, 65536]] {
+        id[77] = limit[0] as u8
+        expect_equal(nvme.identify(id[..], serial), limit[1])
+    }
+    for bad in ["", "JIHOOX-DISK", "JIHOOX-WORK-V1", "JIHOOX-DISK-V2", "JIHOOX-DISK-V1      x"] {
+        expect_equal(nvme.identify(id[..], bad), 0)
+    }
+    expect_equal(nvme.identify(id[..520], serial), 0)
+    for i in [23, 512, 513, 516] {
+        if i < 0 || i >= id.len { fail("invalid controller byte index") }
+        let saved = id[i]
+        id[i] = 0
+        expect_equal(nvme.identify(id[..], serial), 0)
+        id[i] = saved
+    }
+}
+
+// Accept supported logical block formats with the exact writable capacity.
+pub fn test_namespace() {
+    var data = zeroed([4096]u8)
+    data[1] = 0x40
+    data[9] = 0x40
+    data[25] = 1
+    data[26] = 1
+    data[134] = 9
+    expect_equal(nvme.logical_size(data[..], 8388608), 512)
+    expect_equal(nvme.logical_size(data[..], 8388609), 0)
+    expect_equal(nvme.logical_size(data[..135], 8388608), 0)
+    data[134] = 12
+    expect_equal(nvme.logical_size(data[..], 67108864), 4096)
+    expect_equal(nvme.logical_size(data[..], 8388608), 0)
+    for field in [[1, 0], [7, 1], [9, 1], [15, 1], [25, 16], [26, 2], [26, 17],
+        [29, 3], [99, 1], [132, 8], [133, 1], [134, 10], [134, 63]] {
+        let i = field[0]
+        if i < 0 || i >= data.len { fail("invalid namespace byte index") }
+        let saved = data[i]
+        data[i] = field[1] as u8
+        expect_equal(nvme.logical_size(data[..], 67108864), 0)
+        data[i] = saved
+    }
+}
+
+// Reject unaligned, overflowing and sector-zero writes before submission.
+pub fn test_transfer() {
+    let limit = 0x7fffffffffffffff
+    let last = limit / block.SECTOR
+    expect(block.fits(limit, last, 511))
+    expect(!block.fits(limit, last, 512))
+    expect(!block.fits(limit, last + 1, 0))
+    expect(!block.fits(0, 0, 0))
+    for size in [512, 4096] {
+        expect(nvme.valid_transfer(8192, size, false, 0, 8192))
+        expect(nvme.valid_transfer(8192, size, true, 8, 4096))
+        expect(!nvme.valid_transfer(8192, size, true, 0, 4096))
+        for bad in [[-1, 4096], [0, -512], [0, 8193], [8, 4097], [8, 8192],
+            [16, 512], [0x7fffffffffffffff, 4096], [8, 0x7fffffffffffffff]] {
+            expect(!nvme.valid_transfer(8192, size, false, bad[0], bad[1]))
+        }
+    }
+    expect(nvme.valid_transfer(8192, 512, true, 1, 512))
+    expect(!nvme.valid_transfer(8192, 4096, true, 1, 4096))
+    expect(!nvme.valid_transfer(8192, 4096, true, 8, 512))
+    expect(!nvme.valid_transfer(8192, 0, false, 0, 4096))
+}
+
+// Check PRP layout and command block counts for 512-byte and 4 KiB formats.
+pub fn test_commands() {
+    expect_equal(size_of(nvme.Command), 64)
+    expect_equal(offset_of(nvme.Command, id), 2)
+    expect_equal(offset_of(nvme.Command, first), 24)
+    expect_equal(offset_of(nvme.Command, second), 32)
+    expect_equal(offset_of(nvme.Command, cdw10), 40)
+    expect_equal(offset_of(nvme.Command, cdw12), 48)
+    var list = zeroed([512]i64)
+    let buffer = (&list[0] as i64) + 4096
+    nvme.prepare_list(buffer)
+    for i in 0..15 { expect_equal(list[i], buffer + 4096 * (i + 1)) }
+    expect_equal(list[15], 0)
+    for row in [[512, 0], [4096, 0], [4608, 4096], [8192, 4096], [8704, -4096], [65536, -4096]] {
+        let cmd = nvme.io(false, 0x100000001, row[0], 512, buffer)
+        expect_equal(cmd.opcode, 2u8)
+        expect_equal(cmd.nsid, 1u32)
+        expect_equal(cmd.first, buffer)
+        expect_equal(cmd.second, if row[1] == 0 { 0 } else { buffer + row[1] })
+        expect_equal(cmd.cdw10, 1u32)
+        expect_equal(cmd.cdw11, 1u32)
+        expect_equal(cmd.cdw12, (row[0] / 512 - 1) as u32)
+    }
+    let write = nvme.io(true, 16, 65536, 4096, buffer)
+    expect_equal(write.opcode, 1u8)
+    expect_equal(write.cdw10, 2u32)
+    expect_equal(write.cdw12, 15u32)
+    for invalid in [[0, 4096], [8, 0], [1, 4096], [8, 512], [8, 69632]] {
+        expect_equal(nvme.io(true, invalid[0], invalid[1], 4096, buffer).nsid, 0u32)
+    }
+}
+
+// Both doorbells and the completion phase track command ID rollover.
+pub fn test_queue() {
+    var sq = zeroed([16]nvme.Command)
+    var cq = zeroed([64]u32)
+    var bells = zeroed([8]u32)
+    var queue = nvme.start(1, &sq[0] as i64, &cq[0] as i64, &bells[0] as *u8, 8)
+    for n in 0..65552 {
+        let i = n % 16
+        let next = (i + 1) % 16
+        nvme.submit(&queue, nvme.io(true, 8, 4096, 512, 0x10000))
+        expect_equal(sq[i].id, n as u16)
+        expect_equal(sq[i].opcode, 1u8)
+        expect_equal(bells[4], next as u32)
+        expect_equal(bells[6], i as u32)
+        expect(nvme.poll(&queue) == nvme.Pending)
+        cq[4 * i + 2] = (0x10000 | next) as u32
+        cq[4 * i + 3] = (((1 - (n / 16) % 2) << 16) | (n & 0xffff)) as u32
+        expect(nvme.poll(&queue) == nvme.Success)
+        expect_equal(bells[6], next as u32)
+    }
+    for i in 0..bells.len {
+        if i != 4 && i != 6 { expect_equal(bells[i], 0u32) }
+    }
+}
+
+// A mismatched or failed completion leaves the doorbell untouched.
+pub fn test_completion() {
+    var sq = zeroed([16]nvme.Command)
+    var cq = zeroed([64]u32)
+    var bells = zeroed([2]u32)
+    for row in [[0x10001, 0x10000], [2, 0x10000], [1, 0x10001], [1, 0x30000], [1, 0xffffffff]] {
+        var queue = nvme.start(0, &sq[0] as i64, &cq[0] as i64, &bells[0] as *u8, 4)
+        nvme.submit(&queue, zeroed(nvme.Command))
+        cq[2] = row[0] as u32
+        cq[3] = row[1] as u32
+        expect(nvme.poll(&queue) == nvme.Failed)
+        expect_equal(bells[1], 0u32)
+    }
+}

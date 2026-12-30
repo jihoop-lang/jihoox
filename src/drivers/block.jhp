@@ -1,0 +1,21 @@
+// Synchronous block transfers use 512-byte sector numbers even when the
+// device requires multi-sector alignment. Drivers own DMA storage and may
+// only use the borrowed buffer during the call. A failed write or flush
+// leaves durability uncertain until the volume is reopened.
+pub const SECTOR = 512
+
+pub struct Device {
+    context: *u8
+    transfer: fn(*u8, bool, i64, [var]u8) -> bool
+    flush: fn(*u8) -> bool
+}
+
+// Check the whole transfer before computing a byte offset or submitting
+// any part. The successful range is representable even at the i64 limit.
+pub verified fn fits(capacity: i64, sector: i64, size: i64) -> bool
+    ensures !result || (capacity > 0 && sector >= 0 && size >= 0 && sector * 512 + size <= capacity)
+    ensures result || capacity <= 0 || sector < 0 || size < 0 || sector * 512 + size > capacity
+{
+    if capacity <= 0 || sector < 0 || size < 0 || size > capacity { return false }
+    sector <= (capacity - size) / SECTOR
+}

@@ -7,6 +7,9 @@ COM1 터미널을 쓰려면 뒤에 `-- -display none`을 붙입니다. 처음 �
 8MiB 파일 `out/work.img`를 만들고 다음부터는 같은 파일을 사용합니다.
 `out/studio`의 EFI 파일은 따로 빌드해 읽기 전용으로 연결합니다.
 
+studio는 virtio 디스크에 전체 스냅샷 두 개를 저장합니다. 더 큰 작업 공간과
+블록 단위 저장이 필요하면 별도의 [NVMe 디스크](nvme.md)를 사용할 수 있습니다.
+
 같은 커널과 시작 파일로 빠르게 다시 부팅하려면
 `jihoop build resume --offline -- -display none`을 실행하세요.
 EFI 이미지와 studio 아카이브가 짝인지 확인한 뒤 다시 빌드하지 않고

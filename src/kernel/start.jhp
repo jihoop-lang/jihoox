@@ -36,7 +36,10 @@ import "../arch/x86_64/trap.jhp" as trap
 import "../fs/ramfs.jhp" as fs
 import "../text.jhp" as cells
 import "../fs/snapshot.jhp" as snapshot
-import "../drivers/virtio_blk.jhp" as block
+import "../fs/disk.jhp" as diskfs
+import "../drivers/block.jhp" as block
+import "../drivers/nvme.jhp" as nvme
+import "../drivers/virtio_blk.jhp" as virtio
 import "../memory/paging.jhp" as paging
 import "../memory/physical.jhp" as phys
 import "../process/user.jhp" as user
@@ -190,14 +193,23 @@ fn kernel_main(context: *u8) -> never {
     k.usb = xhci.init(&k.kernel, k.info.tsc_per_tick, log)
     let scratch = frame_pages(k, 4096)
     k.disk = fs.mount(k.info.fs, k.info.fs_size as i64, scratch as *u8, 4096 * phys.PAGE_SIZE)
-    if k.disk == null || !fs.prepare_tmp(k.disk) { panic(log, "Cannot mount the boot archive") }
-    k.shell_image = fs.archived(k.disk, "/bin/shell")
-    log.testing = str(fs.file(k.disk, "/boot/mode")) == "verify"
+    if k.disk == null { panic(log, "Cannot mount the boot archive") }
+    let mode = str(fs.file(k.disk, "/boot/mode"))
+    log.testing = mode == "verify"
     write(log, "[ok] Mounted Jihoox RAM disk\n")
-    if str(fs.file(k.disk, "/boot/mode")) == "studio" {
-        if open_storage(k) { write(log, "[ok] Workspace disk mounted at /work\n") }
-        else { write(log, "Workspace disk unavailable. Continuing in RAM.\n") }
+    if mode == "studio" || mode == "nvme" {
+        k.storage.requested = true
+        if mode == "nvme" && open_nvme(k) {
+            phys.free(&k.pages, scratch, 4096);
+            write(log, "[ok] NVMe workspace mounted at /work   ")
+            number(log, nvme.logical_size(&k.storage.nvme))
+            write(log, "-byte logical blocks\n")
+        } else if mode == "studio" && open_studio(k) {
+            write(log, "[ok] Workspace disk mounted at /work\n")
+        } else { write(log, "Workspace disk unavailable. Continuing in RAM.\n") }
     }
+    if !fs.prepare_tmp(k.disk) { panic(log, "Cannot prepare the temporary directory") }
+    k.shell_image = fs.archived(k.disk, "/bin/shell")
     let count = smp.start(&k.machine, &k.kernel, &k.info, context, c_callback(dispatch), c_callback(idle_loop))
     write(log, "[ok] Online CPUs   ")
     number(log, count)
