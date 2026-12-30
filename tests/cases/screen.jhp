@@ -1,0 +1,258 @@
+import std.testing { expect, expect_equal }
+import std.bytes { copy_into }
+import std.arena { arena, release, alloc_array }
+import libjihoop.uefi as efi
+import libjihoop.jihoox as jx
+import libjihoop.platform { os_map, os_unmap }
+import "../../src/api/screen.jhp" as api
+import "../../src/boot/info.jhp" { BootInfo, Screen }
+import "../../src/drivers/framebuffer.jhp" as fb
+import "../../src/kernel/screen.jhp" as panel
+import "../../src/memory/physical.jhp" as phys
+import "../../src/process/request.jhp" { Memory }
+import "../../src/process/services.jhp" as services
+
+const PID = 42
+struct Caller { info: api.Info, packet: api.Packet }
+
+struct Fixture {
+    caller: Caller
+    session: panel.Session
+    console: fb.Console
+    serial: [8192]u8
+    sent: i64
+}
+
+// A write-only reply and a read-only request ending at the mapping boundary.
+fn access(context: *u8, address: i64, n: i64, write: bool) -> bool {
+    let base = context as i64
+    if write { return address == base && n == size_of(api.Info) }
+    n > 0 && address >= base + size_of(api.Info) && address <= base + size_of(Caller) - n
+}
+
+fn transmit(context: *u8, text: str) {
+    let f = context as *Fixture
+    let n = f.sent
+    if n < 0 || n > f.serial.len || !copy_into(f.serial[n..], text) { return expect(false) }
+    f.sent += text.len
+}
+
+fn received(f: *Fixture) -> str {
+    let n = f.sent
+    if n < 0 || n > f.serial.len { return "" }
+    str(f.serial[..n])
+}
+
+fn display(f: *Fixture) -> panel.Display {
+    panel.Display {
+        console: &f.console, foreground: PID, status: "Ready", serial: false,
+        context: f as *u8, write: transmit
+    }
+}
+
+fn memory(f: *Fixture) -> Memory {
+    Memory { context: &f.caller as *u8, access: access }
+}
+
+fn call(f: *Fixture, op: i64, a: i64, b: i64) -> i64 {
+    panel.call(&f.session, display(f), PID, memory(f), op, a, b)
+}
+
+fn open(f: *Fixture) -> i64 { call(f, api.OPEN, &f.caller.info as i64, 0) }
+
+// Only an attached foreground owner with console access may borrow or change the grid.
+pub fn test_owner() {
+    for console in [false, true] {
+        let need = services.required(api.NR_SCREEN, console, 0)
+        expect_equal(need, jx.CONSOLE)
+        expect(!services.includes(jx.FILES | jx.TASKS | jx.THREADS | jx.CLOCK, need))
+    }
+    var f = zeroed(Fixture)
+    let reply = &f.caller.info as i64
+    expect_equal(call(&f, api.HIDE, 0, 0), -13)
+    expect_equal(call(&f, api.OPEN, reply + 1, 0), -14)
+    expect_equal(call(&f, api.OPEN, &f.caller.packet as i64, 0), -14)
+    expect_equal(panel.call(&f.session, display(&f), PID + 1, memory(&f), api.OPEN, reply, 0), -13)
+    expect_equal(f.session.owner, 0)
+    expect_equal(open(&f), 0)
+    expect_equal(open(&f), 0)
+    var other = display(&f)
+    other.foreground = PID + 1
+    for op in [api.OPEN, api.HIDE, api.CLOSE] {
+        expect_equal(panel.call(&f.session, other, PID + 1, memory(&f), op, reply, 0), -16)
+    }
+    panel.release(&f.session, other, PID + 1)
+    expect_equal(f.session.owner, PID)
+    expect_equal(call(&f, api.CLOSE, 0, 0), 0)
+    expect_equal(call(&f, api.CLOSE, 0, 0), 0)
+    expect_equal(f.session.owner, 0)
+    expect_equal(received(&f), "")
+}
+
+// Headless screens enter the alternate display on first output and leave exactly once.
+pub fn test_serial() {
+    var f = zeroed(Fixture)
+    expect_equal(open(&f), 0)
+    expect_equal(f.caller.info.serial, 1)
+    expect_equal(f.caller.info.height, 0)
+    let address = &f.caller.packet.data[0] as i64
+    expect_equal(call(&f, api.SERIAL, 0, 0), 0)
+    expect_equal(call(&f, api.SERIAL, address, -1), -22)
+    expect_equal(call(&f, api.SERIAL, address, api.LIMIT + 1), -22)
+    expect_equal(call(&f, api.SERIAL, address + 1, api.LIMIT), -14)
+    expect_equal(received(&f), "")
+    expect(copy_into(f.caller.packet.data[..], "한글!"))
+    expect_equal(call(&f, api.SERIAL, address, 6), 0)
+    expect_equal(open(&f), 0)
+    expect_equal(call(&f, api.SERIAL, address + 6, 1), 0)
+    f.caller = zeroed(Caller)
+    panel.release(&f.session, display(&f), PID)
+    panel.release(&f.session, display(&f), PID)
+    expect_equal(received(&f), "\x1b[?1049h\x1b[2J한글!\x1b[?1049l")
+    expect_equal(call(&f, api.SERIAL, address, 1), -13)
+    expect_equal(open(&f), 0)
+    expect_equal(call(&f, api.SERIAL, address, api.LIMIT), 0)
+    expect_equal(call(&f, api.CLOSE, 0, 0), 0)
+    expect_equal(f.sent, 2 * ("\x1b[?1049h\x1b[2J\x1b[?1049l".len) + api.LIMIT + 7)
+}
+
+// A record cannot point outside its own transferred bytes or split a UTF-8 scalar.
+pub fn test_packet() {
+    var f = zeroed(Fixture)
+    expect_equal(open(&f), 0)
+    let packet = &f.caller.packet
+    let address = packet as i64
+    let size = size_of(api.Header)
+    expect_equal(call(&f, api.TITLE, address, size - 1), -22)
+    expect_equal(call(&f, api.TITLE, address, size_of(api.Packet) + 1), -22)
+    expect_equal(call(&f, api.TITLE, address + 1, size), -14)
+    expect_equal(call(&f, api.TITLE, address + 8, size_of(api.Packet)), -14)
+    for at in [0, -8, 0x7ffffffffffffff8] { expect_equal(call(&f, api.FIELD, at, size), -14) }
+    expect(copy_into(packet.data[..], "한글"))
+    for n in [-1, 1, 2, 4, 5, 7, 0x7fffffffffffffff] {
+        packet.header.length = n
+        expect_equal(call(&f, api.TITLE, address, size + 6), -22)
+    }
+    packet.header.length = 3
+    expect_equal(call(&f, api.TITLE, address, size + 5), -22)
+    expect_equal(call(&f, api.TITLE, address, size + 6), 0)
+    packet.data[3] = 27
+    expect_equal(call(&f, api.TITLE, address, size + 6), -22)
+    expect_equal(call(&f, -1, address, size), -22)
+    expect_equal(received(&f), "")
+}
+
+const RAM = 20 * phys.PAGE_SIZE
+const PIXELS = 360 * 160
+
+fn pages_at(base: i64) -> phys.Allocator {
+    var desc = zeroed(efi.MemoryDescriptor)
+    desc.kind = efi.CONVENTIONAL_MEMORY
+    desc.physical_start = base as u64
+    desc.pages = (RAM / phys.PAGE_SIZE) as u64
+    var info = zeroed(BootInfo)
+    info.version = 1
+    info.map = &desc as *u8
+    info.stride = size_of(efi.MemoryDescriptor) as u64
+    info.bytes = info.stride
+    var pages = zeroed(phys.Allocator)
+    expect(phys.init_range(&pages, &info, base, base + RAM))
+    pages
+}
+
+fn start(c: *fb.Console, pixels: *u32, pages: *phys.Allocator) {
+    var info = zeroed(BootInfo)
+    info.screen = Screen { base: pixels, width: 360, height: 160, stride: 360, size: (PIXELS * 4) as u64, bgr: true }
+    fb.start(c, &info, pages)
+    fb.title(c, "Workspace", "Ready")
+    fb.write(c, "recorded\noutput\n")
+}
+
+fn same(actual: *u32, reference: *u32) {
+    for i in 0..PIXELS {
+        if actual[i] != reference[i] { return expect_equal(actual[i], reference[i]) }
+    }
+}
+
+// Compare every pixel against the native driver, including a two-color
+// Hangul syllable, and verify restoration without access to the caller.
+pub fn test_pixels() {
+    let base = os_map(RAM)
+    defer os_unmap(base as *u8, RAM)
+    var pages = pages_at(base)
+    let mem = arena()
+    defer release(mem)
+    let actual = alloc_array(u32, mem, PIXELS)
+    let reference = alloc_array(u32, mem, PIXELS)
+    var f = zeroed(Fixture)
+    var c = zeroed(fb.Console)
+    start(&f.console, actual, &pages)
+    start(&c, reference, &pages)
+    expect(fb.suspend(&f.console))
+    expect_equal(open(&f), -16)
+    expect_equal(f.session.owner, 0)
+    fb.resume(&f.console)
+    expect_equal(open(&f), 0)
+    expect_equal(open(&f), 0)
+    expect_equal(f.caller.info.width, fb.width(&c))
+    expect_equal(f.caller.info.height, fb.height(&c))
+    expect_equal(f.caller.info.serial, 0)
+    expect_equal(call(&f, api.SERIAL, 0, 1), -19)
+    expect(fb.suspend(&c))
+    let p = &f.caller.packet
+    let address = p as i64
+    let size = size_of(api.Header)
+    expect(copy_into(p.data[..], "화면JX64"))
+    p.header.length = 6
+    expect_equal(call(&f, api.TITLE, address, size + 10), 0)
+    fb.title(&c, "화면", "JX64")
+    same(actual, reference)
+
+    p.header = api.Header { row: 1, col: 2, width: 8, style: 1, length: 4 }
+    expect(copy_into(p.data[..], "한!"))
+    p.data[4] = fb.MATCH
+    p.data[5] = fb.VALUE
+    expect_equal(call(&f, api.FIELD, address, size + 6), 0)
+    fb.colored_field(&c, 1, 2, 8, "한!", fb.OKAY, [fb.MATCH, fb.VALUE])
+    expect_equal(call(&f, api.CARET, 3, 1), 0)
+    fb.caret(&c, 3, 1)
+    same(actual, reference)
+    expect_equal(call(&f, api.HIDE, 0, 0), 0)
+    fb.hide(&c)
+    expect_equal(call(&f, api.TAIL, 2, 0), 0)
+    fb.tail(&c, 2)
+    same(actual, reference)
+
+    p.data[4] = 255
+    expect_equal(call(&f, api.FIELD, address, size + 6), -22)
+    p.data[4] = fb.PLAIN
+    expect_equal(call(&f, api.FIELD, address, size + 13), -22)
+    for n in [-1, 0x7fffffffffffffff] {
+        expect_equal(call(&f, api.TAIL, n, 0), -22)
+        expect_equal(call(&f, api.CARET, n, 0), -22)
+        expect_equal(call(&f, api.CARET, 0, n), -22)
+        let good = p.header
+        p.header.row = n
+        expect_equal(call(&f, api.FIELD, address, size + 4), -22)
+        p.header = good
+        p.header.col = n
+        expect_equal(call(&f, api.FIELD, address, size + 4), -22)
+        p.header = good
+        p.header.width = n
+        expect_equal(call(&f, api.FIELD, address, size + 4), -22)
+        p.header = good
+        p.header.style = n
+        expect_equal(call(&f, api.FIELD, address, size + 4), -22)
+        p.header = good
+    }
+    same(actual, reference)
+    f.caller = zeroed(Caller)
+    fb.write(&f.console, "new\n")
+    panel.release(&f.session, display(&f), PID)
+    fb.resume(&c)
+    fb.title(&c, "Workspace", "Ready")
+    fb.write(&c, "new\n")
+    same(actual, reference)
+    expect_equal(call(&f, api.LINES, 0, 0), 3)
+    expect_equal(received(&f), "")
+}
