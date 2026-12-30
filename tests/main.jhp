@@ -26,3 +26,4 @@ pub import "cases/snapshot.jhp" as snapshot
 pub import "cases/invocation.jhp" as invocation
 pub import "cases/text.jhp" as text
 pub import "cases/diagnostic.jhp" as diagnostic
+pub import "cases/completion.jhp" as completion

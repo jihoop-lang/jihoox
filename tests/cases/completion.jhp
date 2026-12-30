@@ -1,0 +1,123 @@
+import std.arena { arena, alloc_slice, release, reset_arena }
+import std.build { Context, mkdir, write, replace_file }
+import std.bytes { copy_into }
+import std.repl as repl
+import std.slice { clone }
+import std.testing { expect, expect_equal }
+import "../../src/client/completion.jhp" as completion
+
+fn has(result: repl.Completion, value: str) -> bool {
+    for name in result.names { if name == value { return true } }
+    false
+}
+
+// A completion can finish the middle of a word, carry a call hint, or
+// request indentation. Editing the live source cannot alter those results.
+pub fn test_local(ctx: *Context) {
+    let code = clone(u8, ctx.mem, "fn twice(n: i64) -> i64 = 2*n\ntwe")
+    let choice = completion.code(ctx.mem, "main.jhp", str(code), code.len - 1)
+    let call = clone(u8, ctx.mem, "fn twice(n: i64) -> i64 = 2*n\ntwice(")
+    let signature = completion.code(ctx.mem, "main.jhp", str(call), call.len)
+    for i in 0..code.len { code[i] = 'x' }
+    for i in 0..call.len { call[i] = 'x' }
+    expect_equal(choice.names.len, 1)
+    expect(has(choice, "twice"))
+    expect_equal(choice.insert, "ic")
+    expect_equal(choice.skip, 1)
+    expect_equal(signature.hint, "twice(n: i64) -> i64")
+    expect(completion.code(ctx.mem, "main.jhp", "    ", 4).indent)
+    expect(completion.code(ctx.mem, "main.jhp", "// abc", 6).indent)
+    expect(!completion.code(ctx.mem, "main.jhp", "한", 1).indent)
+    expect_equal(completion.code(ctx.mem, "main.jhp", "printl", 6).insert, "n")
+}
+
+// Resolve nested public imports next to their declaring module, prefer
+// the target sibling and leave private declarations out of the choices.
+pub fn test_relative(ctx: *Context) {
+    let folder = format(ctx.mem, f"{ctx.tmp}/한 글")
+    mkdir(ctx, folder)
+    let main = format(ctx.mem, f"{folder}/main.jhp")
+    mkdir(ctx, format(ctx.mem, f"{folder}/sub"))
+    write(ctx, format(ctx.mem, f"{folder}/sub/api.jhp"), "pub import \"value.jhp\" *\n")
+    write(ctx, format(ctx.mem, f"{folder}/sub/value.jhp"), "pub fn generic() = 1\n")
+    let target = format(ctx.mem, f"{folder}/sub/value.jihoox.jhp")
+    write(ctx, target, "pub fn greet(who: str) -> str = who\nfn hidden() = 2\n")
+    let source: str = "import \"sub/api.jhp\" as app\napp."
+    let choices = completion.code(ctx.mem, main, source, source.len)
+    expect_equal(choices.names.len, 1)
+    expect_equal(choices.insert, "greet")
+    let call: str = "import \"sub/api.jhp\" as app\napp.greet("
+    let hint = completion.code(ctx.mem, main, call, call.len)
+    replace_file(ctx, target, "pub fn changed() = 0\n")
+    expect_equal(completion.code(ctx.mem, main, source, source.len).insert, "changed")
+    expect_equal(hint.hint, "greet(who: str) -> str")
+    expect(has(choices, "greet"))
+    let absolute = format(ctx.mem, f"import \"{target}\" as api\napi.chan")
+    expect_equal(completion.code(ctx.mem, "other/main.jhp", absolute, absolute.len).insert, "ged")
+}
+
+// The staged tree uses the same target lookup and directory walk as
+// /lib in a Jihoox guest. File names must survive later next_file calls.
+pub fn test_library(ctx: *Context) {
+    let lib = format(ctx.mem, f"{ctx.tmp}/")
+    mkdir(ctx, format(ctx.mem, f"{lib}std"))
+    mkdir(ctx, format(ctx.mem, f"{lib}std/sub.jhp"))
+    write(ctx, format(ctx.mem, f"{lib}std/mod.jhp"), "")
+    write(ctx, format(ctx.mem, f"{lib}std/readme.txt"), "")
+    write(ctx, format(ctx.mem, f"{lib}std/time.jhp"), "pub fn generic() = 0\n")
+    write(ctx, format(ctx.mem, f"{lib}std/time.jihoox.jhp"), "pub fn monotonic_ns() -> i64 = 1\n")
+    write(ctx, format(ctx.mem, f"{lib}std/input.jhp"), "pub fn read_line_into(buf: [var]u8) = 0\n")
+    let names = completion.code_in(ctx.mem, lib, "main.jhp", "import std.", 11)
+    expect_equal(names.names.len, 2)
+    expect(has(names, "input") && has(names, "time"))
+    expect_equal(completion.code_in(ctx.mem, lib, "main.jhp", "import std.ti", 13).insert, "me")
+    let use: str = "import std.time as clock\nclock.mono"
+    expect_equal(completion.code_in(ctx.mem, lib, "main.jhp", use, use.len).insert, "tonic_ns")
+    let call: str = "import std.input { read_line_into }\nread_line_into("
+    expect_equal(completion.code_in(ctx.mem, lib, "main.jhp", call, call.len).hint,
+        "read_line_into(buf: [var]u8)")
+}
+
+// Repeated imports reuse one read. Exceeding the one-MiB aggregate
+// budget preserves existing choices but cannot imply a unique insertion.
+pub fn test_budget(ctx: *Context) {
+    let main = format(ctx.mem, f"{ctx.tmp}/main.jhp")
+    let large = alloc_slice(u8, ctx.mem, 600000)
+    for i in 0..large.len { large[i] = 'x' }
+    expect(copy_into(large, "pub fn zoology() = 1\n//"))
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/a.jhp"), str(large))
+    expect(copy_into(large, "pub fn zookeeper() = 2\n//"))
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/b.jhp"), str(large))
+    let key = arena()
+    defer release(key)
+    let same: str = "import \"a.jhp\" *\nimport \"a.jhp\" *\nzoo"
+    let unique = completion.code(key, main, same, same.len)
+    expect_equal(unique.insert, "logy")
+    expect(!unique.truncated)
+    reset_arena(key)
+    let both: str = "import \"a.jhp\" *\nimport \"b.jhp\" *\nzoo"
+    let cut = completion.code(key, main, both, both.len)
+    expect(cut.truncated && has(cut, "zoology"))
+    expect_equal(cut.insert, "")
+    expect_equal(cut.skip, 0)
+    reset_arena(key)
+    let only: str = "import \"b.jhp\" *\nzoo"
+    expect_equal(completion.code(key, main, only, only.len).insert, "keeper")
+}
+
+// A directory larger than the choice array can never imply a shared
+// prefix. A malformed import must never resolve a shorter C pathname.
+pub fn test_limits(ctx: *Context) {
+    let lib = format(ctx.mem, f"{ctx.tmp}/")
+    mkdir(ctx, format(ctx.mem, f"{lib}std"))
+    for i in 0..129 { write(ctx, format(ctx.mem, f"{lib}std/group{i}.jhp"), "") }
+    let result = completion.code_in(ctx.mem, lib, "main.jhp", "import std.g", 12)
+    expect(result.truncated)
+    expect_equal(result.names.len, 128)
+    expect_equal(result.insert, "")
+    write(ctx, format(ctx.mem, f"{lib}ok.jhp"), "pub fn wrong() = 0\n")
+    let bad: str = "import \"ok.jhp\0bad\" as pkg\npkg."
+    let tab = completion.code(ctx.mem, format(ctx.mem, f"{lib}main.jhp"), bad, bad.len)
+    expect_equal(tab.names.len, 0)
+    expect_equal(tab.insert, "")
+}
