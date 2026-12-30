@@ -19,19 +19,21 @@ fn attach(info: *BootInfo, base: *u32, width: u32, height: u32, stride: u32) {
 // One frame for allocator metadata and three available for consoles.
 const RAM = 4 * phys.PAGE_SIZE
 
-fn allocator(base: i64) -> phys.Allocator {
+fn allocator(base: i64) -> phys.Allocator { allocator_with_size(base, RAM) }
+
+fn allocator_with_size(base: i64, bytes: i64) -> phys.Allocator {
     expect(base > 0)
     var desc = zeroed(efi.MemoryDescriptor)
     desc.kind = efi.CONVENTIONAL_MEMORY
     desc.physical_start = base as u64
-    desc.pages = (RAM / phys.PAGE_SIZE) as u64
+    desc.pages = (bytes / phys.PAGE_SIZE) as u64
     var info = zeroed(BootInfo)
     info.version = 1
     info.map = &desc as *u8
     info.stride = size_of(efi.MemoryDescriptor) as u64
     info.bytes = info.stride
     var pages = zeroed(phys.Allocator)
-    expect(phys.init_range(&pages, &info, base, base + RAM))
+    expect(phys.init_range(&pages, &info, base, base + bytes))
     pages
 }
 
@@ -613,4 +615,39 @@ pub fn test_scales() {
         scale(s, true)
         scale(s, false)
     }
+}
+
+// Page Up shows progress in the lower margin. Page Down, Esc and Clear remove it.
+pub fn test_position() {
+    let size = 16 * phys.PAGE_SIZE
+    let base = os_map(size)
+    defer os_unmap(base as *u8, size)
+    var pages = allocator_with_size(base, size)
+    let mem = arena()
+    defer release(mem)
+    var info = zeroed(BootInfo)
+    var c = zeroed(fb.Console)
+    let pixels = alloc_array(u32, mem, 361 * 160)
+    attach(&info, pixels, 360, 160, 361)
+    fb.start(&c, &info, &pages)
+    let footer = (pixels + (150 * 361)) as *[2888]u32
+    let empty = *footer
+    for i in 0..40 { fb.write(&c, "hello\n") }
+    expect(*footer == empty)
+    expect(fb.page(&c, true))
+    let first = *footer
+    expect(first != empty)
+    expect(fb.page(&c, true))
+    expect(*footer != first)
+    expect(fb.page(&c, false))
+    expect(*footer == first)
+    expect(!fb.page(&c, false))
+    expect(*footer == empty)
+    expect(fb.page(&c, true))
+    fb.resume(&c)
+    expect(*footer == empty)
+    expect(fb.page(&c, true))
+    fb.clear(&c)
+    expect(*footer == empty)
+    for row in 0..160 { expect_equal(pixels[row * 361 + 360], 0u32) }
 }

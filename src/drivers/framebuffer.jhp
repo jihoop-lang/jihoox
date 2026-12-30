@@ -375,10 +375,16 @@ fn viewport(c: *Console) {
     for row in 0..c.rows { draw_row(c, row, row - c.offset) }
 }
 
+fn leave_history(c: *Console) {
+    if c.offset == 0 { return }
+    c.offset = 0
+    scroll_hint(c)
+}
+
 pub fn resume(c: *Console) {
     if !c.suspended { return }
     hide(c)
-    c.offset = 0
+    leave_history(c)
     viewport(c)
     c.suspended = false
 }
@@ -423,10 +429,11 @@ pub fn page(c: *Console, up: bool) -> bool {
     if c.lines == 0 || c.rows < 1 { return false }
     if c.offset == 0 && (!up || !suspend(c)) { return false }
     let step = if c.rows > 1 { c.rows - 1 } else { 1 }
+    if !up && c.offset <= step { resume(c); return false }
     c.offset += if up { step } else { -step }
-    if c.offset <= 0 { resume(c); return false }
     if c.offset > c.lines { c.offset = c.lines }
     viewport(c)
+    scroll_hint(c)
     true
 }
 
@@ -446,7 +453,7 @@ pub fn clear(c: *Console) {
     c.first = 0
     c.lines = 0
     c.written = 0
-    c.offset = 0
+    leave_history(c)
     c.suspended = false
 }
 

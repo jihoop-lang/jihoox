@@ -91,6 +91,36 @@ fn number(c: *Console, x: i64, y: i64, n: i64) -> i64 {
     label(c, x, y, format_int_text(&buf, n), INK)
 }
 
+// Use the bottom margin reserved by init. No text row or editor field
+// needs to move, even at the smallest size that has a title strip.
+fn scroll_hint(c: *Console) {
+    if c.top == 0 { return }
+    let s = c.scale
+    let left = c.left
+    let width = c.screen.width as i64 - left * 2
+    let y = c.screen.height as i64 - 10 * s
+    box(c, left, y, width, 8 * s, PAPER)
+    let lines = c.lines
+    if c.offset <= 0 || lines <= 0 { return }
+
+    var x = label(c, left, y, "Scrollback  ", BLUE)
+    x = number(c, x, y, c.offset)
+    x = label(c, x, y, " / ", DIM)
+    number(c, x, y, lines);
+    let keys: str = "PgUp/PgDn   Esc live"
+    let right = left + width - keys.len * CELL * s
+    label(c, right, y, keys, DIM);
+
+    let start = left + 23 * CELL * s
+    let track = right - 2 * CELL * s - start
+    let total = lines + c.rows
+    if track <= 0 || total <= 0 { return }
+    let thumb = (c.rows * track + total - 1) / total
+    let pos = (lines - c.offset) * (track - thumb) / lines
+    box(c, start, y + 3 * s, track, 2 * s, SLATE)
+    box(c, start + pos, y + 2 * s, thumb, 4 * s, MINT)
+}
+
 fn key(c: *Console, x: i64, y: i64, color: u32, name: str) -> i64 {
     let s = c.scale
     box(c, x, y + s, 5 * s, 5 * s, color)
