@@ -8,6 +8,7 @@ import "line.jhp" as line
 import "editor.jhp" as editor
 import "commands.jhp" as commands
 import "search.jhp" as search
+import "../text.jhp" as cells
 
 pub struct Hit {
     path: line.Line
@@ -69,8 +70,10 @@ fn add(s: *Scan, row: i64, text: str, mark: i64) -> bool {
     p.count += 1
     if row == 0 { return true }
     hit.column = mark + 1
-    let start = if mark > 24 { mark - 24 } else { 0 }
-    let end = if text.len > start + 72 { start + 72 } else { text.len }
+    if mark < 0 || mark > text.len || !cells.boundary(text, mark) { return false }
+    let start = mark - cells.suffix(text[..mark], 24).len
+    if start < 0 || start > text.len { return false }
+    let end = start + cells.prefix(text[start..], 72).len
     if start < 0 || end < start || end > text.len { return false }
     let snippet = text[start..end]
     if start > 0 { line.insert(&hit.excerpt, "..."); }

@@ -9,6 +9,7 @@ import "invocation.jhp" as invocation
 import "bindings.jhp" as bindings
 pub import "bindings.jhp" { JOB_SLOTS }
 import "../fs/ramfs.jhp" as fs
+import "../text.jhp" as cells
 
 pub struct Command { name: str, arg: str }
 
@@ -344,9 +345,7 @@ fn complete_source(disk: *fs.Volume, l: *line.Line, m: *Matches, source: str, cu
         line.insert(l, spaces[..4 - (l.cursor & 3)]);
         return
     }
-    for ch in edit.insert {
-        if ch < 32 || ch > 126 { m.hint = "Only ASCII can be entered here."; return }
-    }
+    if !cells.printable(edit.insert) { m.hint = "Only ASCII and Hangul can be entered here."; return }
     if !line.insert(l, edit.insert) { m.hint = "Line full."; return }
     l.cursor += edit.skip
 }

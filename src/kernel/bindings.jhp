@@ -2,6 +2,7 @@
 // method calls stay in the submission for the Jihoop compiler to check.
 import std.bytes { ascii_digit, ascii_space }
 import std.repl as repl
+import "../text.jhp" as cells
 
 pub const JOB_SLOTS = 8
 
@@ -120,8 +121,8 @@ pub fn mentions(code: str, name: str) -> bool {
 
 // Complete plain string literals without inserting quotes or escapes.
 pub fn path_text(path: str) -> bool {
-    for ch in path { if ch < 32 || ch > 126 || ch == 34 || ch == 92 { return false } }
-    true
+    for ch in path { if ch == 34 || ch == 92 { return false } }
+    cells.printable(path)
 }
 
 pub struct Path { start: i64, directory: bool }

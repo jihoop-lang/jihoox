@@ -283,7 +283,7 @@ fn read_input(k: *Kernel, w: *Workspace) -> bool {
             for i in 0..w.matches.count {
                 if i >= w.matches.items.len { break }
                 let item = w.matches.items[i]
-                note(log, repl.choice_gap(&used, item.name.len + (item.directory as i64), width, "\n"))
+                note(log, repl.choice_gap(&used, cells.width(item.name) + (item.directory as i64), width, "\n"))
                 note(log, item.name)
                 if item.directory { note(log, "/") }
             }

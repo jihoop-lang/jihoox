@@ -305,7 +305,7 @@ fn editor(ctx: *Context, vm: *Session) -> bool {
     send(ctx, vm, "y\r")
 }
 
-type Script = Keyboard | Jobs | Project | Files | Editor | Save | Restore | Recover | Offline
+type Script = Keyboard | Jobs | Project | Files | Editor | Korean | Save | Restore | Recover | Offline
 
 fn persistence(ctx: *Context, vm: *Session, script: Script) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
@@ -358,7 +358,7 @@ fn run_session(ctx: *Context, devices: media.Devices, script: Script, esp: str, 
     let via_serial = script != Keyboard || devices == media.UsbSerial
     var cmd = if studio {
         command(ctx, media.studio(ctx, esp, disk, ["-display", "none", "-vga", "none"]))
-    } else if script == Editor {
+    } else if script == Editor || script == Korean {
         command(ctx, media.machine(ctx, esp, "512M", ["-display", "none"]))
     } else if script != Keyboard {
         command(ctx, media.machine(ctx, esp, "512M", ["-display", "none", "-vga", "none"]))
@@ -384,6 +384,7 @@ fn run_session(ctx: *Context, devices: media.Devices, script: Script, esp: str, 
     os_close(cmd.stdout)
     let passed = if studio { persistence(ctx, &vm, script) }
     else if script == Editor { editor(ctx, &vm) }
+    else if script == Korean { korean(ctx, &vm) }
     else if script == Files { files(ctx, &vm) }
     else if script == Project { project(ctx, &vm) }
     else if script == Jobs { jobs(ctx, &vm) } else { exercise(ctx, &vm, devices) }
@@ -461,4 +462,22 @@ pub fn test_studio(ctx: *Context) {
 // Edit a running program and plain text with both framebuffer and COM1 active.
 pub fn test_editor(ctx: *Context) {
     boot(ctx, media.Ps2, Editor)
+}
+
+fn korean(ctx: *Context, vm: *Session) -> bool {
+    if !await_text(ctx, vm, "jihoox> ") { return false }
+    if !serial(ctx, vm, [
+            ["println(\"안녕하세요\")\r", "\n안녕하세요\njihoox> "],
+            [":cp /examples/korean.jhp -> /인사.jhp\r", "Copied."],
+            [":run /인\t -- 지후\r", "안녕하세요, 지후\njihoox> "],
+            [":run /인사.jhp\r", "이름> "],
+            ["한림\x7f글\r", "안녕하세요, 한글\njihoox> "],
+            [":grep /examples -> 안녕하세요\r", "1  /examples/korean.jhp:"],
+            [":shutdown\r", "[y/N] "]]) { return false }
+    send(ctx, vm, "y\r")
+}
+
+// Carry UTF-8 through completion, compilation, arguments and short reads.
+pub fn test_korean(ctx: *Context) {
+    boot(ctx, media.Ps2, Korean)
 }

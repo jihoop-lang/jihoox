@@ -114,3 +114,31 @@ pub fn test_copy(ctx: *Context) {
     expect_equal(fs.transfer(disk, "two words", "/new", false), -17)
     expect_equal(str(fs.file(disk, "new/src/main")), "hello")
 }
+
+// Clip wide characters as complete glyphs while preserving compiler byte
+// offsets. A shared UTF-8 lead byte never becomes a partial completion.
+pub fn test_hangul(ctx: *Context) {
+    let disk = fixture(ctx)
+    let page = alloc_one(browse.Page, ctx.mem)
+    let prefix: str = "가나다라마바사아자차카타파하"
+    let text = format(ctx.mem, f"{prefix}정답{prefix}{prefix}")
+    expect(fs.save(disk, "/한글.txt", text, false))
+    expect(fs.save(disk, "/한강.txt", "", false))
+    expect(browse.begin(page, ":grep", "정답") && browse.scan(disk, page))
+    expect_equal(page.count, 1)
+    let hit = &page.rows[0]
+    expect_equal(hit.column, prefix.len + 1)
+    expect_equal(hit.mark, 39)
+    expect_equal(hit.span, 6)
+    let excerpt = line.text(&hit.excerpt)
+    expect_equal(excerpt, "...다라마바사아자차카타파하정답가나다라마바사아자차카타파하가나다라마바사아...")
+    let state = alloc_one(session.Session, ctx.mem)
+    var matches = zeroed(commands.Matches)
+    for step in [[":edit /한", ":edit /한"], [":edit /한글", ":edit /한글.txt"],
+        ["kernel.run(\"/한글", "kernel.run(\"/한글.txt"]] {
+        var l = zeroed(line.Line)
+        expect(line.insert(&l, step[0]))
+        commands.complete(disk, state, &l, &matches)
+        expect_equal(line.text(&l), step[1])
+    }
+}
