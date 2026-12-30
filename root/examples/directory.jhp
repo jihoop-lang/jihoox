@@ -1,0 +1,57 @@
+// Create a fresh directory, then check every name in any listing order.
+import std.arena { Arena, arena, alloc_slice, release }
+import std.directory { open_dir, next_file, close_dir }
+import std.file { write_new }
+import std.input { parse_int }
+import std.result { Ok }
+import std.string { from_c, to_c }
+import libjihoop.platform { os_mkdir, os_remove, os_rmdir }
+
+const FILES = 8192
+const FIRST = 10000
+
+fn check_names(mem: *Arena, path: *u8) -> bool {
+    let seen = alloc_slice(bool, mem, FILES)
+    let dir = open_dir(mem, path)
+    var count = 0
+    while true {
+        // Read the borrowed name before calling next_file again.
+        let name = next_file(dir)
+        if name == null { break }
+        if from_c(name).len != 5 { count = -1; break }
+        if let Ok(number) = parse_int(name) {
+            let i = number - FIRST
+            if i >= 0 && i < FILES && !seen[i] {
+                seen[i] = true
+                count += 1
+                continue
+            }
+        }
+        count = -1
+        break
+    }
+    close_dir(dir) == 0 && count == FILES
+}
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    if argc > 2 { println("Pass at most one new directory path"); return 2 }
+    let dir = if argc == 2 { argv[1] } else { "/tmp/jihoox-directory" }
+    let mem = arena()
+    defer release(mem)
+    let parent = str(from_c(dir))
+    let paths = alloc_slice(*u8, mem, FILES)
+    for i in 0..FILES { paths[i] = to_c(mem, format(mem, f"{parent}/{FIRST + i}")) }
+
+    if os_mkdir(dir) != 0 { println("Cannot create directory"); return 1 }
+    var made = 0
+    for path in paths {
+        if !write_new(path, "hello", 5) { break }
+        made += 1
+    }
+    var ok = made == FILES && check_names(mem, dir)
+    // Only remove files that this run created, including on early failure.
+    for i in 0..made { if os_remove(paths[i]) != 0 { ok = false } }
+    if os_rmdir(dir) != 0 || !ok { println("Directory check failed"); return 1 }
+    println("Created, listed and removed", made, "files")
+    0
+}

@@ -68,6 +68,24 @@ pub fn test_guest(ctx: *Context) {
     expect_command(ctx, [exe], 2, exact("Pass a new file path\n"), exact(""))
 }
 
+// The directory example checks all names, cleans up and refuses an existing directory.
+pub fn test_guest_directory(ctx: *Context) {
+    let exe = format(ctx.mem, f"{ctx.tmp}/directory")
+    let dir = format(ctx.mem, f"{ctx.tmp}/work")
+    let path = format(ctx.mem, f"{dir}/new directory")
+    mkdir(ctx, dir)
+    jihoop(ctx, ["build", "--offline", ctx.opt, "root/examples/directory.jhp", "-o", exe])
+    expect_command(ctx, [exe, path], 0, exact("Created, listed and removed 8192 files\n"), exact(""))
+    expect_equal(entries(ctx, dir).len, 0)
+    mkdir(ctx, path)
+    let existing = format(ctx.mem, f"{path}/10000")
+    write(ctx, existing, "original")
+    expect_command(ctx, [exe, path], 1, exact("Cannot create directory\n"), exact(""))
+    expect_equal(entries(ctx, path).len, 1)
+    expect_equal(read(ctx, existing), "original")
+    expect_command(ctx, [exe, path, path], 2, exact("Pass at most one new directory path\n"), exact(""))
+}
+
 // Check zero, exact fit and overflow at the signed word boundary.
 pub fn test_limits() {
     let last = 0x7fffffffffffffff
