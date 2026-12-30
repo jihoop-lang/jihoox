@@ -1,0 +1,84 @@
+// Each entry replaces one range. The two versions of that range share
+// a byte ring large enough for even a full-buffer edit and its inverse.
+
+struct Change {
+    at: i64, removed: i64, inserted: i64
+    before: i64, after: i64
+    offset: i64
+}
+
+struct History {
+    entries: [DEPTH]Change
+    bytes: [BYTES]u8
+    next: i64, offset: i64
+    undo: i64, redo: i64
+    used: i64
+}
+
+fn reset_history(h: *History) {
+    h.next = 0
+    h.offset = 0
+    h.undo = 0
+    h.redo = 0
+    h.used = 0
+}
+
+// Undo and redo move the head of each ring together. Only applied
+// entries count toward used. Their successors remain intact until the
+// first successful edit branches away from them.
+fn replay(b: *Buffer, c: *Change, forward: bool) {
+    let h = &b.history
+    let from = c.at + if forward { c.removed } else { c.inserted }
+    let n = if forward { c.inserted } else { c.removed }
+    let start = c.offset + if forward { c.removed } else { 0 }
+    let to = c.at + n
+    move_within(b.data[..], to, from, b.size - from);
+    for i in 0..n {
+        let at = c.at + i
+        if at >= 0 && at < b.data.len { b.data[at] = h.bytes[(start + i) & (BYTES - 1)] }
+    }
+    b.size += to - from
+    b.cursor = if forward { c.after } else { c.before }
+    b.goal = -1
+    if forward {
+        h.next = (h.next + 1) & (DEPTH - 1)
+        h.offset = (c.offset + c.removed + c.inserted) & (BYTES - 1)
+        h.used += c.removed + c.inserted
+        h.undo += 1
+        h.redo -= 1
+    } else {
+        h.next = (h.next - 1) & (DEPTH - 1)
+        h.offset = c.offset
+        h.used -= c.removed + c.inserted
+        h.undo -= 1
+        h.redo += 1
+    }
+}
+
+// Check every limit before evicting any history. Both ranges are
+// captured before moving the tail because add may point into the buffer.
+fn change(b: *Buffer, at: i64, remove: i64, add: str, after: i64) -> bool {
+    let source = text(b)
+    if at < 0 || at > source.len || remove < 0 || remove > source.len - at || add.len > BYTES - remove ||
+        add.len > CAPACITY - (source.len - remove) || after < 0 || after > source.len - remove + add.len {
+        return false
+    }
+    let old = source[at..at + remove]
+    if old == add {
+        b.cursor = after
+        b.goal = -1
+        return true
+    }
+    let h = &b.history
+    while h.undo > 0 && (h.undo >= DEPTH || h.used + remove + add.len > BYTES) {
+        let first = &h.entries[(h.next - h.undo) & (DEPTH - 1)]
+        h.used -= first.removed + first.inserted
+        h.undo -= 1
+    }
+    let c = &h.entries[h.next & (DEPTH - 1)]
+    *c = Change { at, removed: remove, inserted: add.len, before: b.cursor, after, offset: h.offset }
+    for i, ch in old { h.bytes[(h.offset + i) & (BYTES - 1)] = ch }
+    for i, ch in add { h.bytes[(h.offset + remove + i) & (BYTES - 1)] = ch }
+    h.redo = 1
+    redo(b)
+}

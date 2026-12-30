@@ -6,14 +6,7 @@ import "../drivers/keys.jhp" as keys
 
 pub const CAPACITY = 65536
 const DEPTH = 256
-
-struct Change {
-    cursor: i64
-    at: i64
-    inserted: i64
-    removed: u8
-    outdent: bool
-}
+const BYTES = 131072 // Both versions of a 64 KiB file
 
 pub struct Buffer {
     private data: [CAPACITY]u8
@@ -23,11 +16,11 @@ pub struct Buffer {
     private cursor: i64
     private goal: i64
     private scroll: Scroll
-    private history: [DEPTH]Change
-    private next: i64
-    private count: i64
+    private history: History
     private exists: bool
 }
+
+include "editor/history.jhp"
 
 pub fn text(b: *Buffer) -> str {
     let n = b.size
@@ -60,8 +53,7 @@ pub fn open(b: *Buffer, data: str, exists: bool) -> bool {
     b.cursor = 0
     b.goal = -1
     b.scroll = zeroed(Scroll)
-    b.next = 0
-    b.count = 0
+    reset_history(&b.history)
     saved(b)
     b.exists = exists
     true
@@ -115,64 +107,29 @@ fn vertical(b: *Buffer, down: bool, rows: i64) {
     b.cursor = p
 }
 
-fn remember(b: *Buffer, change: Change) {
-    b.history[b.next & (DEPTH - 1)] = change
-    b.next = (b.next + 1) & (DEPTH - 1)
-    if b.count < DEPTH { b.count += 1 }
-}
-
-fn insert(b: *Buffer, pos: i64, data: str) -> bool {
-    let n = b.size
-    if pos < 0 || pos > n || data.len > b.data.len - n { return false }
-    if !move_within(b.data[..], pos + data.len, pos, n - pos) { return false }
-    if pos > b.data.len || !copy_into(b.data[pos..], data) { return false }
-    b.size += data.len
-    b.cursor = pos + data.len
+pub fn undo(b: *Buffer) -> bool {
+    let h = &b.history
+    if h.undo == 0 { return false }
+    replay(b, &h.entries[(h.next - 1) & (DEPTH - 1)], false)
     true
 }
 
-fn erase(b: *Buffer, at: i64, count: i64) {
-    let n = b.size
-    let first = at + count
-    if at < 0 || at > first || first > n || n > b.data.len { return }
-    copy_into(b.data[at..], b.data[first..n]);
-    b.size -= count
-    b.cursor = at
-}
-
-fn undo(b: *Buffer) {
-    if b.count == 0 { return }
-    b.next = (b.next - 1) & (DEPTH - 1)
-    b.count -= 1
-    let change = b.history[b.next & (DEPTH - 1)]
-    if change.inserted > 0 {
-        erase(b, change.at, change.inserted)
-        if change.outdent { insert(b, change.at, "    "); }
-    }
-    else {
-        let one = [change.removed]
-        insert(b, change.at, str(one[..]));
-    }
-    b.cursor = change.cursor
+pub fn redo(b: *Buffer) -> bool {
+    let h = &b.history
+    if h.redo == 0 { return false }
+    replay(b, &h.entries[h.next & (DEPTH - 1)], true)
+    true
 }
 
 pub fn cursor(b: *Buffer) -> i64 { b.cursor }
 
-// A completion is one undo step. The candidate may be declared later in
-// this same buffer, so copy it before moving any source bytes.
+// A completion is one undo step, including the advance past any existing
+// suffix. Simply moving past the suffix does not invalidate a redo.
 pub fn complete(b: *Buffer, add: str, skip: i64) -> bool {
     let pos = b.cursor
-    var bytes = zeroed([256]u8)
-    if skip < 0 || skip > b.size - pos || add.len > bytes.len { return false }
+    if skip < 0 || skip > b.size - pos || add.len > 256 { return false }
     for ch in add { if ch < 32 || ch > 126 { return false } }
-    if add.len > 0 {
-        copy_into(bytes[..], add);
-        if !insert(b, pos, str(bytes[..add.len])) { return false }
-        remember(b, Change { cursor: pos, at: pos, inserted: add.len, removed: 0, outdent: false })
-    }
-    b.cursor += skip
-    b.goal = -1
-    true
+    change(b, pos, 0, add, pos + add.len + skip)
 }
 
 // Hidden lines still affect the interpretation of a visible raw string
@@ -235,30 +192,25 @@ pub fn edit(b: *Buffer, ch: u8, rows: i64) -> bool {
     else if ch == keys.RIGHT || ch == 6 { if pos < b.size { b.cursor += 1 } }
     else if ch == keys.HOME || ch == 1 { b.cursor = home(text(b), pos) }
     else if ch == keys.END || ch == 5 { b.cursor = end(text(b), pos) }
-    else if ch == 26 { undo(b) }
+    else if ch == 26 { undo(b); }
+    else if ch == 25 { redo(b); }
     else if ch == 8 || ch == 127 || ch == keys.DELETE {
         let at = if ch == keys.DELETE { pos } else { pos - 1 }
-        if at >= 0 && at < b.size && at < b.data.len {
-            remember(b, Change { cursor: pos, at, removed: b.data[at], inserted: 0, outdent: false })
-            erase(b, at, 1)
-        }
+        if at >= 0 && at < b.size { return change(b, at, 1, "", at) }
     } else if ch == 10 {
         var data = zeroed([257]u8)
         data[0] = 10
         let n = 1 + indentation(text(b), pos)
         if n < 1 || n > data.len { return false }
         for i in 1..n { data[i] = ' ' }
-        if !insert(b, pos, str(data[..n])) { return false }
-        remember(b, Change { cursor: pos, at: pos, inserted: n, removed: 0, outdent: false })
+        return change(b, pos, 0, str(data[..n]), pos + n)
     } else if ch == 9 || (ch >= 32 && ch <= 126) {
         let spaces: str = "    "
         let one = [ch]
         let data = if ch == 9 { spaces[..4 - (column(text(b), pos) & 3)] } else { str(one[..]) }
         let dedent = outdent(text(b), pos, ch)
         let at = if dedent { pos - 4 } else { pos }
-        if dedent { erase(b, at, 4) }
-        if !insert(b, at, data) { return false }
-        remember(b, Change { cursor: pos, at, inserted: data.len, removed: 0, outdent: dedent })
+        return change(b, at, pos - at, data, at + data.len)
     }
     true
 }

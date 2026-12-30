@@ -3,7 +3,7 @@
 // the transcript and a short preview under the source.
 const GUTTER = 7
 const SERIAL_WIDTH = 72
-const EDIT_KEYS: str = "Ctrl+S save    Ctrl+R run    Tab complete    Ctrl+Z undo    Esc close"
+const EDIT_KEYS: str = "Ctrl+S save  Ctrl+R run  Tab complete  Ctrl+Z undo  Ctrl+Y redo  Esc close"
 
 struct SerialRow {
     number: i64

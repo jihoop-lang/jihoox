@@ -171,3 +171,61 @@ pub fn test_complete() {
     expect(!ed.dirty(&b))
     expect_equal(ed.cursor(&b), 2)
 }
+
+// Replay a whole completion, indentation, outdent and deletion across a
+// save. Both text and cursor return, including the skipped suffix.
+pub fn test_redo() {
+    var b = zeroed(ed.Buffer)
+    expect(ed.open(&b, "prln(42) {", true))
+    expect(!ed.redo(&b))
+    for i in 0..2 { expect(ed.edit(&b, keys.RIGHT, 4)) }
+    expect(ed.complete(&b, "int", 2))
+    for ch in [keys.END, 10, '}', 8] { expect(ed.edit(&b, ch, 4)) }
+    expect_equal(ed.text(&b), "println(42) {\n")
+    ed.saved(&b)
+    for i in 0..4 { expect(ed.undo(&b)) }
+    expect_equal(ed.text(&b), "prln(42) {")
+    expect_equal(ed.cursor(&b), 2)
+    expect(!ed.undo(&b))
+    expect(ed.dirty(&b))
+    expect(ed.edit(&b, keys.HOME, 4))
+    expect(ed.edit(&b, 25, 4))
+    expect_equal(ed.cursor(&b), 7)
+    expect(ed.redo(&b))
+    expect_equal(ed.text(&b), "println(42) {\n    ")
+    expect(ed.redo(&b))
+    expect_equal(ed.text(&b), "println(42) {\n}")
+    expect(ed.redo(&b))
+    expect_equal(ed.cursor(&b), ed.text(&b).len)
+    expect(!ed.dirty(&b))
+    expect(!ed.redo(&b))
+}
+
+// Wrap the 256 edit slots. Navigation and failed edits keep the redo
+// branch. A successful edit or a newly opened file discards it.
+pub fn test_branch() {
+    var b = zeroed(ed.Buffer)
+    expect(ed.open(&b, "", false))
+    for i in 0..300 { expect(ed.edit(&b, 'a', 5)) }
+    for i in 0..256 { expect(ed.undo(&b)) }
+    expect(!ed.undo(&b))
+    expect_equal(ed.cursor(&b), 44)
+    for i in 0..256 { expect(ed.redo(&b)) }
+    expect(!ed.redo(&b))
+    expect_equal(ed.text(&b).len, 300)
+    expect(ed.undo(&b))
+    expect(ed.edit(&b, keys.HOME, 5))
+    expect(ed.complete(&b, "", 20))
+    expect(!ed.complete(&b, "bad", 300))
+    expect(ed.redo(&b))
+    expect_equal(ed.cursor(&b), 300)
+    expect(ed.undo(&b))
+    expect(ed.edit(&b, 'b', 5))
+    expect(!ed.redo(&b))
+    let now = ed.text(&b)
+    expect(now.len == 300 && now[299] == 'b')
+    expect(ed.undo(&b))
+    expect(ed.open(&b, "reset", true))
+    expect(!ed.redo(&b) && !ed.undo(&b))
+    expect_equal(ed.text(&b), "reset")
+}
