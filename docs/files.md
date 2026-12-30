@@ -48,6 +48,13 @@ fails, reads back the bytes and removes its file. It also checks that an
 ordinary file cannot have children. A successful run prints
 `Jihoox read back 12 bytes`.
 
+Run `:run /examples/directory.jhp` to create, enumerate and remove
+8,192 small files. The [directory example](../root/examples/directory.jhp)
+checks each name exactly once regardless of listing order. It refuses
+to reuse an existing directory. With no argument it uses
+`/tmp/jihoox-directory`. A successful run prints
+`Created, listed and removed 8192 files`.
+
 ## How the compiler uses the filesystem
 
 * A [JX64](jx.md) program uses `path` on an open file to ask for its
@@ -116,6 +123,82 @@ initially refer to the archive. Metadata and private file contents share a
 separate kernel heap. Writing an archived file copies its contents into that
 heap. A write can fail with `-ENOSPC` below the file limit when there is
 insufficient space for growth.
+
+## Large directories
+
+Each directory has a [balanced name index](../src/fs/index.jhp) and
+a sibling list. The kernel's `fs.list_prefix` returns the total number of
+matches. It fills a page in byte order at a zero-based offset, skipping
+subtrees using their entry counts. Names are borrowed until the next
+mutation. In a directory of *n* entries, reading *k* matches takes
+O(log *n* + *k*) node visits and no heap allocation.
+
+Guest directory reads follow the sibling list in linear time. A seek or
+a changed directory invalidates the cached next entry. The numeric
+position still applies, even when another handle shares the cursor.
+On x86-64, the index and links add 48 bytes per node. Path storage and
+cursor state add 5.5 KiB per process. The [heap](memory.md) uses 128 KiB
+to track allocations in 16 MiB.
+
+### Measure the filesystem
+
+The [host benchmark](../tools/bench_fs.jhp) creates 13-byte modules in
+sorted or permuted order, looks up each name, scans all entries with
+JX64 `next`, requests the first 128 names in byte order and unlinks every
+file. It prints nanoseconds per directory for 16, 128, 1,024 and 8,192
+files. An archive argument selects a separate real-image test. Both runs
+call the RAM filesystem directly with simulated guest memory.
+
+In a checkout containing `5d40547`, compare both versions with the
+same benchmark source, compiler and boot archive.
+
+```sh
+jihoop build --offline -O3
+dir=$(mktemp -d out/fs.XXXXXX)
+git archive 5d40547 src/fs src/memory | tar -x -C "$dir"
+mkdir "$dir/tools"
+cp tools/bench_fs.jhp "$dir/tools/"
+jihoop build --offline -O3 "$dir/tools/bench_fs.jhp" -o "$dir/before"
+jihoop build --offline -O3 tools/bench_fs.jhp -o "$dir/after"
+for bench in "$dir/before" "$dir/after"; do
+    "$bench"
+    "$bench" out/esp/EFI/BOOT/JIHOOX.FS
+done
+```
+
+These times are in microseconds for one directory of 8,192 files.
+Measurements used Jihoop 0.29.0 on one AMD EPYC 9V74 core under x86-64
+Linux. Each number is the median of three paired runs. Each run discarded
+one warmup and took the median of seven samples.
+
+| Work (µs) | Sorted before | Sorted after | Permuted before | Permuted after |
+| --- | ---: | ---: | ---: | ---: |
+| Save all | 439,963 | 7,281 | 459,104 | 8,617 |
+| Look up all | 450,726 | 5,214 | 452,158 | 4,313 |
+| Scan all | 74,342 | 882 | 70,338 | 880 |
+| List first 128 | 18,316 | 2.79 | 1,092 | 5.14 |
+| Unlink all | 952,507 | 8,967 | 853,734 | 10,351 |
+
+Index maintenance costs time on small directories. Saving 16 files in
+order took 4.07 µs before and 6.31 µs after. Mounting a 3,127,613-byte
+boot archive with 305 files went from 81.5 to 136.8 µs. Looking up all
+305 files took 58.1 and 55.2 µs respectively. Calling JX64 `faccessat`
+on every path, including copying each argument, took 165.6 and 100.9 µs.
+
+### Measure a complete command
+
+Running `:run /examples/directory.jhp` on COM1 took 11.13 s before and
+1.36 s after, including compilation in the guest. A copy built with
+`jihoop build --offline -O3 --target jihoox root/examples/directory.jhp -o out/directory`
+and packaged as `/bin/directory` took 9.84 s and 0.65 s respectively.
+Both images included the same example and binary. Start a headless
+session with `jihoop build boot --offline -O3 -- -display none -vga none`.
+
+QEMU 10.0.13 used q35, TCG, two virtual CPUs, 512 MiB and OVMF on one
+host core. The timings run from sending the command to receiving the
+next prompt. Two paired boots reversed the order of versions. After a
+warmup per command in each boot, the median covers six requests per
+version and command. Timings vary with the host and workload.
 
 ## Archive format
 
