@@ -10,6 +10,7 @@ pub struct Scope {
     jobs: [JOB_SLOTS]str
     bind: str
     list: bool
+    transient: bool
 }
 
 pub fn identifier(name: str) -> bool {

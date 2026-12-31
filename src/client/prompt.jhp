@@ -64,6 +64,10 @@ fn evaluate(w: *Workspace, code: str, loaded: bool) {
         issue(w, api.TYPE, source);
         return
     }
+    if submission.expression {
+        issue(w, api.EVAL, source);
+        return
+    }
     let kind = issue(w, api.CHECK, source)
     if kind == 0 {
         if !session.commit(s) { problem("Session full. Use :save and :reset.\n"); return }

@@ -151,7 +151,7 @@ pub fn scoped(s: *Session, code: str, loaded: bool, scope: *bindings.Scope) -> s
         // A Job contains closures. Show the actual job table when one
         // is entered on its own, leaving :type to the ordinary compiler.
         end = emit(s, end, ["\n;\nkernel.jobs()"])
-    } else if !s.type_only {
+    } else if !s.type_only && !scope.transient {
         var local = false
         for job in scope.jobs { if job.len > 0 { local = true } }
         if !local { s.pending = str(s.joined[at..end]) }

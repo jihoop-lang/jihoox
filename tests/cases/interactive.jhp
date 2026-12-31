@@ -273,6 +273,8 @@ fn checked_prompt(ctx: *Context, vm: *Session) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
     if !serial(ctx, vm, [
             ["let score = 21\r", "Defined.\njihoox> "],
+            ["6 / 0\r", "divisor is nonzero"],
+            ["score * 2\r", "\n42\njihoox> "],
             [":checked bad\r", "Use :checked, :checked en or :checked ko."],
             [":checke\t\r", "jihoop> "],
             ["def score : u64 = 6u64 * 7u64\r", "Saved."],

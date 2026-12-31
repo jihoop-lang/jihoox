@@ -356,6 +356,32 @@ fn submit(ctx: *Context, s: *session.Session, code: str, live: []str) -> cmd.Sub
     cmd.prepare(ctx.mem, s, session.draft(s), false, live)
 }
 
+// A single expression needs one ordinary eval and can never enter the
+// declaration log, even if the launched program exits successfully.
+pub fn test_expression(ctx: *Context) {
+    var s = zeroed(session.Session)
+    let live = ["demo"]
+    for code in ["6 * 7", "/* let */ demo.status()", "score", "println(42)", "42 / 0",
+            "let task = kernel.run(path)", "{ let x = 6; x * 7 }", "/* fn */ \"let\""] {
+        let request = submit(ctx, &s, code, live)
+        expect(request.expression)
+        expect(request.source != "" && !session.commit(&s))
+    }
+    for code in ["let answer = 42", "const x = 7", "/* block */ fn f() = 42", "pub fn f() = 42",
+            "pure fn f() = 42", "readonly fn f() = 42", "import std.time", "type T = Ready",
+            "def proof : Bool = true", "fn f() = 1; f()", "let demo = kernel.run(path)"] {
+        expect(!submit(ctx, &s, code, live).expression)
+    }
+    session.cancel(&s)
+    expect(!cmd.prepare(ctx.mem, &s, "println(42)", true, live).expression)
+    s.type_only = true
+    expect(!cmd.prepare(ctx.mem, &s, "6 * 7", false, live).expression)
+    session.cancel(&s)
+    session.begin(&s)
+    expect(!cmd.prepare(ctx.mem, &s, "score", false, live).expression)
+    expect_equal(session.saved(&s), "")
+}
+
 // The compiler sees an ordinary let and bind once. Later submissions look up the live job.
 pub fn test_job_source(ctx: *Context) {
     var s = zeroed(session.Session)

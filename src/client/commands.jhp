@@ -186,9 +186,9 @@ fn kernel_available(files: *completion.Lookup, s: *session.Session) -> bool {
     !declared(files, s, "", "kernel") || bindings.imported(session.saved(s))
 }
 
-pub struct Submission { source: str, error: str }
+pub struct Submission { source: str, error: str, expression: bool }
 
-fn reject(message: str) -> Submission { Submission { source: "", error: message } }
+fn reject(message: str) -> Submission { Submission { source: "", error: message, expression: false } }
 
 // Check exactly the source that eval will receive. Keep the implicit
 // module out of the way of user declarations, including a user "kernel".
@@ -221,9 +221,13 @@ pub fn prepare(mem: *Arena, s: *session.Session, text: str, loaded: bool, live: 
             if single && trim(text) == job { scope.list = true }
         }
     }
+    // The ordinary eval compiler checks expressions before running
+    // them. Keep the check-only classifier for all possible declarations,
+    // including :load, compound input and explicitly grouped submissions.
+    scope.transient = single && !global
     let source = session.scoped(s, text, loaded, &scope)
     if source.len == 0 { return reject("Source is too large.\n") }
-    Submission { source, error: "" }
+    Submission { source, error: "", expression: scope.transient }
 }
 
 // The host can supply a staged library and an in-memory catalog. Both
