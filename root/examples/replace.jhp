@@ -1,6 +1,6 @@
 // Two writers read the same version. Only the first save can succeed.
 import libjihoop.platform { os_mkdir, os_remove, os_rmdir }
-import "../../src/client/file.jhp" as file
+import jihoox.file
 
 fn edits(path: str) -> bool {
     var bytes = zeroed([32]u8)

@@ -80,12 +80,13 @@ Run `:run /examples/replace.jhp`. The [example](../root/examples/replace.jhp)
 tries two edits based on the same original text. A successful run prints
 `First save kept, stale edits rejected` and removes its temporary files.
 
-The [JX64 client](../src/client/file.jhp) accepts absolute paths. Use
+Use `import jihoox.file` with the JX64 `files` grant. The [SDK](../src/sdk/file.jhp)
+accepts absolute paths shorter than `file.PATH_MAX` (4,096 bytes). Use
 `read(path, dest)` to get the byte count or `-2` for a missing file.
 Keep a copy of those bytes. Pass `save(path, exists, original, next)`
 the existence flag and original bytes from that read. A missing file
 uses `false` and `""`. An existing empty file uses `true` and `""`.
-Each version can contain up to 65,536 bytes including embedded NULs.
+Each version can contain up to `file.LIMIT` (65,536 bytes) including embedded NULs.
 
 A save returns 0 on success or `-11` if the file appeared, disappeared
 or changed contents. Even a save with unchanged text checks the original.
@@ -95,7 +96,7 @@ matches. A changed file keeps its mode, and open readers retain the old
 inode. An unchanged file keeps its inode. Use `current(path, exists, original)`
 to check without writing. Another writer can act after that check.
 
-The [request](../src/api/replace.jhp) is a Jihoox extension to the JX64
+The [request](../src/sdk/replace_abi.jhp) is a Jihoox extension to the JX64
 `files` service. Call `0x4a580038` with the address of an eight-byte-aligned
 `Request` in RDI. The three counted strings are followed by a flags word.
 `EXISTS` (1) expects a regular file. `CHECK` (2) requires an empty `next` and

@@ -79,12 +79,13 @@
 차례로 저장해 봅니다. 성공하면 임시 파일을 지우고
 `First save kept, stale edits rejected`를 출력합니다.
 
-[JX64 클라이언트](../../src/client/file.jhp)는 절대 경로를 받습니다.
+JX64 `files` 권한으로 `import jihoox.file`을 사용하세요. [SDK](../../src/sdk/file.jhp)는
+`file.PATH_MAX`(4,096바이트)보다 짧은 절대 경로를 받습니다.
 `read(path, dest)`는 읽은 바이트 수를 반환합니다. 파일이 없으면 `-2`를
 반환합니다. 읽어 둔 원본을 보관하고, `save(path, exists, original, next)`에
 읽을 당시의 파일 존재 여부와 원본 바이트를 넘깁니다. 파일이 없었으면
 `false`와 `""`를, 빈 파일이 있었으면 `true`와 `""`를 사용합니다.
-원본과 새 내용은 각각 NUL을 포함해 최대 65,536바이트입니다.
+원본과 새 내용은 각각 NUL을 포함해 최대 `file.LIMIT`(65,536바이트)입니다.
 
 저장에 성공하면 0을, 파일이 새로 생겼거나 사라졌거나 내용이 달라졌으면
 `-11`을 반환합니다. 편집한 내용이 없어도 원본을 확인합니다.
@@ -95,7 +96,7 @@
 `current(path, exists, original)`로 저장 없이 확인할 수도 있습니다.
 확인 직후에 다른 프로그램이 파일을 바꿀 수 있습니다.
 
-[요청](../../src/api/replace.jhp)은 Jihoox가 JX64 `files` 서비스에 추가한
+[요청](../../src/sdk/replace_abi.jhp)은 Jihoox가 JX64 `files` 서비스에 추가한
 기능입니다. 8바이트 경계에 정렬한 `Request`의 주소를 RDI에 넣고
 `0x4a580038`을 호출합니다. 길이를 포함한 문자열 세 개 뒤에 플래그 한 워드가
 옵니다. `EXISTS`(1)는 기존 일반 파일을 기대합니다. `CHECK`(2)는 `next`를
