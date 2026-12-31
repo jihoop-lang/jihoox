@@ -242,6 +242,11 @@ fn debug_prompt(ctx: *Context, vm: *Session) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
     if !serial(ctx, vm, [
             [":where /hello\r", "No debug data."],
+            [":debug /examples/welcome.jihoop -> checked app\r", "Debug build complete."],
+            [":where checked app\r", "main+0\n:edit /examples/welcome.jihoop:5:5\n"],
+            [":edit /examples/welcome.jihoop:5:5\r", "Ln 5:5"],
+            ["\x1b", "jihoox> "],
+            [":run checked app -- debug\r", "Hello from debug\n6 * 6 + 6 = 42\nExit status 42"],
             [":edit fault test.jhp\r", "Ctrl+S save"],
             ["fn main() -> i64 {\rasm { ud2 }\r}\x13", "Saved in RAM."],
             ["\x1b", "jihoox> "],

@@ -6,6 +6,7 @@ import std.task { Context, jihoop, read }
 import libjihoop.numbers as linux
 import libjihoop.jihoox as abi
 import libjihoop.jx as jx
+import libjihoop.jx_debug as jx_debug
 import "../../src/memory/regions.jhp" as memory
 import "../../src/process/compat.jhp" as compat
 import "../../src/process/inspect.jhp" { describe }
@@ -38,6 +39,29 @@ pub fn test_debug(ctx: *Context) {
     expect(contains(debug.report(ctx.mem, bytes, "0x00"), "No matching address"))
     let control = replace(ctx.mem, bytes, "root/examples/arguments.jhp", "root/examples/argume\x1bts.jhp")
     expect(contains(debug.report(ctx.mem, control, "main"), "Cannot display"))
+}
+
+// Original checked positions must survive extraction. Both output
+// statements are in main and the proof itself produces no instructions.
+pub fn test_checked_debug(ctx: *Context) {
+    let file = format(ctx.mem, f"{ctx.tmp}/program")
+    let source = "root/examples/welcome.jihoop"
+    jihoop(ctx, ["build", "--offline", ctx.opt, "-g", "--target", "jihoox", source, "-o", file])
+    let bytes = read(ctx, file)
+    let report = debug.report(ctx.mem, bytes, "main")
+    expect(contains(report, "main+0\n:edit root/examples/welcome.jihoop:5:5\n"))
+    if report.len < 10 { return expect(false) }
+    expect_equal(debug.report(ctx.mem, bytes, report[..10]), report)
+    let main = jx_debug.function(bytes, "main")
+    var seen = 0
+    for i in 0..main.size {
+        let site = jx_debug.lookup(bytes, main.start + i)
+        if site.path != source { continue }
+        expect(site.line != 3)
+        if site.line == 8 && site.column == 5 { seen = seen | 1 }
+        if site.line == 9 && site.column == 5 { seen = seen | 2 }
+    }
+    expect_equal(seen, 3)
 }
 
 // Inspect the very programs built at boot, including the child launcher.

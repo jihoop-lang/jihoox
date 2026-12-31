@@ -358,7 +358,7 @@ logo or colors. Both forms work over COM1. On screens narrower than
 | `:open N`, `:more` | Edit a numbered result or continue a search or directory listing. |
 | `:edit path` | Open or create a file. Append `:line:column` to jump to a location in an existing file. |
 | `:prove source.jihoop -> name` | Write `.jcube` and `.jgoals` files and [replay the proof](#replay-a-proof). |
-| `:debug source.jhp -> program` | Build a systems program with source positions at a new path. |
+| `:debug source -> program` | Build `.jhp` or `.jihoop` with source positions at a new path. |
 | `:where program [-- name or address]` | Find a [function or RIP](jx.md#find-a-source-position) and its editor location. Defaults to `main`. |
 | `:inspect path` | Show an executable's format and requested services. |
 | `:check path`, `:test dir`, `:build dir` | Check source or a project, run tests or build a project. |

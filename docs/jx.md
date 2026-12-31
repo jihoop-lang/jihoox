@@ -67,7 +67,7 @@ at offset 43 map to `0x00403000`. An entry offset of 2 starts execution at
 
 ## Find a source position
 
-Build a systems program in the guest with `-O0 -g`, find a function
+Build a `.jhp` or `.jihoop` program in the guest with `-O0 -g`, find a function
 and open the source in the editor. Choose a new output path for
 `:debug`. Both paths can contain spaces.
 
@@ -75,7 +75,14 @@ and open the source in the editor. Choose a new output path for
 :debug /examples/arguments.jhp -> test app
 :where test app -- main
 :edit /examples/arguments.jhp:3:4
+:debug /examples/welcome.jihoop -> welcome
+:where welcome
+:edit /examples/welcome.jihoop:5:5
 ```
+
+For checked programs the location points into the original source.
+The two output statements in `welcome.jihoop` have distinct addresses.
+The proof has no runtime instructions.
 
 `:where test app` looks up `main` by default. After an exception,
 copy the hex address following `RIP` and query the same program.

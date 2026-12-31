@@ -68,7 +68,7 @@ JX64는 x86-64 Jihoox의 기본 실행 파일 형식입니다. 첫 40바이트�
 
 ## 소스 위치 찾기
 
-게스트에서 시스템 프로그램을 `-O0 -g`로 빌드해 함수 위치를 찾고
+게스트에서 `.jhp`나 `.jihoop` 프로그램을 `-O0 -g`로 빌드해 함수 위치를 찾고
 편집기로 이동합니다. `:debug`에는 새 출력 경로를 지정하세요.
 양쪽 경로에 공백이 있어도 됩니다.
 
@@ -76,7 +76,14 @@ JX64는 x86-64 Jihoox의 기본 실행 파일 형식입니다. 첫 40바이트�
 :debug /examples/arguments.jhp -> test app
 :where test app -- main
 :edit /examples/arguments.jhp:3:4
+:debug /examples/welcome.jihoop -> welcome
+:where welcome
+:edit /examples/welcome.jihoop:5:5
 ```
+
+`.jihoop` 프로그램에서도 작성한 원본 소스의 위치가 표시됩니다.
+`welcome.jihoop`의 출력문 두 개는 서로 다른 주소에 대응합니다.
+증명은 실행 명령을 만들지 않습니다.
 
 `:where test app`은 기본으로 `main`을 찾습니다. 예외가 발생하면
 `RIP` 뒤의 16진수 주소를 복사해 같은 프로그램을 조회하세요.
