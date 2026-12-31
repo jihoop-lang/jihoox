@@ -1,0 +1,21 @@
+// JIHOOX.FS stores unsigned 32-bit counts. Widen every bit pattern to
+// u64 so a failed read has a distinct representation.
+def failed : u64 = 18446744073709551615u64
+
+pub def readWord(data : &Bytes, offset : u64) : u64 ! State {
+    let item = getU32LE(data, offset)
+    match item { some(word) => word as u64, none => failed }
+}
+
+pub def distinctFailure(value : u32) :
+    Path(Bool, (value as u64 == failed), false) by bv_decide
+
+def fitsWord(value : u64) : Bool = value <= 4294967295
+
+pub def exactWord(value : u64) :
+    Path(Bool, fitsWord(value), ((value as u32) as u64 == value)) by bv_decide
+
+pub def writeWord(data : &mut Bytes, value : u64) : Bool ! State {
+    if fitsWord(value) { putU32LE(data, 0, value as u32) }
+    else { false }
+}

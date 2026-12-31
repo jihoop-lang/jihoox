@@ -142,10 +142,12 @@ Core가 같은 결과를 내는지 확인합니다.
 ## Jihoox 안에서 증명 다시 검사하기
 
 [소스에서 빌드한 이미지](boot.md)에는 `/bin/jproof`가 들어 있습니다.
-새 게스트에서 프레임 정리 네 개를 검사한 뒤 검증 조건과 최적화 전
+새 게스트에서 [아카이브 정리](files.md#아카이브-형식) 두 개와 프레임 정리
+네 개를 검사한 뒤 프레임 할당기의 검증 조건과 최적화 전
 UEFI Core를 내보내 대조하세요. 출력 파일은 모두 새 경로에 만드세요.
 
 ```text
+:prove /src/fs/words.jihoop -> words
 :prove /src/memory/frames.jhp -> frames
 :run /bin/jihoop -- check --offline --lib --target uefi -O0 --vc-proof /frames.jvc /src/memory/frames.jhp
 :run /bin/jihoop -- check --offline --lib --target uefi -O0 --vc-core /frames.jvir /src/memory/frames.jhp

@@ -273,6 +273,14 @@ COM1에서 `:run /examples/directory.jhp`를 실행하면 게스트 내 컴파�
 바이트 순서로 구성됩니다. 모든 정수는 리틀 엔디언 부호 없는 32비트
 값입니다. 패딩이나 끝을 표시하는 문자는 없습니다.
 
+커널과 호스트 패커는 같은 [워드 연산 모듈](../../src/fs/words.jihoop)을
+가져옵니다. 커널은 매핑한 이미지를 읽기 전용 `&Bytes`로 빌려주므로
+정렬되지 않은 위치에서도 복사 없이 읽습니다. 읽을 바이트가 부족하면
+유효한 워드의 범위 밖인 `-1`을 반환합니다. 패커는 쓸 수 있는 4바이트를
+빌려주고, 변환할 때 비트가 사라지는 값은 거부합니다. 두 정리는
+각 정수 범위의 성질을 증명합니다. 호스트 테스트로 바이트 순서와 쓰기 실패 시
+모든 바이트가 그대로 유지되는지도 확인합니다.
+
 절대 경로는 4095바이트까지, 각 경로 구성 요소는 255바이트까지 허용합니다.
 NUL, 빈 구성 요소, `.`, `..`, 중복 이름, 파일과 디렉터리 간 이름 충돌,
 잘린 레코드나 마지막 레코드 뒤에 남는 바이트가 있으면 마운트에 실패합니다.
@@ -283,9 +291,13 @@ Jihoop은 이 함수가 허용한 바이트 범위가 상한을 넘지 않고 �
 일치함을 증명합니다. 메모리 매핑과 소유권은 호출하는 쪽에서 관리합니다.
 
 저장소 루트에서 호스트 검사를 실행합니다.
+증명 테스트에는 `PATH`에 있는 `jproof`나 `JPROOF`로 지정한 검사기가 필요합니다.
 
 ```sh
 jihoop check --target uefi --lib --explain src/fs/bounds.jhp
+jihoop check --offline --target uefi --lib --static-safety src/fs/archive.jhp
+jihoop test --offline -O3 fs/words fs/count fs/archive fs/pack
+jihoop test --offline memory_proof/archive_word
 jihoop test fs/guest fs/compiler fs/exec fs/inherit fs/duplicate fs/poll
 jihoop test --offline -O3 fs replace catalog
 ```

@@ -16,6 +16,7 @@ Jihoox를 부팅한 뒤 `jihoox>`에 다음 명령을 입력합니다.
 :run /examples/jobs.jihoop
 :test /examples/jxinfo
 :prove /examples/jxinfo/tests/main.jihoop -> grant
+:prove /src/fs/words.jihoop -> words
 :debug /examples/welcome.jihoop -> welcome
 :where welcome
 ```
@@ -24,6 +25,9 @@ Jihoox를 부팅한 뒤 `jihoox>`에 다음 명령을 입력합니다.
   증명을 검사합니다. [작업 예제](../../root/examples/jobs.jihoop)는 실제로
   받은 권한과 자식 이미지의 요청을 읽고 출력, 종료 코드, 시간 경과를 확인합니다.
   부모에게 없는 스레드 서비스를 요구하는 두 번째 자식은 커널이 거부합니다.
+- 호스트 패커와 UEFI 커널은 [부팅 아카이브](files.md#아카이브-형식)를 다룰 때
+  검사된 리틀 엔디언 연산을 함께 사용합니다. 커널은 원본 바이트를 읽기
+  전용으로 빌려서 복사 없이 읽습니다.
 - `std.checked.jihoox`는 이미지가 요청한 권한과 실행 중인 프로세스가 받은
   권한을 `Option`으로 제공합니다. `canLaunch`는 부모에게 파일과 작업 권한이
   있는지, 자식의 요청이 부모 권한의 부분집합인지 확인합니다. 커널은 실행할

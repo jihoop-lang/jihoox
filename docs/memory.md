@@ -135,10 +135,12 @@ and the full [address-space layout](kernel.md) are separate runtime checks.
 ## Replay inside Jihoox
 
 A [source build](boot.md) includes `/bin/jproof`. In a fresh guest, check
-the four frame theorems, then export and compare the verification
+the two [archive word theorems](files.md#archive-format) and the four
+frame theorems, then export and compare the frame allocator's verification
 conditions and unoptimized UEFI Core. Use fresh paths for all outputs.
 
 ```text
+:prove /src/fs/words.jihoop -> words
 :prove /src/memory/frames.jhp -> frames
 :run /bin/jihoop -- check --offline --lib --target uefi -O0 --vc-proof /frames.jvc /src/memory/frames.jhp
 :run /bin/jihoop -- check --offline --lib --target uefi -O0 --vc-core /frames.jvir /src/memory/frames.jhp

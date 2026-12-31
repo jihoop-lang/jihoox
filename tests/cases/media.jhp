@@ -164,7 +164,11 @@ pub fn test_system_cache(ctx: *Context) {
     write(ctx, "inputs/src/main.jhp", `import "../lib/value.jhp" { status }
 fn efi_main(image: *u8, table: *u8) -> u64 = status()`)
     write(ctx, "inputs/lib/value.jhp", "pub fn status() -> u64 = 41u64")
-    write(ctx, "inputs/src/client/edit.jhp", "fn main() -> i64 = 1")
+    write(ctx, "inputs/src/client/edit.jhp", `import "status.jihoop" { code }
+fn main() -> i64 = code() as i64`)
+    mkdir(ctx, "inputs/lib/std/omega")
+    write(ctx, "inputs/lib/std/omega/prelude.jhp", "")
+    write(ctx, "inputs/src/client/status.jihoop", "pub def code() : u64 = 1u64")
     write(ctx, "inputs/src/client/shell.jhp", "fn main() -> i64 = 2")
     let first = programs(ctx, "a", 0)
     mkdir(ctx, "root")
@@ -173,7 +177,7 @@ fn efi_main(image: *u8, table: *u8) -> u64 = status()`)
     replace_file(ctx, "inputs/lib/value.jhp", "pub fn status() -> u64 = 42u64")
     let changed = programs(ctx, "c", 0)
     expect(first[0] != changed[0] && first[1] == changed[1] && first[2] == changed[2])
-    replace_file(ctx, "inputs/src/client/edit.jhp", "fn main() -> i64 = 3")
+    replace_file(ctx, "inputs/src/client/status.jihoop", "pub def code() : u64 = 3u64")
     let edited = programs(ctx, "d", 0)
     expect(edited[0] == changed[0] && edited[1] != changed[1] && edited[2] == changed[2])
     ctx.opt = if ctx.opt == "-O0" { "-O3" } else { "-O0" }

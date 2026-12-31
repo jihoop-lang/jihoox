@@ -15,6 +15,7 @@ then enter these commands at `jihoox>`.
 :run /examples/jobs.jihoop
 :test /examples/jxinfo
 :prove /examples/jxinfo/tests/main.jihoop -> grant
+:prove /src/fs/words.jihoop -> words
 :debug /examples/welcome.jihoop -> welcome
 :where welcome
 ```
@@ -24,6 +25,9 @@ then enter these commands at `jihoox>`.
   checks a child image, captures its output and exit status, and verifies
   that the monotonic clock advances.
   The kernel denies a second child that requests the missing threads service.
+- The [boot archive](files.md#archive-format) uses checked little-endian
+  operations from both the host packer and the UEFI kernel. A read-only
+  borrow lets the kernel inspect the original bytes without a copy.
 - Use `std.checked.jihoox` to inspect requested and live grants as optional
   values. `canLaunch` requires files and tasks in the parent and checks that
   the child requests a subset. The kernel checks the grant again at launch.

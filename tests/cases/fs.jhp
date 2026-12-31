@@ -9,6 +9,7 @@ import libjihoop.numbers as linux
 import libjihoop.poll { poll_fd, poll_events, POLLIN, POLLOUT, POLLNVAL }
 import libjihoop.jihoox as jx
 import "../../src/fs/archive.jhp" as archive
+import "../../src/fs/words.jihoop" as words
 import "../../src/fs/bounds.jhp" { bounded_end }
 import "../../src/memory/layout.jhp" { PAGE_SIZE }
 import "../../src/fs/ramfs.jhp" as fs
@@ -100,6 +101,50 @@ pub fn test_limits() {
     expect_equal(bounded_end(-1, last, last), -1)
     expect_equal(bounded_end(0, -1, last), -1)
     expect_equal(bounded_end(last, 0, -9223372036854775808), -1)
+}
+
+// Exercise both sides of the checked word interface at an unaligned
+// offset. Every rejected write must leave the whole buffer intact.
+pub fn test_words() {
+    for value in [0, 1, 0x12345678, 0x7fffffff, 0x80000000, 0xffffffff] {
+        var bytes = zeroed([6]u8)
+        for i in 0..bytes.len { bytes[i] = 0xa5 }
+        for end in 1..5 {
+            expect(!words.writeWord(bytes[1..end], value as u64))
+            expect_equal(str(bytes[..]), "\xa5\xa5\xa5\xa5\xa5\xa5")
+            expect_equal(words.readWord(bytes[..end], 1) as i64, -1)
+        }
+        expect(words.writeWord(bytes[1..5], value as u64))
+        expect_equal(bytes[0], 0xa5 as u8)
+        expect_equal(bytes[5], 0xa5 as u8)
+        for i in 0..4 { expect_equal(bytes[i + 1], (value >> (8 * i)) as u8) }
+        let borrowed: []u8 = bytes[..5]
+        expect_equal(words.readWord(borrowed, 1) as i64, value)
+        expect_equal(words.readWord(borrowed, -1 as u64) as i64, -1)
+    }
+    var data = zeroed([4]u8)
+    for i in 0..data.len { data[i] = 0xa5 }
+    for value in [-1, 0x100000000, 0x7fffffffffffffff] {
+        expect(!words.writeWord(data[..], value as u64))
+        expect_equal(str(data[..]), "\xa5\xa5\xa5\xa5")
+    }
+}
+
+fn count_entry(count: *i64, path: str, payload: *u8, size: i64) -> bool {
+    *count += 1
+    true
+}
+
+// The second record cannot fit. Reject before handing out the first.
+pub fn test_count(ctx: *Context) {
+    let image = clone(u8, ctx.mem, "JXFS\x01\0\0\0\x02\0\0\0\x02\0\0\0\0\0\0\0/x")
+    var seen = 0
+    expect(!archive.unpack(i64, image.data, image.len, &seen, count_entry))
+    expect_equal(seen, 0)
+    if image.len < 12 { fail("missing archive header") }
+    image[8] = 1
+    expect(archive.unpack(i64, image.data, image.len, &seen, count_entry))
+    expect_equal(seen, 1)
 }
 
 // Reject partial archives, extra bytes, aliases, duplicate files and prefix conflicts.

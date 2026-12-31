@@ -314,6 +314,8 @@ fn checked_prompt(ctx: *Context, vm: *Session) -> bool {
 fn frame_proof(ctx: *Context, vm: *Session) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
     if !serial(ctx, vm, [
+            [":prove /src/fs/words.jihoop -> words\r",
+                "checked cubical theorems: 2\nmatched expected cubical goals\njihoox> "],
             [":prove /src/memory/frames.jhp -> frames\r",
                 "checked cubical theorems: 4\nmatched expected cubical goals\njihoox> "],
             [":run /bin/jihoop -- check --offline --lib --target uefi -O0 --vc-proof /frames.jvc /src/memory/frames.jhp\r",

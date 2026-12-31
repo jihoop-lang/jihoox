@@ -2,7 +2,7 @@
 // regular files in byte order and skips symlinks, so host traversal order
 // and timestamps never affect the result.
 import std.build { Context, files, mkdir, read, replace_file, write }
-import std.arena { Buffer, buffer, push }
+import std.arena { Buffer, buffer }
 import std.path as path
 import std.string { append, from_c, to_c, view }
 import std.text { starts_with }
@@ -12,9 +12,12 @@ import libjihoop.jx as jx
 import "inbox.jhp" as inbox
 import "../project.jhp" as config
 import "../src/fs/archive.jhp" as archive
+import "../src/fs/words.jihoop" { writeWord }
 
 fn word(out: *Buffer, value: i64) {
-    for i in 0..4 { push(out, value >> (8 * i)) }
+    var bytes = zeroed([4]u8)
+    if !writeWord(bytes[..], value as u64) { fatal("Jihoox archive word exceeds u32") }
+    append(out, bytes[..])
 }
 
 fn entry(out: *Buffer, path: str, contents: str) {

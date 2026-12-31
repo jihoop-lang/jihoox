@@ -270,6 +270,14 @@ the version number and file count. Each record contains the path length,
 file length, path bytes and file bytes, in that order. Every integer is an
 unsigned 32-bit little-endian word. There is no padding or terminator.
 
+The kernel and the host packer import the same
+[checked word operations](../src/fs/words.jihoop). The kernel lends the mapped image
+as `&Bytes` for unaligned reads. A short read becomes `-1`, outside the
+range of all valid words. The packer lends four writable bytes and
+rejects values that would lose bits. Two scalar proofs establish these
+range properties. The host tests also check byte order and that a failed
+write leaves all bytes unchanged.
+
 Paths are absolute, with at most 4095 bytes and 255 bytes per component.
 The mount rejects NUL, empty components, `.`, `..`, duplicate names, file
 and directory conflicts, incomplete records and trailing bytes.
@@ -280,9 +288,13 @@ accepted byte ranges fit their limit and have exactly the requested
 length. The caller remains responsible for memory mappings and ownership.
 
 Run the host checks from the repository root.
+The proof case needs `jproof` on `PATH` or the path to the checker in `JPROOF`.
 
 ```sh
 jihoop check --target uefi --lib --explain src/fs/bounds.jhp
+jihoop check --offline --target uefi --lib --static-safety src/fs/archive.jhp
+jihoop test --offline -O3 fs/words fs/count fs/archive fs/pack
+jihoop test --offline memory_proof/archive_word
 jihoop test fs/guest fs/compiler fs/exec fs/inherit fs/duplicate fs/poll
 jihoop test --offline -O3 fs replace catalog
 ```
