@@ -331,6 +331,25 @@ fn frame_proof(ctx: *Context, vm: *Session) -> bool {
     send(ctx, vm, "y\r")
 }
 
+fn sdk(ctx: *Context, vm: *Session) -> bool {
+    if !await_text(ctx, vm, "jihoox> ") { return false }
+    if !serial(ctx, vm, [
+            ["import jihoox.version as sdk\r", "Defined.\njihoox> "],
+            ["sdk.ABI\r", "\n1\njihoox> "],
+            [":edit sdk-demo.jhp\r", "Ctrl+S save"],
+            ["import jihoox.version { ABI }\rfn main() { println(\"Jihoox SDK ABI\", ABI) }\x13", "Saved in RAM."],
+            ["\x1b", "jihoox> "],
+            [":debug sdk-demo.jhp -> sdk-demo\r", "Debug build complete."],
+            [":run sdk-demo\r", "Jihoox SDK ABI 1\njihoox> "],
+            [":shutdown\r", "[y/N] "]]) { return false }
+    send(ctx, vm, "y\r")
+}
+
+// Import an installed module in the prompt and build a fresh application.
+pub fn test_sdk(ctx: *Context) {
+    boot(ctx, media.Ps2, Sdk)
+}
+
 fn project(ctx: *Context, vm: *Session) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
     if !serial(ctx, vm, [
@@ -432,7 +451,7 @@ fn editor(ctx: *Context, vm: *Session) -> bool {
 }
 
 type Script = Keyboard | Summary | Jobs | Debug | Checked | FrameProof | Project | Files | Editor | Korean | Isolation | Shell | Save | Restore | Recover |
-    Offline | Foreign | Virgl | Acceleration | NoVirgl | AmdDrm | Shutdown | RecoveryShutdown
+    Offline | Foreign | Virgl | Acceleration | NoVirgl | AmdDrm | Shutdown | RecoveryShutdown | Sdk
 
 const NVME_MOUNT: str = "[ok] NVMe workspace mounted at /work"
 
@@ -555,6 +574,7 @@ fn replay(ctx: *Context, devices: media.Devices, script: Script, serial: str, vi
     os_close(cmd.stdout)
     let passed = if uses_workspace(script) { persistence(ctx, &vm, script) }
     else if script == Summary { summary(ctx, &vm) }
+    else if script == Sdk { sdk(ctx, &vm) }
     else if script == Shutdown { shutdown(ctx, &vm) }
     else if script == RecoveryShutdown { recovery_shutdown(ctx, &vm) }
     else if script == Virgl || script == Acceleration || script == NoVirgl || script == AmdDrm {
