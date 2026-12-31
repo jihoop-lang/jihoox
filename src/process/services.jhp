@@ -1,5 +1,6 @@
 import libjihoop.jihoox as jx
 import "../api/shell.jhp" as shell
+import "../sdk/inventory.jhp" as machine
 import "../api/replace.jhp" as replace
 import "../api/catalog.jhp" as catalog
 import "../api/screen.jhp" as screen
@@ -34,6 +35,7 @@ pub fn required(nr: i64, console: bool, timeout: i64) -> i64 {
     // Poll checks the table of requested streams separately.
     if nr == jx.NR_POLL { return if timeout > 0 { jx.CLOCK } else { 0 } }
     if nr == jx.NR_REDIRECT { return stream(console) }
+    if nr == machine.NR { return jx.CONSOLE }
     if nr == shell.NR_SHELL { return jx.CONSOLE | jx.FILES }
     if nr == screen.NR_SCREEN || nr == transcript.NR_CONSOLE { return jx.CONSOLE }
     if nr >= jx.NR_JOBS && nr <= jx.NR_JOB_TEST { return jx.SERVICES }

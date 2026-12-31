@@ -1,0 +1,20 @@
+// Copy a fixed, checked snapshot into the caller's address space. Building
+// it never probes a device, reads a file or dereferences a user address.
+import "../process/request.jhp" { Memory, mapped }
+import "../sdk/inventory.jhp" as api
+import std.bytes { copy_into }
+
+pub fn label(value: str) -> api.Text {
+    var field = zeroed(api.Text)
+    if value.len > field.bytes.len { return field }
+    for c in value { if c < 32 || c > 126 { return field } }
+    if copy_into(field.bytes[..], value) { field.len = value.len }
+    field
+}
+
+pub fn deliver(mem: Memory, version: i64, dest: i64, bytes: i64, data: *api.Info) -> i64 {
+    if version != api.VERSION || bytes != size_of(api.Info) { return -22 }
+    if !mapped(mem, dest, bytes, 8, true) { return -14 }
+    *(dest as *api.Info) = *data
+    0
+}

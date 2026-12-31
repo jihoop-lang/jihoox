@@ -1,0 +1,46 @@
+// Jihoox services for ordinary Jihoop programs. Import this module with
+// `import jihoox`. The workspace supplies it when a submission uses it.
+import std.io { put }
+import "inventory.jhp" as abi
+import "summary.jhp" as summary
+import "terminal.jhp" as terminal
+pub import "version.jhp" { ABI }
+pub import "inventory.jhp" { Info, Text, text }
+pub import "adapter.jhp" { Adapter, model, pci_id }
+pub import "terminal.jhp" { clear }
+
+// The snapshot owns its strings and adapters. A missing console grant
+// sets error to -13. With no clock grant, seconds is -1.
+pub fn info() -> Info {
+    var result = zeroed(Info)
+    let status = syscall(abi.NR, abi.VERSION, &result, size_of(Info))
+    result.error = status
+    result
+}
+
+fn show(plain: bool) {
+    var x = info()
+    if x.error != 0 { put(2, "Cannot read Jihoox system information.\n"); return }
+    let count = x.count
+    if count < 0 || count > x.cards.len { put(2, "Invalid Jihoox display count.\n"); return }
+    var data = summary.Info {
+        version: text(&x.version), mode: text(&x.mode), opt: text(&x.opt),
+        product: text(&x.product), board: text(&x.board), cpu: text(&x.cpu),
+        seconds: x.seconds, online: x.online, cards: x.cards[..count],
+        renderer: text(&x.renderer), width: x.width, height: x.height,
+        installed_mib: x.installed_mib, total: x.total_pages, available: x.free_pages,
+        input: text(&x.input), storage: text(&x.storage)
+    }
+    let width = terminal.width()
+    if plain || width <= 0 {
+        summary.render(&data, width, plain, fn(s, style) => print(s))
+    } else {
+        summary.render(&data, width, false, fn(s, style) => terminal.styled(s, style))
+    }
+}
+
+// Show the system summary, using the foreground console's colors.
+pub fn fetch() { show(false) }
+
+// Write the same fields to standard output without colors or a logo.
+pub fn fetch_plain() { show(true) }

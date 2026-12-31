@@ -197,6 +197,7 @@ fn service(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, core: i
     if nr == jx.NR_EXIT_GROUP { stop_process(p, f.rdi & 255, 0); return 0 }
     if nr == jx.NR_EXIT { exit_thread(k, p, t, f.rdi); return 0 }
     if nr == jx.NR_GETTID { return t.tid }
+    if !p.legacy && nr == machine_api.NR { return machine_info(k, p, f) }
     if !p.legacy && nr == shell.NR_SHELL { return shell_call(k, p, t, f, retry) }
     if !p.legacy && (nr == screen_api.NR_SCREEN || nr == NR_CONSOLE) {
         if p.pid != k.foreground || !user.attached(p) { return -13 }

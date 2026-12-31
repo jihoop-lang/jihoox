@@ -103,29 +103,6 @@ fn project_command(k: *Kernel, command: str, path: str) {
     else if command == ":build" { styled(&k.log, "Build complete.\n", fb.OKAY) }
 }
 
-// Read the inventory captured at boot and the live counters. This
-// command never probes devices, starts the compiler or syncs a disk.
-fn fetch_info(k: *Kernel, w: *Workspace, plain: bool) {
-    let log = &k.log
-    let screen = fb.surface(&log.console)
-    let storage = if k.storage.phase == block.Online {
-        if k.storage.mode == NvmeDisk { "NVMe /work" } else { "VirtIO /work" }
-    } else if k.storage.mode == RamOnly { "RAM only" } else { "RAM only (disk offline)" }
-    var info = fetch.Info {
-        version: k.boot_version, mode: k.boot_mode, opt: k.boot_opt,
-        product: smbios.product(&k.inventory), board: smbios.board(&k.inventory), cpu: smbios.processor(&k.inventory),
-        seconds: k.ticks / pic.HZ, online: k.machine.count,
-        cards: gpu.adapters(&k.graphics), renderer: gpu.renderer(&k.graphics, &log.console),
-        width: screen.width as i64, height: screen.height as i64,
-        installed_mib: k.inventory.installed_mib, total: k.pages.total, available: k.pages.available,
-        input: if xhci.online(k.usb) { "USB keyboard" } else if w.ps2 { "PS/2 keyboard" } else { "COM1" },
-        storage,
-    }
-    fb.begin_batch(&log.console)
-    defer fb.end_batch(&log.console)
-    fetch.render(&info, fb.width(&log.console), plain, fn(text, style) => styled(log, text, style))
-}
-
 fn system_info(k: *Kernel, w: *Workspace) {
     let log = &k.log
     fb.overview(&log.console, &k.info)
@@ -171,11 +148,6 @@ fn command(k: *Kernel, w: *Workspace, cmd: commands.Command) {
         let language = if cmd.arg == "ko" { "--ko" } else { "--en" }
         let status = run(k, ["/bin/jihoop", "repl", "--checked", language])
         if status != 0 { report_exit(k, status) }
-        return
-    }
-    if name == ":fetch" {
-        if cmd.arg == "" || cmd.arg == "plain" { fetch_info(k, w, cmd.arg == "plain") }
-        else { problem(log, "Use :fetch or :fetch plain.\n") }
         return
     }
     if name == ":gpu" {

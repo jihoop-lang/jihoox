@@ -1,9 +1,9 @@
 // A single, heap-free snapshot for the framebuffer and COM1. Only the
 // framebuffer consumes styles, so the serial stream stays printable.
 import std.bytes { IntBuffer, format_int_text as decimal, copy_into }
-import "../api/styles.jhp" { PLAIN, RUN, OKAY, MUTED, GHOST, VALUE, ERROR }
-import "../drivers/adapter.jhp" { Adapter, model, pci_id }
-import "command.jhp" { left, trim }
+import "styles.jhp" { PLAIN, RUN, OKAY, MUTED, GHOST, VALUE, ERROR }
+import "adapter.jhp" { Adapter, model, pci_id }
+import std.text { trim }
 
 pub struct Info {
     version: str, mode: str, opt: str
@@ -88,7 +88,7 @@ fn field(p: *Layout, label: str, parts: []str, comptime emit: fn(str, u8)) {
         if take < 1 || take > rest.len { return }
         emit(trim(rest[..take]), if label == "" && !p.plain { OKAY } else { PLAIN })
         emit("\n", PLAIN)
-        rest = left(rest[take..])
+        rest = trim(rest[take..])
         first = false
     }
 }
@@ -148,7 +148,7 @@ pub fn render(info: *Info, columns: i64, plain: bool, comptime emit: fn(str, u8)
     let opt = token(info.opt)
     field(p, "Boot", ["UEFI", if mode != "" { " / " } else { "" }, mode, if opt != "" { " / " } else { "" }, opt], emit)
     field(p, "Shell", ["Jihoop REPL"], emit)
-    uptime(p, info.seconds, emit)
+    if info.seconds >= 0 { uptime(p, info.seconds, emit) }
     field(p, "CPU", [decimal(&a, info.online), " online", if info.cpu == "" { "" } else { " / " }, info.cpu], emit)
     for card in info.cards { graphics(p, card, emit) }
     if info.width > 0 && info.height > 0 {

@@ -9,24 +9,7 @@ import "../ui/line.jhp" as line
 import "../ui/syntax.jhp" as syntax
 pub import "../api/styles.jhp" { PLAIN, OKAY, RUN, ERROR, MUTED, VALUE, GHOST, MATCH }
 
-pub fn width() -> i64 {
-    let cols = syscall(api.NR_CONSOLE, api.WIDTH)
-    if cols > 0 { cols } else { 0 }
-}
-
-pub fn partial() -> bool { syscall(api.NR_CONSOLE, api.PARTIAL) == 1 }
-pub fn clear() { syscall(api.NR_CONSOLE, api.CLEAR); }
-
-pub fn styled(text: str, style: u8) {
-    var data = zeroed([api.LIMIT]u8)
-    var at = 0
-    while at >= 0 && at < text.len {
-        let end = if text.len - at > data.len { at + data.len } else { text.len }
-        if end <= at || end > text.len || !copy_into(data[..], text[at..end]) ||
-            syscall(api.NR_CONSOLE, api.STYLED, &data[0], end - at, style as i64) != 0 { return }
-        at = end
-    }
-}
+pub import "../sdk/terminal.jhp" { width, partial, clear, styled }
 
 fn hint(l: *line.Line, history: *line.History) -> str {
     if line.composing(l) { return line.KOREAN_HINT }

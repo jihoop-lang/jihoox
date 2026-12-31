@@ -1,0 +1,10 @@
+// One style byte per display column. These numbers are also part of the
+// JX64 screen protocol. The framebuffer driver owns the actual colors.
+pub const PLAIN: u8 = 0
+pub const OKAY: u8 = 1
+pub const RUN: u8 = 2
+pub const ERROR: u8 = 3
+pub const MUTED: u8 = 4
+pub const VALUE: u8 = 5
+pub const GHOST: u8 = 6
+pub const MATCH: u8 = 7

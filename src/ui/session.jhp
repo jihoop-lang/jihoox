@@ -81,6 +81,7 @@ pub fn lookup(s: *Session, code: str, name: str) -> str {
 fn prefix(s: *Session, scope: *bindings.Scope) -> i64 {
     var start = 0
     if scope.kernel { start = emit(s, start, ["import libjihoop.kernel\n"]) }
+    if scope.jihoox { start = emit(s, start, ["import jihoox\n"]) }
     if start < 0 || start > s.joined.len { return -1 }
     let n = repl.prepare(s.joined[start..], saved(s), "", false)
     if n < 0 { return -1 }

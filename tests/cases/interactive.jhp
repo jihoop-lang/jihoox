@@ -600,6 +600,10 @@ fn summary(ctx: *Context, vm: *Session) -> bool {
         !serial(ctx, vm, [[":fetch bad\r", "Use :fetch or :fetch plain.\njihoox> "],
             [":fe\t\r", "### ### ### ### ### ### ###\njihoox> "]]) { return false }
     if !contains(vm.log, "######") || !serial(ctx, vm, [
+            ["jihoox.info().online\r", "\n2\njihoox> "],
+            ["jihoox.fet\t", "fetch"],
+            ["\x03", "jihoox> "],
+            ["jihoox.fetch_plain()\r", "Storage   RAM only\njihoox> "],
             [":mv /boot/version -> /tmp/release\r", "Moved.\njihoox> "],
             [":mv /boot/mode -> /tmp/mode\r", "Moved.\njihoox> "]]) { return false }
     let first = vm.log.len

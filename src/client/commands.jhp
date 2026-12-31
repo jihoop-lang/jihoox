@@ -3,6 +3,7 @@
 import std.bytes { IntBuffer, format_int_text }
 import std.arena { Arena, alloc_one }
 import std.repl as repl
+import std.text { contains }
 import std.slice { clone }
 import "../ui/session.jhp" as session
 import "../ui/line.jhp" as line
@@ -186,6 +187,14 @@ fn kernel_available(files: *completion.Lookup, s: *session.Session) -> bool {
     !declared(files, s, "", "kernel") || bindings.imported(session.saved(s))
 }
 
+// Load the SDK only for code which references it. A user's explicit
+// import, local declaration or live job retains its original meaning.
+fn needs_sdk(s: *session.Session, code: str) -> bool {
+    let saved = session.saved(s)
+    (contains(code, "jihoox") && bindings.mentions(code, "jihoox")) ||
+        (contains(saved, "jihoox") && bindings.mentions(saved, "jihoox"))
+}
+
 pub struct Submission { source: str, error: str, expression: bool }
 
 fn reject(message: str) -> Submission { Submission { source: "", error: message, expression: false } }
@@ -209,9 +218,12 @@ pub fn prepare(mem: *Arena, s: *session.Session, text: str, loaded: bool, live: 
     }
     let global = loaded || (!s.type_only && name.len == 0 && bindings.declaration(text, single))
     if global && scope.kernel && declared(files, s, text, "kernel") { scope.kernel = false }
+    scope.jihoox = name != "jihoox" && needs_sdk(s, text) &&
+        !declared(files, s, if global { text } else { "" }, "jihoox")
     for i, job in live {
         if job.len == 0 || i >= scope.jobs.len || !bindings.identifier(job) { continue }
         if name == job { return reject(conflict) }
+        if job == "jihoox" { scope.jihoox = false }
         if !global && (!scope.kernel || !bindings.mentions(text, job)) { continue }
         if declared(files, s, "", job) { continue }
         if global {
@@ -251,8 +263,10 @@ pub fn complete_with(mem: *Arena, library: str, s: *session.Session, l: *line.Li
     var scope = zeroed(bindings.Scope)
     scope.kernel = kernel_available(files, s)
     let draft = if session.editing(s) { session.draft(s) } else { part }
+    scope.jihoox = (needs_sdk(s, draft) || contains(part, "jih")) && !declared(files, s, "", "jihoox")
     if scope.kernel && !bindings.declaration(draft, false) {
         for i, name in m.live {
+            if name == "jihoox" { scope.jihoox = false }
             if bindings.identifier(name) && !declared(files, s, "", name) { scope.jobs[i] = name }
         }
     }

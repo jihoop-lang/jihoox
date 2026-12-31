@@ -764,3 +764,28 @@ pub fn test_job_imports(ctx: *Context) {
     expect_equal(m.hint, "build()")
     expect_equal(session.saved(&s), "import \"내 프로젝트/도구.jhp\" *\n")
 }
+
+// The implicit SDK is scoped to evaluations that need it. Explicit
+// imports, saved functions and user bindings must keep their own meanings.
+pub fn test_sdk(ctx: *Context) {
+    var s = zeroed(session.Session)
+    let empty = zeroed([]str)
+    let plain = "import libjihoop.kernel\n"
+    let implicit = "import libjihoop.kernel\nimport jihoox\n"
+    let read = submit(ctx, &s, "jihoox.info().online", empty)
+    expect(read.expression && !session.commit(&s))
+    expect_equal(read.source, format(ctx.mem, f"{implicit}jihoox.info().online"))
+    expect_equal(submit(ctx, &s, "6 * 7", empty).source, format(ctx.mem, f"{plain}6 * 7"))
+    expect_equal(submit(ctx, &s, "let jihoox = 6", empty).source, format(ctx.mem, f"{plain}const jihoox = 6"))
+    expect(session.commit(&s))
+    expect_equal(submit(ctx, &s, "jihoox * 7", empty).source, format(ctx.mem, f"{plain}const jihoox = 6\n;\njihoox * 7"))
+    session.reset(&s)
+    let definition = "fn cpus() = jihoox.info().online"
+    expect_equal(submit(ctx, &s, definition, empty).source, format(ctx.mem, f"{implicit}{definition}"))
+    expect(session.commit(&s))
+    expect_equal(submit(ctx, &s, "cpus()", empty).source, format(ctx.mem, f"{implicit}{definition}\n;\ncpus()"))
+    session.reset(&s)
+    expect_equal(submit(ctx, &s, "import jihoox", empty).source, format(ctx.mem, f"{plain}import jihoox"))
+    expect(session.commit(&s))
+    expect_equal(submit(ctx, &s, "jihoox.fetch()", empty).source, format(ctx.mem, f"{implicit};\njihoox.fetch()"))
+}

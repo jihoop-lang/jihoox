@@ -7,6 +7,7 @@ pub import "../api/shell.jhp" { SLOTS as JOB_SLOTS }
 
 pub struct Scope {
     kernel: bool
+    jihoox: bool
     jobs: [JOB_SLOTS]str
     bind: str
     list: bool
