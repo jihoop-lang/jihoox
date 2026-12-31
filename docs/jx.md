@@ -136,7 +136,7 @@ lowercase name at most once, without spaces or empty entries.
 | `0x02` | `files` | File and directory access |
 | `0x04` | `clock` | Clock queries and timed waits |
 | `0x08` | `threads` | Worker threads and synchronization |
-| `0x10` | `tasks` | Starting, waiting for and stopping child processes |
+| `0x10` | `tasks` | Starting, waiting for and stopping child processes, [direct parent and child messages](link.md) |
 
 The [service checks](../src/process/services.jhp) use the actual stream.
 Writing to standard output needs `console` when it goes to the terminal

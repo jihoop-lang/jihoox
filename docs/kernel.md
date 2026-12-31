@@ -193,6 +193,7 @@ each attempt, including retries after a wait. A missing service returns
 | `std.time` | `clock` returns nanoseconds. CPU 0 advances time at 100 Hz. Realtime starts with a [UEFI sample](../src/boot/clock.jhp) or returns `-61` if unavailable. Positive waits round up to whole ticks. |
 | `std.thread` | A worker supplies a stack and a thread ID word. Exit clears the word and wakes a waiter. The current CPU and CPU count are direct results. |
 | `std.process`, `std.task` | `spawn(&Start)` borrows a path, typed arguments, working directory and streams. `wait(job, &Exit, ms)` returns 1 on collection or 0 while running. A negative timeout waits indefinitely. Cancellation takes a job and explicit force and group options. |
+| [`jihoox.link`](link.md) | A parent opens a link by sending to its direct child. Each direction holds one packet of up to 64 KiB. |
 | `std.arena` and thread stacks | `reserve(bytes)` creates private, non-executable memory. [Other CPUs leave the mapping](smp.md#sharing-work-and-memory) before permissions change or pages are freed. |
 
 For compatibility the [ELF loader](../src/process/elf.jhp) also accepts
