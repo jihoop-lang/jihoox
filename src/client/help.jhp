@@ -76,7 +76,7 @@ fn help(topic: str) {
         console.styled("Edit a file\n\n", console.RUN)
         print("  :edit /examples/greet.jhp:7:11   Open a file at a line and column\n")
         print("  :edit notes.txt                  Create or edit plain text\n\n")
-        print("  Ctrl+S save    Ctrl+R save and run .jhp    Esc close\n")
+        print("  Ctrl+S save    Ctrl+R save and run .jhp or .jihoop    Esc close\n")
         print("  Ctrl+K save and check    Ctrl+T preview fix    Ctrl+O Korean input\n")
         print("  Ctrl+Z undo    Ctrl+Y redo                 Ctrl+G go to line[:column]\n")
         print("  Ctrl+F find    Ctrl+N next match           Ctrl+P previous match\n")

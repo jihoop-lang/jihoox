@@ -31,6 +31,26 @@ pub fn test_local(ctx: *Context) {
     expect_equal(completion.code(ctx.mem, "main.jhp", "printl", 6).insert, "n")
 }
 
+// Choose the grammar from the edited path. Checked imports follow the
+// guest target and the prelude supplies constructor names.
+pub fn test_checked(ctx: *Context) {
+    let lib = format(ctx.mem, f"{ctx.tmp}/")
+    let path = format(ctx.mem, f"{lib}main.jihoop")
+    mkdir(ctx, format(ctx.mem, f"{lib}std"))
+    mkdir(ctx, format(ctx.mem, f"{lib}std/omega"))
+    write(ctx, format(ctx.mem, f"{lib}std/omega/prelude.jhp"), "pub hit Result { taskTimedOut : Result }")
+    write(ctx, format(ctx.mem, f"{lib}jobs.jihoop"), "pub def fallback : u64 = 0u64")
+    write(ctx, format(ctx.mem, f"{lib}jobs.jihoox.jihoop"), "pub def read() : u64 ! {Clock, Files} { 0u64 }")
+    expect_equal(completion.code_in(ctx.mem, lib, path, "taskTim", 7).insert, "edOut")
+    expect_equal(completion.code_in(ctx.mem, lib, path, "captureT", 8).insert, "ask")
+    expect_equal(completion.code_in(ctx.mem, lib, "main.jhp", "captureT", 8).names.len, 0)
+    let call: str = "import \"jobs.jihoop\" as jobs\njobs.read("
+    expect_equal(completion.code_in(ctx.mem, lib, path, call, call.len).hint, "read() : u64 ! {Clock, Files}")
+    let primitive: str = "jxRequiredServices("
+    expect_equal(completion.code_in(ctx.mem, lib, path, primitive, primitive.len).hint,
+        "jxRequiredServices(path : String) : Option(u32) ! Files")
+}
+
 // Resolve nested public imports next to their declaring module, prefer
 // the target sibling and leave private declarations out of the choices.
 pub fn test_relative(ctx: *Context) {

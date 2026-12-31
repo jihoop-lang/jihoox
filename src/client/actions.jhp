@@ -44,7 +44,7 @@ fn run_program(p: *Panel) -> bool {
 fn check_buffer(p: *Panel) -> bool {
     let b = &p.buffer
     p.check = zeroed(Check)
-    if editor.plain(b) { p.message = "Only .jhp files can be checked."; return true }
+    if editor.plain(b) { p.message = "Only .jhp and .jihoop files can be checked."; return true }
     if !save_buffer(p) { return true }
     close_panel(p)
     println("Checking", p.path)

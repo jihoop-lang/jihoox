@@ -3,8 +3,12 @@ import "../text.jhp" as cells
 
 pub const CAPACITY = 65536
 
+pub fn checked(path: str) -> bool {
+    path.len >= 7 && path[path.len - 7..] == ".jihoop"
+}
+
 pub fn source(path: str) -> bool {
-    path.len >= 4 && path[path.len - 4..] == ".jhp"
+    checked(path) || (path.len >= 4 && path[path.len - 4..] == ".jhp")
 }
 
 pub fn editable(data: str) -> bool {

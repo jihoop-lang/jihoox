@@ -105,7 +105,7 @@ fn draw_panel(p: *Panel) {
     var status = zeroed([80]u8)
     let hint = edit_prompt.status(&p.prompt, status[..])
     let message = if p.message.len > 0 { p.message } else if hint.len > 0 { hint }
-        else if editor.plain(b) { TEXT_KEYS } else { EDIT_KEYS }
+    else if editor.plain(b) { TEXT_KEYS } else { EDIT_KEYS }
     p.coordinates = fb.width(c) >= cells.width(message) + 16
     let width = fb.width(c) - if p.coordinates { 14 } else { 0 }
     fb.field(c, 0, 0, width, message, if p.message.len + hint.len > 0 { fb.VALUE } else { fb.MUTED })
@@ -215,6 +215,7 @@ fn draw_rows(c: *fb.Console, b: *editor.Buffer, p: *Panel, com1: bool, v: editor
     var first = v.first
     let s = editor.text(b)
     let color = !com1 && !editor.plain(b)
+    let checked = document.checked(p.path)
     var state = v.state
     for row in 0..rows {
         var n = zeroed(IntBuffer)
@@ -226,7 +227,7 @@ fn draw_rows(c: *fb.Console, b: *editor.Buffer, p: *Panel, com1: bool, v: editor
             text = editor.row(s, &first, v.left, width, storage[..])
             let last = first - 1
             if color && old >= 0 && old <= last && last <= s.len {
-                syntax.styles(&state, s[old..last], v.left, colors[..])
+                syntax.styles_for(&state, s[old..last], v.left, colors[..], checked)
             }
         }
         let active = row == v.y
@@ -299,7 +300,7 @@ fn save_buffer(p: *Panel) -> bool {
     let status = file.save(p.absolute, exists, editor.original(b), editor.text(b))
     if status != 0 {
         p.message = if status == -11 { "File changed on disk. Esc closes without overwriting." }
-            else { "Cannot save. Check the directory or available RAM." }
+        else { "Cannot save. Check the directory or available RAM." }
         return false
     }
     if !exists || editor.dirty(b) {
@@ -469,7 +470,7 @@ pub fn edit(p: *Panel) -> i64 {
         } else if ch == 9 && !editor.plain(b) {
             editor_tab(p)
         } else if ch == 18 && editor.plain(b) {
-            p.message = "Only .jhp files can run. Ctrl+S saves this text."
+            p.message = "Only .jhp and .jihoop files can run. Ctrl+S saves this text."
         } else if ch == 19 || ch == 18 {
             if !save_buffer(p) || ch == 19 { continue }
             if !run_program(p) { return 1 }

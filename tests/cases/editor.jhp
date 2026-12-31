@@ -33,6 +33,21 @@ pub fn test_color(ctx: *Context) {
     expect_equal(colors[8], fb.MUTED)
 }
 
+// Keep checked effects and operations separate from ordinary identifiers.
+pub fn test_checked() {
+    expect(target.source("main.jhp") && target.source("/한글/demo.jihoop"))
+    expect(!target.source("demo.jihoop.txt") && !target.source("demo.jiho"))
+    var state = zeroed(repl.Lines)
+    var colors = zeroed([32]u8)
+    syntax.styles_for(&state, "Clock captureTask // Clock", 0, colors[..], true)
+    expect_equal(colors[0], fb.VALUE)
+    expect_equal(colors[6], fb.RUN)
+    expect_equal(colors[21], fb.MUTED)
+    syntax.styles(&state, "Clock captureTask", 0, colors[..])
+    expect_equal(colors[0], fb.PLAIN)
+    expect_equal(colors[6], fb.PLAIN)
+}
+
 // Insert indentation, split and rejoin a line, undo across a successful save.
 pub fn test_undo(ctx: *Context) {
     let b = alloc_one(ed.Buffer, ctx.mem)

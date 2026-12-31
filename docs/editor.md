@@ -36,6 +36,26 @@ Editing, undoing or redoing invalidates the suggestion. If the error is in
 another file, press **Esc** to read the compiler output. A suggested fix
 stays in the buffer until you save.
 
+## Edit checked Jihoop
+
+Open `:edit delay.jihoop` and type this program. After `sleepMill` press
+**Tab** to complete `sleepMillis`. Press **Tab** after the opening
+parenthesis to see the argument type, result and required effect.
+
+```jihoop
+def main() : Unit ! {IO, Clock} {
+    let ok = sleepMillis(2)
+    println(ok)
+}
+```
+
+**Ctrl+K** checks the program. **Ctrl+R** runs it and prints `true`.
+Removing `Clock` makes the checker identify the missing effect.
+Open `:edit /examples/jobs.jihoop` to try [child jobs](jx.md).
+Completions include the checked prelude and public declarations from
+imported files. An import of `stats.jihoop` prefers `stats.jihoox.jihoop`
+if it exists.
+
 ## Type Hangul
 
 Press **Ctrl+O** to switch a US keyboard to two-set Korean. Type
@@ -102,7 +122,8 @@ An oversized replacement leaves both the source and history intact.
 
 Use `:edit notes.txt` to create a plain text file. **Tab** inserts a literal
 tab. **Enter** inserts a single line break. Completion, automatic indentation,
-syntax colors and **Ctrl+R** are available for `.jhp` files. The parent
+syntax colors, **Ctrl+K** and **Ctrl+R** work in `.jhp` and `.jihoop` files.
+The parent
 directory must exist. Both modes accept up to 64 KiB of printable ASCII,
 tabs, LF line breaks and UTF-8 Hangul. Supported Hangul includes modern
 syllables (`가`–`힣`) and compatibility jamo (`ㄱ`–`ㅣ`). Each takes three
