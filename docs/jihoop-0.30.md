@@ -48,13 +48,15 @@ then enter these commands at `jihoox>`.
 These are local medians on an x86-64 Linux host with an AMD EPYC 9V74 and
 a four-CPU quota. The measurements use Jihoop
 [0.29.0](https://github.com/jihoop-lang/jihoop/commit/1c7da88b01e88317ff0238e063b45fcc54102411)
-and [0.30.0](https://github.com/jihoop-lang/jihoop/commit/64edf6d6a84fe61f022870d0f7e4638437fed457)
-with their own libraries. Shared CPU time and emulation affect wall times.
+and [0.30.0](https://github.com/jihoop-lang/jihoop/commit/9b08cdcd74abe0e99cdd5ce4e2e584d19945d576)
+with each compiler built at `-O3` and using its own library. All builds
+and QEMU runs used the same logical CPU via `taskset -c 1`. CPU time sums
+user and system time from `wait4`. Host load and emulation affect wall time.
 
 ### Same kernel source
 
 Jihoop 0.29.0 cannot assemble the narrow `movzx` MMIO load in the newer
-kernel. Both compilers built [Jihoox f8932c1](https://github.com/jihoop-lang/jihoox/commit/f8932c15376ed7033781a57efbd8710e889af43c).
+kernel or import its `.jihoop` modules. Both compilers built [Jihoox f8932c1](https://github.com/jihoop-lang/jihoox/commit/f8932c15376ed7033781a57efbd8710e889af43c).
 Run each command five times, alternating compiler order.
 
 ```sh
@@ -62,27 +64,34 @@ jihoop check --offline --target uefi -O3 src/main.jhp
 jihoop build --offline --target uefi -O3 src/main.jhp -o out/benchmark.efi
 ```
 
-| Jihoop | Check | Build | Peak build RSS | EFI size |
-| --- | ---: | ---: | ---: | ---: |
-| 0.29.0 | 1.519 s | 1.442 s | 62,304 KiB | 238,080 B |
-| 0.30.0 | 1.133 s | 1.333 s | 67,016 KiB | 239,616 B |
+| Jihoop | Operation | Wall | CPU | Peak RSS | EFI size |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 0.29.0 | Check | 1.100 s | 1.098 s | 62,088 KiB | – |
+| 0.29.0 | Build | 0.987 s | 0.986 s | 62,088 KiB | 238,080 B |
+| 0.30.0 | Check | 0.629 s | 0.629 s | 57,120 KiB | – |
+| 0.30.0 | Build | 0.680 s | 0.679 s | 57,120 KiB | 239,616 B |
+
+On this source the new compiler used less CPU time and memory.
+The resulting EFI image grew by 1,536 bytes.
 
 ### Complete boot image
 
-Use [Jihoox 8456cfd](https://github.com/jihoop-lang/jihoox/commit/8456cfd51083acc212404c91d437eec7aa3708f3)
+Use [Jihoox f1635b8](https://github.com/jihoop-lang/jihoox/commit/f1635b8ee4738193dfd90c9ce0e5a21cef3a57ea)
 and Jihoop 0.30.0. Populate the [local cache](boot.md#rebuild-after-an-edit)
 once with `jihoop build --offline -O3`. Alternate three runs of each command.
-The current kernel alone took 1.423 s to build over five runs.
+Over five runs the current kernel alone took 1.315 s of wall time and
+1.047 s of CPU time. `JIHOOX_NO_CACHE` bypasses the Jihoox build cache.
+The operating system can still cache files.
 
-| Command | Wall time | Peak RSS |
-| --- | ---: | ---: |
-| `JIHOOX_NO_CACHE=1 jihoop build --offline -O3` | 12.343 s | 314,980 KiB |
-| `jihoop build --offline -O3` | 1.723 s | 36,932 KiB |
+| Command | Wall | CPU | Peak RSS |
+| --- | ---: | ---: | ---: |
+| `JIHOOX_NO_CACHE=1 jihoop build --offline -O3` | 9.054 s | 7.356 s | 252,756 KiB |
+| `jihoop build --offline -O3` | 2.471 s | 1.946 s | 33,824 KiB |
 
 All six runs produced identical SHA-256 digests for both files. The EFI
-image was 328,704 bytes and `JIHOOX.FS` was 4,460,442 bytes. Reusing five
+image was 329,216 bytes and `JIHOOX.FS` was 4,489,653 bytes. Reusing five
 executables saves compilation time when editing the files under `root/`.
-Every build still stages the sources and packs a fresh archive.
+Every build still stages the sources, compiles the greeting and packs a fresh archive.
 
 ### Boot and first expression
 
@@ -93,11 +102,15 @@ first serial message after `ExitBootServices` to `jihoox>`, then send
 
 | Jihoox | Jihoop | Handoff to prompt | First expression |
 | --- | --- | ---: | ---: |
-| f8932c1 | 0.29.0 | 0.953 s | 0.481 s |
-| f8932c1 | 0.30.0 | 0.744 s | 0.868 s |
-| 8456cfd | 0.30.0 | 0.993 s | 0.298 s |
+| f8932c1 | 0.29.0 | 1.212 s | 0.722 s |
+| f8932c1 | 0.30.0 | 1.178 s | 1.267 s |
+| f1635b8 | 0.30.0 | 0.224 s | 0.538 s |
 
-This earlier port checked the greeting at boot. Its shell sends a
-single expression directly to `jihoop eval` for checking and execution.
-Only a check-only compiler invocation can add declarations to the session.
-The older shell launches the compiler twice for an expression.
+The port checks the service grant of the staged greeting and runs it
+directly. Use `:hello` and `:files` to compile the examples inside Jihoox.
+Verification and hardware boots compile both examples and compare the
+greeting byte for byte with the host build.
+
+The older shell launches the compiler twice for an expression. The new
+shell sends a single expression directly to `jihoop eval` for checking and
+execution. Only declarations that pass a separate check enter the session.
