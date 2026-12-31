@@ -9,14 +9,14 @@ pub fn project() = Package {
 }
 
 pub fn dependencies() = [
-    git("canvas", "https://github.com/jihoop-lang/canvas.git", rev("0c36ca7689a2726157cfaa2e6231ad464c59e201")),
+    git("canvas", "https://github.com/jihoop-lang/canvas.git", rev("98ce036bf16a2f7455c65d6f98581aa9371d22e4")),
     git("compress", "https://github.com/jihoop-lang/compress.git", rev("b122a3692e4314ace9be81faef8527aef8101c72")),
     git("image", "https://github.com/jihoop-lang/image.git", rev("1bad35dd9fcd7970b434fd39c02f7eb795080276")),
     git("tui", "https://github.com/jihoop-lang/tui.git", rev("3d8487406fbf44afe04eb16ef81895d182dca350")),
-    git("gui", "https://github.com/jihoop-lang/gui.git", rev("0cdeb253fe315f50076643aa1941451ddd3bba43")),
-    git("jway", "https://github.com/jihoop-lang/jway.git", rev("16d928dd5a688d680f04f787549a8df0ff7808e4")),
-    git("jsh", "https://github.com/jihoop-lang/jsh.git", rev("c27ca1a7d33316ff83a7b2e88b48b251e09ef7c2")),
-    git("jterm", "https://github.com/jihoop-lang/jterm.git", rev("f7830b75ce6d7c32f980e31ddc4d95c2a895b642")),
-    git("jem", "https://github.com/jihoop-lang/jem.git", rev("1df170a2b52cf5e79d1d44d671d0f60234c8bf80")),
-    git("jwc", "https://github.com/jihoop-lang/jwc.git", rev("cfdf4aba425c8bf579f7c2da23177dcbcff9653c")),
+    git("gui", "https://github.com/jihoop-lang/gui.git", rev("02783f0520b94286cc08e1df4e58eb129a577c14")),
+    git("jway", "https://github.com/jihoop-lang/jway.git", rev("ddf3d9760fd2911b599df07c3440cf22c696c1cf")),
+    git("jsh", "https://github.com/jihoop-lang/jsh.git", rev("48dbfc07bd9f83cd0ca34e049219414d860cafff")),
+    git("jterm", "https://github.com/jihoop-lang/jterm.git", rev("d25c3a31372259e54c07a63b289fe904a71bdbb0")),
+    git("jem", "https://github.com/jihoop-lang/jem.git", rev("a13d41c1c4b9322ba9685fc4674e73bc9d9d990b")),
+    git("jwc", "https://github.com/jihoop-lang/jwc.git", rev("c2b3db2b5373684bf99980f457f05a254fa0d910")),
 ]

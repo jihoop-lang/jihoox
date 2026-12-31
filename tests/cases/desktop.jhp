@@ -79,11 +79,16 @@ fn shells(ctx: *Context, vm: *VM) -> bool {
     if !step(ctx, vm, "jihoox.gui_ko()\r", "JWC ready. Ctrl+G opens commands.") ||
         !observe(ctx, vm, "Korean desktop", both) || !send(ctx, vm, "\x07\r") ||
         !observe(ctx, vm, "Jterm under JWC", fn(p) => both(p) && jterm(p)) ||
-        !send(ctx, vm, "import jihoox.file as fs\rfs.save(\"/tmp/터미널\", false, \"\", \"Jihoop 42\")\r:quit\r") ||
+        !send(ctx, vm, "import jihoox.file as fs\rlet six = 6\rfs.save(\"/tmp/터미널\", false, \"\", if six * 7 == 42 { \"Jihoop 42\" } else { \"wrong\" })\r:quit\r") ||
         !observe(ctx, vm, "nested REPL exited", fn(p) => both(p) && !jterm(p)) ||
         !step(ctx, vm, "\x07qq", "\n0\njihoox> ") ||
         !observe(ctx, vm, "desktop closed", text_screen) ||
         !step(ctx, vm, "jihoox.cat(\"/tmp/터미널\")\r", "\nJihoop 42\njihoox> ") { return false }
+
+    if !send(ctx, vm, "jihoox.jterm_ko()\r") || !observe(ctx, vm, "direct REPL", jterm) ||
+        !step(ctx, vm, ":quit\r", "\n0\njihoox> ") || !observe(ctx, vm, "REPL released display", text_screen) {
+        return false
+    }
 
     // In direct display mode a custom child owns a separate console too.
     send(ctx, vm, "jihoox.launch(\"/bin/jterm\", [\"--ko\", \"--no-hold\", \"--\", \"/bin/jsh\", \"--ko\"])\r") &&

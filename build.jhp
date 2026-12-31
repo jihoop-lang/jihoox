@@ -101,11 +101,11 @@ fn workspace(ctx: *Context, target: str) -> []str {
     extra
 }
 
-// Boot with an independent workspace image. Only :sync changes its contents.
+// Boot with an independent workspace image. Only jihoox.sync() changes its contents.
 pub fn studio(ctx: *Context) {
     let extra = workspace(ctx, "studio")
     work.prepare(ctx, work.IMAGE)
-    println("Use :sync to save /work to out/work.img")
+    println("Use jihoox.sync() to save /work to out/work.img")
     run(ctx, media.studio(ctx, "out/studio", work.IMAGE, extra))
 }
 
@@ -113,7 +113,7 @@ pub fn studio(ctx: *Context) {
 pub fn nvme(ctx: *Context) {
     let extra = workspace(ctx, "nvme")
     work.prepare_nvme(ctx, work.NVME)
-    println("Use :sync to save /work to out/nvme.img")
+    println("Use jihoox.sync() to save /work to out/nvme.img")
     run(ctx, media.nvme(ctx, "out/nvme", work.NVME, extra))
 }
 
