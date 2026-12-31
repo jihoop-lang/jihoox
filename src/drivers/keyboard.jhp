@@ -1,5 +1,6 @@
 import "../arch/x86_64/cpu.jhp" { in8, out8 }
 import "keys.jhp" { Keys, scan }
+import "mouse.jhp" as mouse
 
 fn send(port: i64, value: i64) -> bool {
     for i in 0..10000 {
@@ -8,31 +9,74 @@ fn send(port: i64, value: i64) -> bool {
     false
 }
 
-fn read() -> i64 {
+// An AUX reply must never serve as a keyboard acknowledgement or the
+// controller configuration. Do not wait indefinitely for a missing device.
+fn read(aux: bool) -> i64 {
     for i in 0..10000 {
-        if (in8(0x64) & 1) != 0 { return in8(0x60) as i64 }
+        let status = in8(0x64)
+        if status == 255 { break }
+        if (status & 1) == 0 { continue }
+        let byte = in8(0x60)
+        if (status & 0xc0) == 0 && ((status & 0x20) != 0) == aux { return byte as i64 }
     }
     -1
 }
 
-// Keep serial input available when no i8042 is present.
-pub fn init() -> bool {
+fn command(value: i64) -> bool {
+    for i in 0..3 {
+        if !send(0x64, 0xd4) || !send(0x60, value) { return false }
+        let reply = read(true)
+        if reply == 0xfa { return true }
+        if reply != 0xfe { return false }
+    }
+    false
+}
+
+// A standard mouse reports ID 0 after this sequence. A wheel mouse
+// switches to ID 3 or 4 with a fourth packet byte. Enable reporting last.
+fn auxiliary(p: *mouse.Pointer) -> bool {
+    if !send(0x64, 0xa9) || read(false) != 0 || !send(0x64, 0xa8) || !command(0xf6) { return false }
+    for rate in [200, 100, 80] {
+        if !command(0xf3) || !command(rate) { return false }
+    }
+    if !command(0xf2) { return false }
+    let kind = read(true)
+    if (kind != 0 && kind != 3 && kind != 4) || !command(0xf4) { return false }
+    mouse.connect(p, kind)
+    true
+}
+
+// Keep serial and USB input available when no i8042 is present.
+pub fn init(keys: *Keys) -> bool {
     if in8(0x64) == 255 || !send(0x64, 0xad) || !send(0x64, 0xa7) { return false }
     for i in 0..64 {
         if (in8(0x64) & 1) == 0 { break }
         in8(0x60);
     }
     if !send(0x64, 0x20) { return false }
-    let config = read()
+    let config = read(false)
     if config < 0 { return false }
-    // Translate scan codes and enable IRQ1. Leave the mouse offline.
-    if !send(0x64, 0x60) || !send(0x60, (config | 0x41) & 0xed) { return false }
-    send(0x64, 0xae) && send(0x60, 0xf4) && read() == 0xfa
+    // Translate keyboard scan codes and enable IRQ1. Keep IRQ12 masked,
+    // draining AUX on CPU 0 in the existing 100 Hz input worker.
+    if !send(0x64, 0x60) || !send(0x60, (config | 0x71) & 0xfd) { return false }
+    if !auxiliary(&keys.pointer) { send(0x64, 0xa7); }
+    send(0x64, 0xae) && send(0x60, 0xf4) && read(false) == 0xfa
 }
 
-pub fn interrupt(keys: *Keys) {
+fn consume(keys: *Keys) -> bool {
     let status = in8(0x64)
-    if (status & 1) == 0 { return }
+    if status == 255 || (status & 1) == 0 { return false }
     let code = in8(0x60)
-    if (status & 0xe0) == 0 { scan(keys, code) }
+    if (status & 0x20) != 0 {
+        if (status & 0xc0) == 0 { mouse.feed(&keys.pointer, code) }
+        else { mouse.reset(&keys.pointer) }
+    } else if (status & 0xc0) == 0 { scan(keys, code) }
+    true
+}
+
+pub fn interrupt(keys: *Keys) { consume(keys); }
+
+pub fn poll(keys: *Keys) {
+    if !keys.pointer.online { return }
+    for i in 0..64 { if !consume(keys) { break } }
 }

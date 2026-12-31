@@ -3,6 +3,7 @@
 import "../api/screen.jhp" as api
 import "../sdk/gfx_types.jhp" as gfx
 import "../drivers/keys.jhp" as keys
+import "../drivers/mouse.jhp" as mouse
 import "pixels.jhp" as pixels
 import std.utf8 as utf8
 import "../drivers/framebuffer.jhp" as fb
@@ -12,7 +13,7 @@ import "../text.jhp" as cells
 pub struct Session {
     owner: i64
     private alternate: bool
-    private graphics: bool
+    private input: *keys.Keys // Kernel input queue while a pixel lease is active.
     private packet: api.Packet
 }
 
@@ -28,7 +29,10 @@ pub struct Display {
 pub fn release(s: *Session, d: Display, pid: i64) {
     if pid < 2 || s.owner != pid { return }
     if s.alternate { d.write(d.context, "\x1b[?1049l") }
-    if s.graphics { fb.end_pixels(d.console) } else { fb.resume(d.console) }
+    if s.input != null {
+        mouse.close(&s.input.pointer)
+        fb.end_pixels(d.console)
+    } else { fb.resume(d.console) }
     fb.title(d.console, "Workspace", d.status)
     *s = zeroed(Session)
 }
@@ -72,7 +76,7 @@ fn serial(s: *Session, d: Display, m: Memory, address: i64, size: i64) -> i64 {
 // A shared transcript or an inherited file descriptor is not ownership.
 pub fn call(s: *Session, d: Display, pid: i64, m: Memory, op: i64, a: i64, b: i64) -> i64 {
     if pid < 2 || pid != d.foreground { return -13 }
-    if s.graphics || (s.owner != 0 && s.owner != pid) { return -16 }
+    if s.input != null || (s.owner != 0 && s.owner != pid) { return -16 }
     let c = d.console
     let rows = fb.height(c)
     let com1 = d.serial || rows == 0
@@ -103,7 +107,9 @@ pub fn call(s: *Session, d: Display, pid: i64, m: Memory, op: i64, a: i64, b: i6
 }
 
 
-pub fn graphical(s: *Session) -> bool { s.graphics }
+pub fn graphical(s: *Session) -> bool { s.input != null }
+
+pub fn pending(q: *keys.Keys) -> bool { keys.pending(q) || mouse.pending(&q.pointer) }
 
 // Translate one queued key. Navigation occupies a separate range from
 // Unicode text. C0 bytes for Ctrl+A..Z carry the unmodified letter.
@@ -146,15 +152,21 @@ pub fn graphics(s: *Session, d: Display, pid: i64, m: Memory, op: i64, address: 
         if !mapped(m, address, size_of(gfx.Display), 8, true) { return -14 }
         if !fb.begin_pixels(c) { return -16 }
         s.owner = pid
-        s.graphics = true
+        s.input = q
+        mouse.open(&q.pointer, surface.width as i64, surface.height as i64)
         *(address as *gfx.Display) = gfx.Display { width: surface.width as i64, height: surface.height as i64 }
         return 0
     }
-    if !s.graphics || s.owner != pid { return -13 }
+    if s.input == null || s.owner != pid { return -13 }
     if op == gfx.CLOSE { release(s, d, pid); return 0 }
     if op == gfx.NEXT {
         if !mapped(m, address, size_of(gfx.Event), 8, true) { return -14 }
-        return keyboard(q, address as *gfx.Event)
+        if keys.pending(q) { return keyboard(q, address as *gfx.Event) }
+        if !mouse.pending(&q.pointer) { return 0 }
+        let r = mouse.pop(&q.pointer)
+        *(address as *gfx.Event) = gfx.Event { kind: gfx.POINTER, key: 0, text: 0, mods: 0,
+            x: r.x, y: r.y, buttons: r.buttons, wheel: r.wheel }
+        return 1
     }
     if op != gfx.BLIT && op != gfx.DAMAGE { return -22 }
     if fb.blocked(c) { return -19 }

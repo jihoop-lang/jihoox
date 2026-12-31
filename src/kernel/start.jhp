@@ -198,7 +198,7 @@ fn kernel_main(context: *u8) -> never {
     frame.rcx = context as i64
     frame.flags = 2
     k.frames[sched.INPUT] = frame
-    let ps2 = keyboard.init()
+    let ps2 = keyboard.init(&k.input)
     if !pic.init(&boot.timer, &k.ticks, k.info.tsc_per_tick) || k.polls == 0 {
         panic(log, "No timer interrupt")
     }

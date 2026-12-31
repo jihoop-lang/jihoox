@@ -23,6 +23,18 @@ fn main(argc: i64, argv: **u8) -> i64 {
     if syscall(abi.NR, abi.BLIT, 0, 0) != -14 || syscall(abi.NR, abi.NEXT, 0, 0) != -14 { return 4 }
     var tile = [0xff123456u32, 0xff6789abu32, 0xffedcba9u32, 0xff987654u32]
     if gfx.blit(tile[..3], 2, 0, 0, 2, 2) != -22 || gfx.present(tile[..], 2, 2) != 0 { return 5 }
+    if mode == "pointer" {
+        println("Awaiting pointer")
+        var held = false
+        var tapped = false
+        while true {
+            if gfx.next(&event, 3000) != 1 || event.kind != gfx.POINTER { return 8 }
+            if event.x != display.width / 2 + 30 || event.y != display.height / 2 - 14 { return 9 }
+            if event.buttons == gfx.BUTTON_LEFT { held = true }
+            if held && event.buttons == 0 { tapped = true }
+            if tapped && event.wheel == -1 { println("Click and scroll"); return 0 }
+        }
+    }
     if mode == "fault" { asm { ud2 } }
     if mode == "replace" {
         let mem = arena()

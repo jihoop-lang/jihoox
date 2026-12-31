@@ -7,6 +7,7 @@ import "../../src/api/screen.jhp" as text
 import "../../src/boot/info.jhp" { Screen }
 import "../../src/drivers/framebuffer.jhp" as fb
 import "../../src/drivers/keys.jhp" as keys
+import "../../src/drivers/mouse.jhp" as mouse
 import "../../src/kernel/pixels.jhp" as pixels
 import "../../src/kernel/screen.jhp" as panel
 import "../../src/process/request.jhp" { Memory }
@@ -156,4 +157,76 @@ pub fn test_foreground() {
     expect_equal(call(&f, gfx.OPEN, info, 0), 0)
     expect_equal(call(&f, gfx.CLOSE, 0, 0), 0)
     same(actual, reference)
+}
+
+fn packet(p: *mouse.Pointer, status: u8, dx: u8, dy: u8) {
+    mouse.feed(p, status)
+    mouse.feed(p, dx)
+    mouse.feed(p, dy)
+}
+
+pub fn test_pointer() {
+    var p = zeroed(mouse.Pointer)
+    mouse.connect(&p, 0)
+    packet(&p, 8, 3, 2)
+    expect(!mouse.pending(&p))
+    mouse.open(&p, 1024, 768)
+    mouse.feed(&p, 0) // invalid start
+    packet(&p, 8, 1, 2)
+    packet(&p, 0x28, 200, 56) // +200, -200
+    packet(&p, 9, 1, 0)
+    packet(&p, 9, 5, 1)
+    packet(&p, 8, 0, 0)
+    let motion = mouse.pop(&p)
+    expect_equal(motion.x, 713)
+    expect_equal(motion.y, 582)
+    let down = mouse.pop(&p)
+    expect_equal(down.x, 714)
+    expect_equal(down.buttons, gfx.BUTTON_LEFT)
+    let drag = mouse.pop(&p)
+    expect_equal(drag.x, 719)
+    expect_equal(drag.buttons, gfx.BUTTON_LEFT)
+    let up = mouse.pop(&p)
+    expect_equal(up.x, 719)
+    expect_equal(up.y, 581)
+    expect_equal(up.buttons, 0)
+    expect(!mouse.pending(&p))
+    packet(&p, 0xce, 250, 250) // overflow invalidates axes, but not buttons
+    let mixed = mouse.pop(&p)
+    expect_equal(mixed.x, 719)
+    expect_equal(mixed.y, 581)
+    expect_equal(mixed.buttons, gfx.BUTTON_RIGHT | gfx.BUTTON_MIDDLE)
+    for i in 0..81 { packet(&p, 8 + (i % 2) as u8, 0, 0) }
+    var last = -1
+    while mouse.pending(&p) { last = mouse.pop(&p).buttons }
+    expect_equal(last, 0)
+}
+
+pub fn test_wheel() {
+    var p = zeroed(mouse.Pointer)
+    mouse.connect(&p, 3)
+    mouse.open(&p, 100, 100)
+    packet(&p, 0x18, 1, 255)
+    expect(!mouse.pending(&p))
+    mouse.feed(&p, 255)
+    let top = mouse.pop(&p)
+    expect_equal(top.x, 0)
+    expect_equal(top.y, 0)
+    expect_equal(top.wheel, -1)
+    packet(&p, 0x28, 255, 1)
+    mouse.feed(&p, 1)
+    let bottom = mouse.pop(&p)
+    expect_equal(bottom.x, 99)
+    expect_equal(bottom.y, 99)
+    expect_equal(bottom.wheel, 1)
+    mouse.connect(&p, 4)
+    packet(&p, 8, 0, 0)
+    mouse.feed(&p, 0x1e)
+    expect_equal(mouse.pop(&p).wheel, -2)
+    mouse.feed(&p, 9)
+    mouse.reset(&p)
+    packet(&p, 8, 0, 0)
+    mouse.feed(&p, 1)
+    mouse.close(&p)
+    expect(!mouse.pending(&p))
 }

@@ -50,9 +50,12 @@ fn wake_graphics(k: *Kernel) {
 }
 
 fn handle_keys(k: *Kernel) {
-    if !keys.pending(&k.input) { return }
     // Graphics applications receive Esc and control chords directly.
-    if screen.graphical(&k.screen) { wake_graphics(k); return }
+    if screen.graphical(&k.screen) {
+        if screen.pending(&k.input) { wake_graphics(k) }
+        return
+    }
+    if !keys.pending(&k.input) { return }
     let initial = &k.queue.tasks[sched.INIT]
     if initial.state == sched.Reading { initial.state = sched.Ready; return }
     if k.waiting != 0 {
@@ -70,6 +73,7 @@ fn handle_keys(k: *Kernel) {
 fn poll_input(context: *u8) -> never {
     let k = context as *Kernel
     while true {
+        keyboard.poll(&k.input)
         xhci.poll(k.usb, &k.input)
         for i in 0..64 {
             let byte = serial.read()

@@ -1,6 +1,7 @@
 // The kernel lock protects this shared input queue. PS/2 and USB
 // keyboards share the US layout and Caps Lock but track their own held keys.
 import std.utf8 as utf8
+import "mouse.jhp" as mouse
 import "../text.jhp" as cells
 
 pub import "../api/keys.jhp" { LEFT, RIGHT, UP, DOWN, HOME, END, DELETE, PAGE_UP, PAGE_DOWN, TEXT }
@@ -8,6 +9,7 @@ pub import "../api/keys.jhp" { LEFT, RIGHT, UP, DOWN, HOME, END, DELETE, PAGE_UP
 pub const CAPACITY = 256
 
 pub struct Keys {
+    pointer: mouse.Pointer
     private data: [CAPACITY]u16
     private first: i64
     private count: i64
