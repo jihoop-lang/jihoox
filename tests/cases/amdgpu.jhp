@@ -345,8 +345,22 @@ pub fn test_stop() {
         else { expect_equal(d.row[64], 0xff58e4c4u32) }
         if fault == 5 { expect_equal(d.now, 110000) }
         let writes = d.writes
+        let device = &d
+        expect_equal(dma.stopped(&e, fn(reg) => read(device, reg)), fault == 4 || fault >= 7)
         d.fault = 0
+        d.busy = false
+        expect(dma.stopped(&e, fn(reg) => read(device, reg)))
         expect(!run(&e, &d, true, 100000))
         expect_equal(d.writes, writes)
     }
+}
+
+// Shutdown leaves an untouched display alone, even after a read-only probe.
+pub fn test_shutdown() {
+    var e = zeroed(dma.Engine)
+    expect(dma.stopped(&e, fn(reg) => { expect(false); 0 }))
+    e.submitted = 3
+    expect(dma.stopped(&e, fn(reg) => { expect(false); 0 }))
+    e.disabled = true
+    expect(!dma.stopped(&e, fn(reg) => { expect_equal(reg, 0x451e8); 0xffffffff }))
 }

@@ -6,7 +6,9 @@ import "../arch/x86_64/pci.jhp" as pci
 import "../arch/x86_64/mmio.jhp" as mmio
 import "../arch/x86_64/timer.jhp" as timer
 import "../memory/physical.jhp" as phys
+import "../memory/words.jhp" { clear }
 import "block.jhp" { SECTOR, Device, fits }
+import "virtio.jhp" as virtio
 import std.bytes { copy_into }
 
 const PAGE = phys.PAGE_SIZE
@@ -30,6 +32,7 @@ pub struct Controller {
     private bytes: i64
     private index: i64
     private ready: bool
+    private reset_issued: bool
 }
 
 fn descriptor(addr: i64, bytes: i64, flags: i64, next: i64) -> Descriptor {
@@ -101,13 +104,36 @@ fn flush(context: *u8) -> bool {
     c.ready && request(c, BARRIER, 0, 0)
 }
 
+pub fn shutdown(c: *Controller) -> bool {
+    c.ready = false
+    let port = c.port + 18
+    c.port == 0 || virtio.reset(&c.reset_issued, c.cycles,
+        fn(value) => cpu.out8(port, value), fn() => cpu.in8(port) as i64)
+}
+
 pub fn init(c: *Controller, pages: *phys.Allocator, tick: i64, serial: str, bytes: i64, device: *Device) -> bool {
     if !timer.valid_tick(tick) || size_of(Descriptor) != 16 || serial.len < 1 || serial.len >= 20 ||
         bytes <= 0 || bytes % SECTOR != 0 { return false }
     let port = pci.work_port()
     if port == 0 { return false }
-    cpu.out8(port + 18, 0)
-    if cpu.in8(port + 18) != 0 { return false }
+    c.port = port
+    c.cycles = tick * timer.HZ * 2
+    if !shutdown(c) || !enable(c, pages, serial, bytes) { return false }
+    *device = Device { context: c as *u8, transfer: transfer, flush: flush }
+    true
+}
+
+// Rebuild the same queue after a confirmed reset. Validate capacity,
+// descriptor count and identity again before allowing the next :sync.
+pub fn resume(c: *Controller, serial: str, bytes: i64) -> bool {
+    if c.ready || !c.reset_issued || c.dma == 0 || c.port == 0 || c.bytes != bytes ||
+        cpu.in8(c.port + 18) != 0 { return false }
+    enable(c, null, serial, bytes)
+}
+
+fn enable(c: *Controller, pages: *phys.Allocator, serial: str, bytes: i64) -> bool {
+    let port = c.port
+    c.reset_issued = false
     cpu.out8(port + 18, 1) // ACKNOWLEDGE
     cpu.out8(port + 18, 3) // DRIVER
     let features = cpu.in32(port)
@@ -121,13 +147,20 @@ pub fn init(c: *Controller, pages: *phys.Allocator, tick: i64, serial: str, byte
     // follows the descriptors. The used ring starts at the next page.
     let first = (18 * count + 6 + PAGE - 1) / PAGE
     let second = (8 * count + 6 + PAGE - 1) / PAGE
-    c.dma = phys.alloc(pages, first + second + 1 + CHUNK / PAGE)
-    if c.dma == 0 { return false }
+    if pages != null {
+        c.dma = phys.alloc(pages, first + second + 1 + CHUNK / PAGE)
+        if c.dma == 0 { return false }
+    } else {
+        let queues = c.dma as *i64
+        if queues == null || count != c.count { return false }
+        mmio.fence()
+        clear(slice_from(queues, (first + second) * PAGE / 8))
+        c.index = 0
+    }
     c.count = count
     c.used = c.dma + first * PAGE
     c.header = c.used + second * PAGE
-    c.port = port
-    c.cycles = tick * timer.HZ * 2
+    mmio.fence()
     cpu.out32(port + 8, c.dma >> 12)
     cpu.out8(port + 18, 7) // DRIVER_OK
     if cpu.in8(port + 18) != 7 || !request(c, IDENTIFY, 0, 20) { return false }
@@ -139,6 +172,5 @@ pub fn init(c: *Controller, pages: *phys.Allocator, tick: i64, serial: str, byte
     }
     c.bytes = bytes
     c.ready = true
-    *device = Device { context: c as *u8, transfer: transfer, flush: flush }
     true
 }

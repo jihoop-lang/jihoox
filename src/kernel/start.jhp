@@ -133,6 +133,7 @@ include "shell_service.jhp"
 include "workspace.jhp"
 include "files.jhp"
 include "storage.jhp"
+include "shutdown.jhp"
 
 fn kernel_main(context: *u8) -> never {
     let k = context as *Kernel
@@ -206,7 +207,7 @@ fn kernel_main(context: *u8) -> never {
     log.testing = mode == "verify"
     write(log, "[ok] Mounted Jihoox RAM disk\n")
     if mode == "studio" || mode == "nvme" {
-        k.storage.requested = true
+        k.storage.mode = if mode == "nvme" { NvmeDisk } else { StudioDisk }
         if mode == "nvme" && open_nvme(k) {
             phys.free(&k.pages, scratch, 4096);
             write(log, "[ok] NVMe workspace mounted at /work   ")
@@ -214,7 +215,12 @@ fn kernel_main(context: *u8) -> never {
             write(log, "-byte logical blocks\n")
         } else if mode == "studio" && open_studio(k) {
             write(log, "[ok] Workspace disk mounted at /work\n")
-        } else { write(log, "Workspace disk unavailable. Continuing in RAM.\n") }
+        } else {
+            // No disk has been published and no writes have been issued.
+            k.storage.phase = block.Closing
+            if !stop_storage(&k.storage) { write(log, "[skip] Disk controller stop not confirmed\n") }
+            write(log, "Workspace disk unavailable. Continuing in RAM.\n")
+        }
     }
     if !fs.prepare_tmp(k.disk) { panic(log, "Cannot prepare the temporary directory") }
     k.shell_image = fs.archived(k.disk, "/bin/shell")

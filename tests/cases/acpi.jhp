@@ -244,6 +244,67 @@ pub fn test_control() {
     }
 }
 
+struct Ports {
+    a: i64, b: i64
+    reads: i64, writes: i64
+    output: [4][2]i64
+}
+
+fn read_port(io: *Ports, port: i64) -> i64 {
+    expect_equal(io.writes, 0)
+    io.reads += 1
+    if port == 0x804 { return io.a }
+    expect_equal(port, 0x808)
+    io.b
+}
+
+fn write_port(io: *Ports, port: i64, value: i64) {
+    let i = io.writes
+    if i < 0 || i >= io.output.len { return expect(false) }
+    io.output[i] = [port, value]
+    io.writes += 1
+}
+
+fn request(p: *acpi.Power, io: *Ports) -> bool {
+    acpi.request_s5(p, fn(port) => read_port(io, port), fn(port, value) => write_port(io, port, value))
+}
+
+// A missing or disabled control at the final check prevents every S5 write.
+pub fn test_shutdown() {
+    var t = zeroed(Tables)
+    setup(&t)
+    var p = acpi.discover(&t.info)
+    var io = zeroed(Ports)
+    io.a = 0x3c07
+    expect(request(&p, &io))
+    expect_equal(io.reads, 1)
+    expect_equal(io.writes, 2)
+    expect_equal(io.output[0][1], 0x1403)
+    expect_equal(io.output[1][1], 0x3403)
+    p.pm1b = 0x808
+    for pair in [[0xffff, 1], [1, 0xffff], [2, 0]] {
+        io = zeroed(Ports)
+        io.a = pair[0]
+        io.b = pair[1]
+        expect(!request(&p, &io))
+        expect_equal(io.writes, 0)
+    }
+    io = zeroed(Ports)
+    io.a = 1
+    io.b = 6
+    expect(request(&p, &io))
+    expect_equal(io.writes, 4)
+    for i, value in [0x1401, 0x1802, 0x3401, 0x3802] {
+        expect_equal(io.output[i][0], if i % 2 == 0 { 0x804 } else { 0x808 })
+        expect_equal(io.output[i][1], value)
+    }
+    io = zeroed(Ports)
+    p.pm1b = p.pm1a
+    expect(!request(&p, &io))
+    expect_equal(io.reads, 0)
+    expect_equal(io.writes, 0)
+}
+
 // Reuse the FADT storage to put a checksummed MADT at the second XSDT entry.
 fn topology(t: *Tables, records: []u8) -> acpi.Processors {
     let n = 44 + records.len

@@ -2,6 +2,36 @@ import std.testing { expect, expect_equal, fail }
 import "../../src/arch/x86_64/pci_config.jhp" as pci
 import "../../src/arch/x86_64/mmio.jhp" as mmio
 import "../../src/drivers/virtio_gpu/ring.jhp" as ring
+import "../../src/drivers/virtio.jhp" as virtio
+
+struct Reset { writes: i64, reads: i64 }
+
+fn acknowledge(r: *Reset, value: i64) {
+    expect_equal(value, 0)
+    r.writes += 1
+}
+
+fn status(r: *Reset) -> i64 {
+    expect_equal(r.writes, 1)
+    r.reads += 1
+    if r.reads < 3 { 7 } else { 0 }
+}
+
+// A posted reset needs a zero readback. A lost device or timeout fails closed.
+pub fn test_virtio_reset() {
+    var result = zeroed(Reset)
+    let r = &result
+    var issued = false
+    expect(virtio.reset(&issued, 1000000000, fn(value) => acknowledge(r, value), fn() => status(r)))
+    expect_equal(r.reads, 3)
+    for value in [7, 255] {
+        *r = zeroed(Reset)
+        issued = false
+        expect(!virtio.reset(&issued, 0, fn(n) => acknowledge(r, n), fn() => value))
+        expect(virtio.reset(&issued, 0, fn(n) => acknowledge(r, n), fn() => 0))
+        expect_equal(r.writes, 1)
+    }
+}
 
 // A single-function EHCI device aliases every function number. One
 // multifunction slot has Ethernet and two xHCI controllers.

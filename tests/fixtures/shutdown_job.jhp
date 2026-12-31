@@ -1,0 +1,43 @@
+// A blocked parent, a child and a second thread that never yields. The
+// kernel must preempt both workers before reclaiming their shared root.
+import std.task as task
+import std.arena { release }
+import std.process as process
+import std.thread as thread
+import std.atomic { load_acquire, store_release }
+import std.time { sleep_ms }
+import std.string { to_c }
+import libjihoop.platform { os_open_private }
+import "../../src/client/file.jhp" as file
+
+fn spin(started: *i64) -> () {
+    store_release(started, 1)
+    while true { asm { pause } }
+}
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let ctx = task.context(argc, argv)
+    defer release(ctx.mem)
+    if ctx.args.len == 1 && ctx.args[0] == "write" {
+        if sleep_ms(200) != 0 { return 3 }
+        return file.save("/work/notes.jhp", false, "", "const saved = 42\n")
+    }
+    // Both processes deliberately keep an open directory descriptor.
+    // The child pins the same directory as its working directory too.
+    let held = to_c(ctx.mem, "/tmp/held")
+    if os_open_private(held) < 0 { return 4 }
+    if ctx.args.len != 0 {
+        var worker = zeroed(thread.Thread)
+        var started = 0
+        if thread.spawn(&worker, &started, spin) <= 0 { return 1 }
+        while load_acquire(&started) == 0 { asm { pause } }
+        println("Both workers started")
+        spin(&started)
+    }
+    var command = task.command(ctx, ["/bin/family", "child"])
+    command.cwd = held
+    var child = zeroed(process.Child)
+    if process.start(ctx.mem, &command, &child) != 0 { return 2 }
+    var status = zeroed(process.Exit)
+    process.wait(&child, -1, &status)
+}

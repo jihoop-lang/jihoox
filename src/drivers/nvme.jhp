@@ -8,18 +8,28 @@ import "../arch/x86_64/pci.jhp" as pci
 import "../arch/x86_64/timer.jhp" as timer
 import "../memory/paging.jhp" as vm
 import "../memory/physical.jhp" as phys
+import "../memory/words.jhp" { clear }
 import "block.jhp" as block
 import "nvme/layout.jhp" as layout
 
 const PAGE = phys.PAGE_SIZE
 const CC = 0x14
 const CSTS = 0x1c
+const ENABLED = 1
+const SHN = 3 << 14
+const NORMAL = 1 << 14
+const FATAL = 1 << 1
+const SHST = 3 << 2
+const COMPLETE = 2 << 2
+const SUBSYSTEM = 1 << 6
 const IDENTIFY: u8 = 6
 const SET_FEATURES: u8 = 9
 const CREATE_CQ: u8 = 5
 const CREATE_SQ: u8 = 1
 const DELETE_CQ: u8 = 4
 const DELETE_SQ: u8 = 0
+
+type Phase = Inactive | Starting | Ready | Failed | Notified
 
 pub struct Controller {
     private regs: *u8
@@ -30,14 +40,14 @@ pub struct Controller {
     private bytes: i64
     private logical: i64
     private chunk: i64
-    private ready: bool
+    private phase: Phase
 }
 
 fn wait_for(c: *Controller, mask: i64, value: i64, cycles: i64) -> bool {
     let start = timer.tsc()
     for spin in 0..50000000 {
         let status = mmio.read(c.regs + CSTS)
-        if (status & 2) != 0 { return false } // Controller fatal status or missing BAR.
+        if (status & FATAL) != 0 { return false } // Controller fatal status or missing BAR.
         if (status & mask) == value { return true }
         if timer.tsc() - start >= cycles { break }
         pause()
@@ -57,13 +67,13 @@ fn issue(c: *Controller, queue: *layout.Queue, cmd: layout.Command) -> bool {
         if (spin & 255) == 255 && (mmio.read(c.regs + CSTS) & 3) != 1 { break }
         pause()
     }
-    c.ready = false
+    if c.phase == Ready { c.phase = Failed }
     false
 }
 
 fn transfer(context: *u8, write: bool, sector: i64, data: [var]u8) -> bool {
     let c = context as *Controller
-    if !c.ready || !layout.valid_transfer(c.bytes, c.logical, write, sector, data.len) { return false }
+    if c.phase != Ready || !layout.valid_transfer(c.bytes, c.logical, write, sector, data.len) { return false }
     let base = c.data as *u8
     if base == null { return false }
     var at = 0
@@ -86,7 +96,7 @@ fn flush(context: *u8) -> bool {
     let c = context as *Controller
     var cmd = zeroed(layout.Command) // NVM Flush, opcode 0.
     cmd.nsid = 1
-    c.ready && issue(c, &c.io, cmd)
+    c.phase == Ready && issue(c, &c.io, cmd)
 }
 
 fn identify(c: *Controller, serial: str, bytes: i64) -> bool {
@@ -151,6 +161,15 @@ pub fn init(c: *Controller, s: *vm.Space, tick: i64, serial: str, bytes: i64, de
     let dma = phys.alloc(s.pages, 5 + layout.CHUNK / PAGE)
     if dma == 0 { return false }
     c.data = dma + 5 * PAGE
+    if !enable(c, step, timeout, serial, bytes) { return false }
+    *device = block.Device { context: c as *u8, transfer: transfer, flush: flush }
+    true
+}
+
+fn enable(c: *Controller, step: i64, timeout: i64, serial: str, bytes: i64) -> bool {
+    c.phase = Starting
+    let regs = c.regs
+    let dma = c.data - 5 * PAGE
     layout.prepare_list(c.data)
     c.admin = layout.start(0, dma, dma + PAGE, regs + PAGE, step)
     c.io = layout.start(1, dma + 2 * PAGE, dma + 3 * PAGE, regs + PAGE, step)
@@ -162,25 +181,37 @@ pub fn init(c: *Controller, s: *vm.Space, tick: i64, serial: str, bytes: i64, de
     mmio.write64(regs + 0x30, dma + PAGE) // ACQ
     mmio.write(regs + CC, (4 << 20) | (6 << 16) | 1) // 16-byte CQE, 64-byte SQE, EN
     if !wait_for(c, 1, 1, timeout) { return false }
-    if !identify(c, serial, bytes) || !create_io(c, dma + 2 * PAGE, dma + 3 * PAGE) {
-        // Leave a rejected namespace with no queues active. The pages
-        // remain pinned even if the controller cannot acknowledge reset.
-        mmio.write(regs + CC, mmio.read(regs + CC) & ~1)
-        wait_for(c, 1, 0, timeout);
-        return false
-    }
-    c.ready = true
-    *device = block.Device { context: c as *u8, transfer: transfer, flush: flush }
+    if !identify(c, serial, bytes) || !create_io(c, dma + 2 * PAGE, dma + 3 * PAGE) { return false }
+    c.phase = Ready
     true
 }
 
 pub fn logical_size(c: *Controller) -> i64 { c.logical }
 
-// All commands were synchronous. Retire the submission queue before its
-// completion queue, request normal shutdown, then wait for CSTS.SHST=2.
+// Only an incomplete setup or a rejected, read-only probe may use
+// controller disable in place of normal queue and cache shutdown.
+fn disable(c: *Controller) -> bool {
+    let config = mmio.read(c.regs + CC)
+    if config == 0xffffffff { return false }
+    if (config & ENABLED) != 0 { mmio.write(c.regs + CC, config & ~(ENABLED | SHN)) }
+    if !wait_for(c, 1, 0, c.cycles) { return false }
+    c.phase = Inactive
+    true
+}
+
+pub fn reject(c: *Controller) -> bool {
+    if c.phase == Failed { return disable(c) }
+    shutdown(c)
+}
+
+// A late shutdown acknowledgement may be polled again. Never resubmit
+// commands through queues that have been deleted or timed out.
 pub fn shutdown(c: *Controller) -> bool {
-    if !c.ready { return false }
-    c.ready = false
+    if c.phase == Inactive { return true }
+    if c.phase == Starting { return disable(c) }
+    if c.phase == Notified { return wait_for(c, SUBSYSTEM | SHST, COMPLETE, c.cycles) }
+    if c.phase != Ready { return false }
+    c.phase = Failed
     var cmd = zeroed(layout.Command)
     cmd.opcode = DELETE_SQ
     cmd.cdw10 = 1
@@ -188,7 +219,29 @@ pub fn shutdown(c: *Controller) -> bool {
     cmd.opcode = DELETE_CQ
     if !issue(c, &c.admin, cmd) { return false }
     let config = mmio.read(c.regs + CC)
-    if (config & 0xc001) != 1 { return false }
-    mmio.write(c.regs + CC, config | (1 << 14))
-    wait_for(c, 12, 8, c.cycles)
+    if (config & (SHN | ENABLED)) != ENABLED { return false }
+    mmio.write(c.regs + CC, config | NORMAL)
+    c.phase = Notified
+    wait_for(c, SUBSYSTEM | SHST, COMPLETE, c.cycles)
+}
+
+// A later cleanup step or S5 itself can fail. A completed normal shutdown
+// requires a controller reset before any queue can be reused.
+pub fn resume(c: *Controller, serial: str, bytes: i64) -> bool {
+    if c.phase != Notified || c.bytes != bytes { return false }
+    let regs = c.regs
+    let config = mmio.read(regs + CC)
+    let cap = mmio.read(regs)
+    let step = layout.stride(cap, mmio.read(regs + 4), mmio.read(regs + 8))
+    if step == 0 || (config & (SHN | ENABLED)) != (NORMAL | ENABLED) ||
+        (mmio.read(regs + CSTS) & (SUBSYSTEM | SHST | FATAL)) != COMPLETE { return false }
+    let timeout = ((cap >> 24) + 1) * (c.cycles / 4)
+    c.phase = Starting
+    mmio.write(regs + CC, config & ~(SHN | ENABLED))
+    if !wait_for(c, 1, 0, timeout) { return false }
+    let queues = (c.data - 5 * PAGE) as *i64
+    if queues == null { return false }
+    mmio.fence()
+    clear(slice_from(queues, 4 * PAGE / 8))
+    enable(c, step, timeout, serial, bytes)
 }

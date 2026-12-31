@@ -220,6 +220,38 @@ frame count returns to its original value. A fault outside a valid demand
 mapping terminates the process with status `128 + vector`. A kernel
 fault prints the vector and instruction pointer, then halts.
 
+## Safe shutdown
+
+The shell and `recovery>` use the same [shutdown path](../src/kernel/shutdown.jhp).
+Use `:sync` first to save `/work`. If a job changes a previously clean tree
+while the confirmation prompt is open, Jihoox cancels the request. An
+empty reply, Esc or an ACPI preparation failure also leaves jobs running.
+
+After confirmation, init stops the jobs and their descendants. Each CPU
+must leave the process page tables before the kernel closes the last
+handles and releases the pages. The calling shell stays asleep. Init
+holds the kernel lock while it flushes prior disk writes, stops the disk
+queues, halts USB controllers and releases GPU resources. A flush does
+not publish RAM edits or repair a recovered generation.
+
+The drivers check [NVMe shutdown status](https://nvmexpress.org/wp-content/uploads/NVM-Express-Base-Specification-2.0e-2024.07.29-Ratified.pdf#page=131),
+[VirtIO reset acknowledgement](https://docs.oasis-open.org/virtio/virtio/v1.4/virtio-v1.4.pdf#page=28)
+and [xHCI halt status](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf#page=360)
+on the controllers they use. DMA buffers remain pinned across timeouts.
+
+If a required step fails, init reports it and skips the ACPI S5 request.
+A disk I/O failure disables further saves and power-off attempts for this
+session. A late device stop can be checked again without sending more
+requests to a closed queue. If S5 returns, init tries to restore USB input
+and the workspace disk after resetting their controllers. RAM files and
+shell declarations survive. Stopped jobs and their output are gone.
+The secondary VirtIO GPU stays offline until reboot.
+
+Run `jihoop test --offline -O3 interactive/shutdown interactive/recovery_shutdown`.
+The first case checks concurrent writes, handle cleanup, a delayed NVMe
+acknowledgement and recovery on four CPUs with both disk types. The second
+checks cancellation and power off on one CPU after shell startup fails.
+
 ## Reproduce the checks
 
 ```sh

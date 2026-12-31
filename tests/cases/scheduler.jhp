@@ -112,6 +112,37 @@ pub fn test_workspace() {
     expect_equal(s.wake(&q, 3, s.Workspace, 42, 1), 0)
 }
 
+// Shutdown may keep just the inactive command caller, or no caller in recovery.
+pub fn test_shutdown() {
+    var q = zeroed(s.Queue)
+    q.tasks[s.INIT].active = true
+    q.tasks[s.INPUT].state = s.Sleeping
+    expect(s.drained(&q, 0))
+    expect(!s.drained(&q, 7))
+    let shell = &q.tasks[s.FIRST]
+    s.start(shell, 0, 7)
+    s.block(shell, s.Workspace, 7, 0)
+    expect(s.drained(&q, 7))
+    expect(!s.drained(&q, 0) && !s.drained(&q, 8))
+    shell.active = true
+    expect(!s.drained(&q, 7))
+    shell.active = false
+    let worker = &q.tasks[s.COUNT - 1]
+    worker.active = true
+    expect(!s.drained(&q, 7))
+    s.start(worker, 1, 8)
+    for state in [s.Ready, s.Sleeping, s.Reading, s.Futex, s.Child, s.Polling, s.PollingInput, s.Workspace] {
+        s.block(worker, state, 7, 0)
+        expect(!s.drained(&q, 7))
+    }
+    *worker = *shell
+    expect(!s.drained(&q, 7))
+    *worker = zeroed(s.Task)
+    expect(s.drained(&q, 7))
+    expect_equal(s.wake(&q, 0, s.Workspace, 7, 1), 1)
+    expect(!s.drained(&q, 7))
+}
+
 // A timed child wait must retry collection exactly at the deadline.
 pub fn test_child_deadline() {
     var q = zeroed(s.Queue)

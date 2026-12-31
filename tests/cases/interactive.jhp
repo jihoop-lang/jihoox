@@ -325,7 +325,7 @@ fn editor(ctx: *Context, vm: *Session) -> bool {
 }
 
 type Script = Keyboard | Jobs | Project | Files | Editor | Korean | Isolation | Shell | Save | Restore | Recover |
-    Offline | Foreign | Virgl | NoVirgl | AmdDrm
+    Offline | Foreign | Virgl | NoVirgl | AmdDrm | Shutdown | RecoveryShutdown
 
 const NVME_MOUNT: str = "[ok] NVMe workspace mounted at /work"
 
@@ -409,6 +409,9 @@ fn run_session(ctx: *Context, devices: media.Devices, script: Script, esp: str, 
         command(ctx, media.studio(ctx, esp, disk, ["-display", "none", "-vga", "none"]))
     } else if script == Editor || script == Korean || script == Shell {
         command(ctx, media.machine(ctx, esp, "512M", ["-display", "none"]))
+    } else if script == RecoveryShutdown {
+        command(ctx, media.machine(ctx, esp, "256M", ["-display", "none", "-vga", "none",
+                    "-smp", "1", "-action", "reboot=reset"]))
     } else if script != Keyboard {
         command(ctx, media.machine(ctx, esp, "512M", ["-display", "none", "-vga", "none"]))
     } else if via_serial {
@@ -437,6 +440,8 @@ fn replay(ctx: *Context, devices: media.Devices, script: Script, serial: str, vi
     os_close(input.read_fd)
     os_close(cmd.stdout)
     let passed = if uses_workspace(script) { persistence(ctx, &vm, script) }
+    else if script == Shutdown { shutdown(ctx, &vm) }
+    else if script == RecoveryShutdown { recovery_shutdown(ctx, &vm) }
     else if script == Virgl || script == NoVirgl || script == AmdDrm { graphics(ctx, &vm, script) }
     else if script == Isolation { isolation(ctx, &vm) }
     else if script == Shell { restart(ctx, &vm) }
@@ -445,9 +450,10 @@ fn replay(ctx: *Context, devices: media.Devices, script: Script, serial: str, vi
     else if script == Files { files(ctx, &vm) }
     else if script == Project { project(ctx, &vm) }
     else if script == Jobs { jobs(ctx, &vm) } else { exercise(ctx, &vm, devices) }
+    let start = vm.log.len
     var status = zeroed(process.Exit)
-    // Never quit via the monitor on success. Leave reboots enabled so
-    // that a reset cannot satisfy the expected exit on ACPI shutdown.
+    // Never quit via the monitor on success. Check the last confirmation
+    // separately so an earlier ignored S5 cannot satisfy the assertions.
     let stopped = passed && vm.child.pid > 0 && process.wait(&vm.child, 5000, &status) == 1
     if passed {
         vm.waiting = "ACPI shutdown"
@@ -459,7 +465,11 @@ fn replay(ctx: *Context, devices: media.Devices, script: Script, serial: str, vi
         process.terminate(&vm.child, true)
         process.wait(&vm.child, -1, &status)
     }
-    if !passed || !stopped || status.code != 0 || status.signal != 0 || !contains(vm.log, "Powering off...") {
+    let log = vm.log
+    if !passed || !stopped || status.code != 0 || status.signal != 0 || start < 0 || start >= log.len ||
+        !contains(log[start..], "Powering off...") || !contains(log[start..], "[ok] Background jobs stopped") ||
+        contains(log[start..], "[panic]") || contains(log[start..], "[fail]") ||
+        (devices == media.UsbKeyboard && !contains(log[start..], "[ok] USB controllers halted")) {
         fail(format(ctx.mem, f"Interactive boot failed while waiting for '{vm.waiting}'\n{vm.log}"))
     }
     vm.log
@@ -601,7 +611,7 @@ fn nvme_session(ctx: *Context, esp: str, disk: str, script: Script, log: str) {
     expect_equal(contains(output, NVME_MOUNT), script != Foreign && script != Offline)
     if script == Save { expect(contains(output, "512-byte logical blocks")) }
     if script == Restore { expect(contains(output, "4096-byte logical blocks")) }
-    expect(!contains(output, "NVMe shutdown could not be confirmed."))
+    expect_equal(contains(output, "[ok] Workspace disk flushed and stopped"), script != Foreign && script != Offline)
 }
 
 // For each read-only boot, compare the entire temporary image. Keep the
@@ -742,13 +752,123 @@ fn restart(ctx: *Context, vm: *Session) -> bool {
     send(ctx, vm, "y\r")
 }
 
+fn private_tree(ctx: *Context) {
+    pack.snapshot(ctx, "src", format(ctx.mem, f"{ctx.tmp}/src"))
+    pack.snapshot(ctx, "root", format(ctx.mem, f"{ctx.tmp}/root"))
+}
+
 // A fault in the shell must preserve running jobs and RAM files. An
 // executable occupying its former pathname must not inherit its channel.
 pub fn test_shell(ctx: *Context) {
     let entry = read(ctx, "tests/fixtures/shell_fault.jhp")
-    pack.snapshot(ctx, "src", format(ctx.mem, f"{ctx.tmp}/src"))
-    pack.snapshot(ctx, "root", format(ctx.mem, f"{ctx.tmp}/root"))
+    private_tree(ctx)
     cd(ctx, ctx.tmp)
     replace_file(ctx, "src/client/shell.jhp", entry)
     boot(ctx, media.Ps2, Shell)
+}
+
+fn recovery_shutdown(ctx: *Context, vm: *Session) -> bool {
+    await_text(ctx, vm, "recovery> ") && contains(vm.log, "[ok] Online CPUs   1\n") &&
+        serial(ctx, vm, [
+            [":shutdown\r", "[y/N] "], ["\x1b", "Shutdown cancelled.\nrecovery> "],
+            [":shutdown\r", "[y/N] "]]) && send(ctx, vm, "y\r")
+}
+
+// Cancel and confirm shutdown in recovery with one CPU and no shell.
+pub fn test_recovery_shutdown(ctx: *Context) {
+    private_tree(ctx)
+    cd(ctx, ctx.tmp)
+    replace_file(ctx, "src/client/shell.jhp", "fn main() -> i64 { 1 }\n")
+    boot(ctx, media.Ps2, RecoveryShutdown)
+}
+
+fn shutdown(ctx: *Context, vm: *Session) -> bool {
+    if !await_text(ctx, vm, "jihoox> ") || !contains(vm.log, "[ok] Online CPUs   4") ||
+        !contains(vm.log, "[ok] USB keyboard online") { return false }
+    // Submit both lines together. Each acknowledged key below requires
+    // another input tick, giving the delayed writer time to change /work
+    // while init is asleep at a previously clean confirmation prompt.
+    if !serial(ctx, vm, [[":bg /bin/family -- write\r:shutdown\r", "[y/N] "]]) ||
+        !contains(vm.log, "/work matches disk   generation 1") { return false }
+    for i in 0..16 {
+        if !serial(ctx, vm, [["x", "x"], ["\x7f", "\x08 \x08"]]) { return false }
+    }
+    if !serial(ctx, vm, [
+            ["y\r", "Shutdown cancelled. Check /work again with :disk before powering off.\njihoox> "],
+            [":wait \t\r", "exited with 0\njihoox> "],
+            ["let saved = 42\r", "Defined.\njihoox> "],
+            [":mkdir /tmp/held\r", "Directory created."],
+            [":bg /examples/greet.jhp\r", "Started PID "],
+            [":wait \t\r", "Job needs input. Use :fg PID."]]) { return false }
+    let family = start_job(ctx, vm, "/bin/family")
+    if family == "" || !serial(ctx, vm, [
+            [":shutdown\r", "[y/N] "], ["n\r", "Shutdown cancelled.\njihoox> "],
+            [format(ctx.mem, f":output {family}\r"), "Both workers started"],
+            [":shutdown\r", "[y/N] "], ["y\r", "ACPI power off is not ready. Shutdown cancelled.\njihoox> "],
+            [":rm /tmp/held\r", "[y/N] "], ["y\r", "Directory is in use or reserved."],
+            [":jobs\r", format(ctx.mem, f"{family}   Running")]]) { return false }
+    if !contains(vm.log, "Shutdown will stop all background jobs.") || !contains(vm.log, "   Input") ||
+        contains(vm.log, "Background jobs stopped") || contains(vm.log, "Powering off...") { return false }
+    if contains(vm.log, NVME_MOUNT) {
+        if !serial(ctx, vm, [
+                [":shutdown\r", "[y/N] "], ["y\r", "Shutdown stopped. Disk shutdown could not be confirmed."],
+                [":sync\r", "Workspace disk unavailable."],
+                [":cat /work/notes.jhp\r", "const saved = 42\njihoox> "]]) { return false }
+        if contains(vm.log, "Powering off...") || contains(vm.log, "USB controllers halted") { return false }
+    }
+    let start = vm.log.len
+    // Type the command on COM1 but use the monitor to press Enter on
+    // the reconnected USB keyboard. There is no PS/2 controller.
+    if !serial(ctx, vm, [
+            [":shutdown\r", "[y/N] "], ["y\r", "jihoox> "],
+            [":jobs", ":jobs"], ["\x01csendkey ret 20\n\x01c", "No background jobs.\njihoox> "],
+            [":rm /tmp/held\r", "[y/N] "], ["y\r", "Removed.\njihoox> "],
+            ["saved\r", "\n42\njihoox> "],
+            [":disk\r", "/work has unsaved changes   generation 1"],
+            [":sync\r", "Saved /work   generation 2"],
+            [":shutdown\r", "[y/N] "]]) { return false }
+    vm.waiting = "device teardown and recovery after ignored S5"
+    let log = vm.log
+    if start < 0 || start >= log.len { return false }
+    let attempt = log[start..]
+    contains(attempt, "[ok] Background jobs stopped\n[ok] Workspace disk flushed and stopped\n[ok] USB controllers halted\nPowering off...\n") &&
+        contains(attempt, "Your session is still open.\n[ok] HID boot keyboard") &&
+        contains(attempt, "[ok] Workspace disk back online\njihoox> ") &&
+        !contains(attempt, "Shutdown stopped.") && send(ctx, vm, "y\r")
+}
+
+// Stop live jobs, recover both disk types after an ignored S5 and power off.
+pub fn test_shutdown(ctx: *Context) {
+    let fixture = read(ctx, "tests/fixtures/ignored_s5.jhp")
+    let delayed = read(ctx, "tests/fixtures/late_nvme.jhp")
+    private_tree(ctx)
+    mkdir(ctx, format(ctx.mem, f"{ctx.tmp}/root/bin"))
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox",
+            "tests/fixtures/shutdown_job.jhp", "-o", format(ctx.mem, f"{ctx.tmp}/root/bin/family")])
+    cd(ctx, ctx.tmp)
+    let power = "src/arch/x86_64/power.jhp"
+    replace_file(ctx, "src/arch/x86_64/real_power.jhp", read(ctx, power))
+    replace_file(ctx, power, fixture)
+    replace_file(ctx, "src/drivers/real_nvme.jhp", read(ctx, "src/drivers/nvme.jhp"))
+    replace_file(ctx, "src/drivers/nvme.jhp", delayed)
+    mkdir(ctx, "out")
+    let extra = ["-display", "none", "-vga", "none", "-smp", "4", "-machine", "i8042=off,pit=off",
+        "-action", "reboot=reset",
+        "-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0,usb_version=1"]
+    for nvme in [false, true] {
+        let name = if nvme { "nvme" } else { "work" }
+        let esp = format(ctx.mem, f"{ctx.tmp}/{name}")
+        let disk = format(ctx.mem, f"{esp}.img")
+        media.prepare(ctx, esp, if nvme { media.Nvme } else { media.Studio })
+        if nvme { work.prepare_nvme(ctx, disk) } else { work.prepare(ctx, disk) }
+        let base = if nvme { media.nvme(ctx, esp, disk, extra) } else { media.studio(ctx, esp, disk, extra) }
+        let args = clone(str, ctx.mem, base)
+        for i, arg in args {
+            if i > 0 && args[i - 1] == "-serial" && arg == "stdio" { args[i] = "mon:stdio" }
+        }
+        let log = replay(ctx, media.UsbKeyboard, Shutdown, format(ctx.mem, f"{esp}.log"), true, command(ctx, args))
+        expect_equal(contains(log, NVME_MOUNT), nvme)
+        if nvme { work.extract_nvme(ctx, disk, false) } else { work.extract(ctx, disk, false) }
+        expect_equal(read(ctx, format(ctx.mem, f"out/{name}-2/notes.jhp")), "const saved = 42\n")
+    }
 }

@@ -1,0 +1,18 @@
+// Only the private interactive/shutdown build replaces power.jhp.
+// Q35 needs no further SMI command once the real driver enables ACPI.
+// Refuse preparation once, ignore one S5 request, then power off normally.
+import "real_power.jhp" as hw
+import "../../drivers/acpi.jhp" as acpi
+
+pub fn prepare(p: *acpi.Power, tick: i64) -> bool {
+    if !hw.prepare(p, tick) { return false }
+    if p.command == 0 { return true }
+    p.command = 0
+    p.enable = 1
+    false
+}
+
+pub fn shutdown(p: *acpi.Power, tick: i64) {
+    if p.enable == 1 { p.enable = 0; return }
+    hw.shutdown(p, tick)
+}

@@ -282,7 +282,7 @@ each has switched tasks.
 | `:version`, `:hello`, `:files` | Print the compiler version, build the hello example, or exercise binary file I/O. |
 | `:kernel` | Rebuild from the guest's current source and compare with the original EFI image. |
 | `:disk`, `:sync` | Compare or save `/work` in [NVMe](nvme.md) or [studio](studio.md) mode. |
-| `:shutdown` | Ask to power off. Enter `y` and press Enter to confirm. Enter alone or Esc cancels. |
+| `:shutdown` | Save `/work` first with `:sync` if needed. Type `y` and press Enter to [stop jobs and power off](kernel.md#safe-shutdown). Enter alone or Esc cancels. |
 
 Open delimiters, block comments and raw strings automatically continue
 at `... `. A colon in a continued comment or raw string remains text.

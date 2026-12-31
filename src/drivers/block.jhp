@@ -10,6 +10,17 @@ pub struct Device {
     flush: fn(*u8) -> bool
 }
 
+// Once the final flush has completed, only the controller may be polled.
+// A failed write or flush leaves durability unknown for the rest of the
+// session. Never turn that failure into a successful RAM-only shutdown.
+pub type Phase = Offline | Online | Closing | Failed
+
+pub fn retire(d: *Device, phase: Phase, comptime stop: fn() -> bool) -> Phase {
+    if phase == Offline || phase == Failed { return phase }
+    if phase == Online && (d == null || d.flush == null || !d.flush(d.context)) { return Failed }
+    if stop() { Offline } else { Closing }
+}
+
 // Check the whole transfer before computing a byte offset or submitting
 // any part. The successful range is representable even at the i64 limit.
 pub verified fn fits(capacity: i64, sector: i64, size: i64) -> bool

@@ -119,9 +119,11 @@ On an RX 9060 XT booted from USB, run `:gpu probe` first. It checks the
 [experimental native driver](docs/gpu.md#try-the-experimental-rx-9060-xt-driver)
 without sending GPU commands.
 
-**To power off**, enter `:shutdown`, then `y` and Enter. An empty answer
-cancels. `:system` reports ACPI support. With a workspace disk, save
-`/work` with `:sync` first. Shutdown does not save changes automatically.
+**To power off**, save `/work` with `:sync` first if you use a workspace
+disk. Shutdown does not save changes automatically. Enter `:shutdown`,
+then `y` and Enter to stop background jobs and power off. Enter alone or
+Esc cancels. `:system` reports ACPI support. If [cleanup](docs/kernel.md#safe-shutdown)
+cannot finish, Jihoox reports the problem and keeps the session open.
 
 ## Check a change
 

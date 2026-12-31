@@ -76,8 +76,11 @@ validates checksums and address ranges, then looks for a static root
 `_S5` package in the DSDT or an SSDT. The [x86 driver](../src/arch/x86_64/power.jhp)
 supports fixed PM1 System I/O registers. It cannot evaluate AML methods
 such as `_PTS` or power off hardware-reduced ACPI systems. If discovery
-fails, Jihoox reports that power-off is unavailable. If an attempted
-shutdown returns, the session stays open. See the
+fails, Jihoox reports that power-off is unavailable. During
+[shutdown](kernel.md#safe-shutdown), Jihoox stops background jobs and
+waits for the USB controllers to halt. If S5 returns, it tries to reconnect
+the keyboards. The session stays open, but stopped jobs are gone. Use
+COM1 if the keyboard does not respond. See the
 [ACPI sleep transition specification](https://uefi.org/specs/ACPI/6.5/16_Waking_and_Sleeping.html).
 
 ## How input works

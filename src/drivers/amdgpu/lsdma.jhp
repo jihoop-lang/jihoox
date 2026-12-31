@@ -101,6 +101,12 @@ fn idle(e: *Engine, comptime read: fn(i64) -> i64) -> bool {
     false
 }
 
+// Successful tests fence their last command. After an uncertain result
+// only sample the FIFO, without resetting the primary display or retrying.
+pub fn stopped(e: *Engine, comptime read: fn(i64) -> i64) -> bool {
+    e.submitted == 0 || !e.disabled || (read(STATUS) & ~ERRORS) == CLEAN
+}
+
 // This path has no write callback. The console probes into a temporary
 // Engine. An actual test always takes a fresh sample and checks idle
 // again after saving pixels, immediately before each command.

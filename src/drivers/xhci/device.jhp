@@ -5,6 +5,7 @@ const DISABLE_SLOT = 10
 const ADDRESS_DEVICE = 11
 const CONFIGURE_ENDPOINT = 12
 const EVALUATE_CONTEXT = 13
+const STOP_ENDPOINT = 15
 const IN = 1 << 16
 const IMMEDIATE = 1 << 6
 const SETUP = 2 << 10

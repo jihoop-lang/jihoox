@@ -1,0 +1,18 @@
+// Both PCI transports acknowledge reset by returning zero in device
+// status. Keep every descriptor and buffer pinned until that happens.
+import "../arch/x86_64/spin.jhp" { pause }
+import "../arch/x86_64/timer.jhp" { tsc }
+
+// A retry only reads status. Clear the latch when starting a new
+// negotiation, after the device has acknowledged the previous reset.
+pub fn reset(issued: *bool, cycles: i64, comptime write: fn(i64), comptime read: fn() -> i64) -> bool {
+    if !*issued { write(0); *issued = true }
+    let start = tsc()
+    for spin in 0..1000000 {
+        let status = read()
+        if status == 0 { return true }
+        if status == 255 || tsc() - start >= cycles { return false }
+        pause()
+    }
+    false
+}

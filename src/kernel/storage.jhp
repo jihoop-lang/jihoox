@@ -1,7 +1,10 @@
 // Only an explicit boot archive selects a workspace transport, before SMP
 // startup. Init holds the kernel lock throughout each later transaction.
+type DiskMode = RamOnly | StudioDisk | NvmeDisk
+
 struct Storage {
-    requested: bool
+    mode: DiskMode
+    phase: block.Phase
     controller: virtio.Controller
     nvme: nvme.Controller
     mount: *diskfs.Mount
@@ -10,8 +13,38 @@ struct Storage {
     scratch: [var]u8
 }
 
-fn storage_mounted(store: *Storage) -> bool {
-    store.state.generation != 0 || (store.mount != null && store.mount.generation != 0)
+// Only published workspaces have a mount or a snapshot buffer. Never
+// flush or reconnect a foreign disk rejected by the boot checks.
+fn storage_attached(store: *Storage) -> bool {
+    store.mount != null || store.scratch.len != 0
+}
+
+fn stop_controller(store: *Storage) -> bool {
+    if store.mode == StudioDisk { return virtio.shutdown(&store.controller) }
+    if store.mount == null { return nvme.reject(&store.nvme) }
+    nvme.shutdown(&store.nvme)
+}
+
+// Flush only previously issued writes. Publishing the RAM tree, including
+// repairing a recovered generation, is exclusively an explicit :sync.
+fn stop_storage(store: *Storage) -> bool {
+    store.phase = block.retire(&store.device, store.phase, fn() => stop_controller(store))
+    store.phase == block.Offline
+}
+
+fn resume_storage(k: *Kernel) {
+    let store = &k.storage
+    if store.phase != block.Offline || !storage_attached(store) { return }
+    store.phase = block.Closing
+    let ready = if store.mount != null { nvme.resume(&store.nvme, diskfs.SERIAL, diskfs.SIZE) }
+    else { virtio.resume(&store.controller, snapshot.SERIAL, snapshot.SIZE) }
+    if ready {
+        store.phase = block.Online
+        write(&k.log, "[ok] Workspace disk back online\n")
+    } else {
+        stop_storage(store);
+        problem(&k.log, "Workspace disk offline. Files remain in RAM.\n")
+    }
 }
 
 // Nothing in the boot tree has escaped yet. Publish the larger cache only
@@ -36,13 +69,13 @@ fn open_nvme(k: *Kernel) -> bool {
             if disk != null && diskfs.open(mount, &store.device, disk, false, scratch) {
                 k.disk = disk
                 store.mount = mount
+                store.phase = block.Online
                 return true
             }
         }
     }
     if area != 0 { phys.free(&k.pages, area, heap_pages); }
     if state != 0 { phys.free(&k.pages, state, state_pages); }
-    nvme.shutdown(&store.nvme);
     false
 }
 
@@ -62,11 +95,11 @@ fn open_studio(k: *Kernel) -> bool {
     }
     store.scratch = data
     store.state = state
+    store.phase = block.Online
     true
 }
 
-fn nvme_info(log: *Log, mount: *diskfs.Mount, save: bool) {
-    let status = diskfs.sync(mount, save)
+fn nvme_info(log: *Log, mount: *diskfs.Mount, status: diskfs.Status) {
     let result = status.result
     if result == diskfs.Unavailable {
         problem(log, "Disk I/O failed. Saving is disabled until reboot.\n")
@@ -105,24 +138,49 @@ fn nvme_info(log: *Log, mount: *diskfs.Mount, save: bool) {
     write(log, "\n")
 }
 
-fn storage_info(k: *Kernel, save: bool) {
+fn measure_studio(k: *Kernel, usage: *snapshot.Survey) -> bool {
+    fs.visit(snapshot.Survey, k.disk, "/work", usage, snapshot.measure)
+}
+
+fn nvme_status(store: *Storage, save: bool) -> diskfs.Status {
+    let status = diskfs.sync(store.mount, save)
+    if status.result == diskfs.Unavailable { store.phase = block.Failed }
+    status
+}
+
+// A job can write while init is waiting for the confirmation line. A
+// previously clean tree must still match when init takes the lock back.
+fn storage_clean(k: *Kernel) -> bool {
+    let store = &k.storage
+    if store.phase != block.Online { return false }
+    if store.mount != null { return nvme_status(store, false).result == diskfs.Clean }
+    var usage = snapshot.survey(store.scratch)
+    fs.item(k.disk, "/work").directory && measure_studio(k, &usage) && snapshot.unchanged(&usage, &store.state)
+}
+
+// Return whether the displayed tree matches the saved generation.
+fn storage_info(k: *Kernel, save: bool) -> bool {
     let log = &k.log
     let store = &k.storage
     let state = &store.state
-    if !storage_mounted(store) {
-        if store.requested { problem(log, "Workspace disk unavailable. Check the image before rebooting.\n") }
+    if store.phase != block.Online {
+        if store.mode != RamOnly { problem(log, "Workspace disk unavailable. Check the image before rebooting.\n") }
         else { note(log, "RAM only. Boot with jihoop build nvme or jihoop build studio to save /work.\n") }
-        return
+        return false
     }
-    if store.mount != null { nvme_info(log, store.mount, save); return }
+    if store.mount != null {
+        let status = nvme_status(store, save)
+        nvme_info(log, store.mount, status)
+        return status.result == diskfs.Clean || status.result == diskfs.Saved
+    }
     if !fs.item(k.disk, "/work").directory {
         problem(log, "Missing /work directory. The saved copy is unchanged.\n")
-        return
+        return false
     }
     var usage = snapshot.survey(store.scratch)
-    if !fs.visit(snapshot.Survey, k.disk, "/work", &usage, snapshot.measure) {
+    if !measure_studio(k, &usage) {
         problem(log, "Cannot save /work. Check the paths and file types.\n")
-        return
+        return false
     }
     let same = snapshot.unchanged(&usage, state)
     if !snapshot.fits(&usage) {
@@ -134,8 +192,9 @@ fn storage_info(k: *Kernel, save: bool) {
         if !fs.visit(snapshot.Writer, k.disk, "/work", &w, snapshot.append) ||
             !snapshot.save(&store.device, state, &w) {
             state.generation = 0
+            store.phase = block.Failed
             problem(log, "Save failed. Check the disk before continuing.\n")
-            return
+            return false
         }
         styled(log, "Saved /work", fb.OKAY)
     } else if same { styled(log, "/work matches disk", fb.OKAY) }
@@ -151,4 +210,5 @@ fn storage_info(k: *Kernel, save: bool) {
     write(log, " of ")
     number(log, snapshot.LIMIT)
     write(log, " bytes\n")
+    same || (save && snapshot.fits(&usage))
 }

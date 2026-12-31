@@ -49,6 +49,41 @@ fn saved(f: *Fixture, generation: i64, written: i64) {
     expect_equal(f.image.flushes, before + 2)
 }
 
+fn unexpected_stop() -> bool {
+    fail("stopped a device without a confirmed flush")
+    false
+}
+
+// Failed durability cannot be cleared by pressing y a second time.
+pub fn test_shutdown_failure(ctx: *Context) {
+    var disk = zeroed(Disk)
+    var dev = device(ctx, &disk, BLOCK, BLOCK)
+    disk.fail = 1
+    let phase = block.retire(&dev, block.Online, unexpected_stop)
+    expect(phase == block.Failed)
+    expect(block.retire(&dev, phase, unexpected_stop) == block.Failed)
+    dev.flush = null
+    expect(block.retire(&dev, block.Online, unexpected_stop) == block.Failed)
+    expect(block.retire(null, block.Online, unexpected_stop) == block.Failed)
+    expect_equal(disk.operations, 1)
+    expect_equal(disk.flushes, 1)
+}
+
+// A late controller stop can be confirmed without reusing the old queue.
+pub fn test_shutdown(ctx: *Context) {
+    var disk = zeroed(Disk)
+    var dev = device(ctx, &disk, BLOCK, BLOCK)
+    let pending = block.retire(&dev, block.Online, fn() => false)
+    expect(pending == block.Closing)
+    expect_equal(disk.flushes, 1)
+    dev.flush = null
+    let stopped = block.retire(&dev, pending, fn() => true)
+    expect(stopped == block.Offline)
+    expect(block.retire(&dev, stopped, unexpected_stop) == block.Offline)
+    expect_equal(disk.operations, 1)
+    expect_equal(disk.writes, 0)
+}
+
 // Block allocation excludes reserved, live and already claimed addresses.
 pub fn test_allocation(ctx: *Context) {
     let live = [0, 0, -1, 0, 7, 0]

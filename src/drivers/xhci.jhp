@@ -1,5 +1,5 @@
-// Poll the primary event ring from the input thread. All enumeration and
-// allocation finish on the init stack before the first user process starts.
+// Poll the primary event ring from the input thread. Init allocates DMA
+// pages once and owns enumeration at boot and after a returned power-off.
 // Only USB 2 root ports and HID boot keyboard interfaces are claimed.
 import "../arch/x86_64/mmio.jhp" as mmio
 import "../arch/x86_64/pci.jhp" as pci
@@ -54,6 +54,7 @@ pub struct Controller {
     private devices: [layout.MAX_KEYBOARDS]Device
     private count: i64
     private failed: bool
+    private halted: bool
 }
 
 // The host controller latches a 64-bit register after its high dword.
@@ -163,9 +164,9 @@ fn take(c: *Controller, e: *ring.Trb) -> bool {
     true
 }
 
-// No interrupt transfers run during enumeration. Match command completion
-// by address and endpoint-zero events by slot. Abort the controller if a
-// command times out, since a late completion could still reference DMA.
+// Match commands by address and endpoint-zero events by slot. During
+// shutdown, consume interrupt completions without reposting them. Stop
+// issuing commands after a timeout since late completions may refer to DMA.
 fn completion(c: *Controller, command: i64, slot: i64) -> ring.Trb {
     let start = timer.tsc()
     var event = zeroed(ring.Trb)
@@ -202,6 +203,17 @@ fn skipped(log: *Log, reason: str) -> *Controller {
     null
 }
 
+fn run(c: *Controller, log: *Log) -> bool {
+    if start(c) { enumerate(c, log) } else { c.failed = true }
+    if c.failed || c.count == 0 { return false }
+    for i in 0..c.count {
+        if i >= c.devices.len { break }
+        let d = &c.devices[i]
+        for n in 0..d.pending.len { post(c, d, n) }
+    }
+    true
+}
+
 fn connect(s: *vm.Space, bdf: i64, cycles: i64, log: *Log) -> *Controller {
     let bar = pci.mmio(bdf)
     if bar == 0 || !pci.enable(bdf) { return skipped(log, "PCI memory unavailable") }
@@ -231,21 +243,18 @@ fn connect(s: *vm.Space, bdf: i64, cycles: i64, log: *Log) -> *Controller {
         phys.free(s.pages, addr, size);
         return skipped(log, "reset or bus mastering failed")
     }
-    if start(c) { enumerate(c, log) } else { c.failed = true }
-    if c.count == 0 || c.failed {
-        // Keep all DMA pages pinned if the controller did not halt.
-        let failed = c.failed
-        if !halt(c) { return skipped(log, "halt timed out") }
-        phys.free(s.pages, addr, size);
-        if failed { return skipped(log, "controller stopped during setup") }
-        return null
+    if run(c, log) { return c }
+    // Retain the failed controller as well as its pinned pages so that
+    // power off can still verify a halt without polling its event ring.
+    if !halt(c) {
+        write(log, "[skip] xHCI halt timed out\n")
+        c.failed = true
+        return c
     }
-    for i in 0..c.count {
-        if i >= c.devices.len { break }
-        let d = &c.devices[i]
-        for n in 0..d.pending.len { post(c, d, n) }
-    }
-    c
+    let failed = c.failed
+    phys.free(s.pages, addr, size);
+    if failed { return skipped(log, "controller stopped during setup") }
+    null
 }
 
 pub fn init(s: *vm.Space, controllers: []i64, cycles: i64, log: *Log) -> *Controller {
@@ -260,6 +269,63 @@ pub fn init(s: *vm.Space, controllers: []i64, cycles: i64, log: *Log) -> *Contro
         head = c
     }
     head
+}
+
+// Init holds the kernel lock. No input worker can repost an interrupt
+// transfer while we drain the endpoints and wait for HCHalted on each HC.
+pub fn shutdown(head: *Controller) -> bool {
+    var c = head
+    var ok = true
+    while c != null {
+        for i in 0..c.count {
+            if c.failed || c.halted || i >= c.devices.len { break }
+            let d = &c.devices[i]
+            if issue(c, STOP_ENDPOINT, d.slot, 0, d.dci << 16) == d.slot {
+                issue(c, DISABLE_SLOT, d.slot, 0, 0);
+            }
+        }
+        // A command can fail on a disconnected keyboard. HCHalted is the
+        // required acknowledgement even when all slot releases succeeded.
+        c.halted = halt(c)
+        if !c.halted { c.failed = true; ok = false }
+        c = c.next
+    }
+    ok
+}
+
+// A returned S5 attempt may have lost transfer events while stopping
+// endpoints. Only after reset may we reuse the pinned rings and reports.
+pub fn resume(head: *Controller, log: *Log) -> bool {
+    var c = head
+    var ok = true
+    while c != null {
+        if c.halted && !c.failed {
+            let dma = c.dma as *i64
+            let pads = c.caps.scratchpads
+            if dma == null || pads < 0 || pads > 1023 || !reset(c) {
+                c.failed = true
+            } else {
+                mmio.fence()
+                clear(slice_from(dma, (SCRATCH + pads * PAGE) / 8))
+                c.devices = zeroed([layout.MAX_KEYBOARDS]Device)
+                c.count = 0
+                c.halted = false
+                if !run(c, log) { c.failed = true; c.halted = halt(c) }
+            }
+        }
+        if c.failed { ok = false }
+        c = c.next
+    }
+    ok
+}
+
+pub fn online(head: *Controller) -> bool {
+    var c = head
+    while c != null {
+        if !c.failed && !c.halted && c.count > 0 { return true }
+        c = c.next
+    }
+    false
 }
 
 // Print the identities after the boot checks. Composite mice can also
@@ -293,12 +359,12 @@ pub fn poll(head: *Controller, queue: *Keys) {
     while c != null {
         var event = zeroed(ring.Trb)
         for i in 0..32 {
-            if c.failed || !take(c, &event) { break }
+            if c.failed || c.halted || !take(c, &event) { break }
             if ring.kind(event) == ring.TRANSFER { receive(c, event, queue) }
             if ring.kind(event) == 37 { c.failed = true }
         }
         for i in 0..c.count {
-            if c.failed || i >= c.devices.len { break }
+            if c.failed || c.halted || i >= c.devices.len { break }
             let d = &c.devices[i]
             if hid.repeating(&d.state) {
                 let status = mmio.read(port_status(c, d.port))

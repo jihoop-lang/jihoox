@@ -1,0 +1,28 @@
+// Only interactive/shutdown installs this wrapper. Hide the first
+// completion so the kernel must retry a real, already retired controller.
+import "real_nvme.jhp" as hw
+import "block.jhp" as block
+import "../memory/paging.jhp" as vm
+
+pub struct Controller {
+    private controller: hw.Controller
+    private delayed: bool
+}
+
+pub fn init(c: *Controller, s: *vm.Space, tick: i64, serial: str, bytes: i64, dev: *block.Device) -> bool {
+    hw.init(&c.controller, s, tick, serial, bytes, dev)
+}
+
+pub fn logical_size(c: *Controller) -> i64 { hw.logical_size(&c.controller) }
+pub fn reject(c: *Controller) -> bool { hw.reject(&c.controller) }
+
+pub fn shutdown(c: *Controller) -> bool {
+    if !hw.shutdown(&c.controller) { return false }
+    if c.delayed { return true }
+    c.delayed = true
+    false
+}
+
+pub fn resume(c: *Controller, serial: str, bytes: i64) -> bool {
+    hw.resume(&c.controller, serial, bytes)
+}

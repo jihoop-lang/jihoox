@@ -7,37 +7,12 @@ struct Workspace {
     entries: [128]fs.Entry
     results: browse.Page
     devices: str
+    ps2: bool
     overview: bool
 }
 
 fn note(log: *Log, text: str) { styled(log, text, fb.MUTED) }
 fn problem(log: *Log, text: str) { styled(log, text, fb.ERROR) }
-
-fn turn_off(k: *Kernel) {
-    let log = &k.log
-    if !acpi.available(&k.power) {
-        problem(log, "ACPI power off is unavailable on this machine.\n")
-        return
-    }
-    if storage_mounted(&k.storage) {
-        storage_info(k, false)
-        styled(log, "Power off Jihoox? Unsaved RAM changes will be lost. [y/N] ", fb.VALUE)
-    } else { styled(log, "Power off Jihoox? All RAM files will be lost. [y/N] ", fb.VALUE) }
-    var reply = zeroed(line.Line)
-    if terminal.edit(log, &k.input, &reply) != 10 || !commands.confirm(line.text(&reply)) {
-        note(log, "Shutdown cancelled.\n")
-        return
-    }
-    if k.storage.mount != null {
-        if !nvme.shutdown(&k.storage.nvme) { problem(log, "NVMe shutdown could not be confirmed.\n") }
-        k.storage.mount = null
-    }
-    gpu.close(&k.graphics, log)
-    styled(log, "Powering off...\n", fb.OKAY)
-    cpu.disable()
-    power.shutdown(&k.power, k.info.tsc_per_tick)
-    problem(log, "The machine did not power off. Your session is still open.\n")
-}
 
 fn inspect_image(log: *Log, bytes: []u8) {
     let info = describe(bytes)
@@ -147,7 +122,7 @@ fn system_info(k: *Kernel, w: *Workspace) {
     note(log, "Use :log for boot details.\n")
 }
 
-// Yield on the init stack while the PHY settles. The timer wakes init
+// Yield on the init stack during a bounded wait. The timer wakes init
 // on CPU 0, leaving the input worker and user jobs free to run.
 fn sleep_init(k: *Kernel, ms: i64) {
     let until = time.after_ms(k.ticks, ms)
@@ -177,7 +152,10 @@ fn command(k: *Kernel, w: *Workspace, cmd: commands.Command) {
     if cmd.arg.len > 0 { problem(log, "Unexpected argument. Try :help.\n"); return }
     if name == ":more" { next_results(k, w) }
     else if name == ":shutdown" { turn_off(k) }
-    else if name == ":disk" || name == ":sync" { storage_info(k, name == ":sync") }
+    else if name == ":disk" || name == ":sync" {
+        storage_info(k, name == ":sync");
+        if k.storage.phase == block.Failed { refresh_devices(k) }
+    }
     else if name == ":system" { system_info(k, w) }
     else if name == ":log" { write(log, transcript(log)) }
     else if name == ":version" { version(k); }
@@ -187,19 +165,29 @@ fn command(k: *Kernel, w: *Workspace, cmd: commands.Command) {
     else { problem(log, "Unknown command. Try :help.\n") }
 }
 
-fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
-    let log = &k.log
-    let w = frame_pages(k, (size_of(Workspace) + phys.PAGE_SIZE - 1) / phys.PAGE_SIZE) as *Workspace
+fn update_devices(k: *Kernel, w: *Workspace, usb: bool) {
     w.devices = if usb { "USB keyboard   /   RAM only" }
-    else if ps2 { "PS/2 keyboard   /   RAM only" }
+    else if w.ps2 { "PS/2 keyboard   /   RAM only" }
     else { "COM1   /   RAM only" }
-    let mounted = storage_mounted(&k.storage)
-    if mounted {
+    if k.storage.phase == block.Online {
         w.devices = if usb { "USB keyboard   /   :sync /work" }
-        else if ps2 { "PS/2 keyboard   /   :sync /work" }
+        else if w.ps2 { "PS/2 keyboard   /   :sync /work" }
         else { "COM1   /   :sync /work" }
     }
     k.screen_status = w.devices
+}
+
+fn refresh_devices(k: *Kernel) {
+    update_devices(k, k.workspace, xhci.online(k.usb))
+    fb.title(&k.log.console, "Workspace", k.workspace.devices)
+}
+
+fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
+    let log = &k.log
+    let w = frame_pages(k, (size_of(Workspace) + phys.PAGE_SIZE - 1) / phys.PAGE_SIZE) as *Workspace
+    w.ps2 = ps2
+    update_devices(k, w, usb)
+    let mounted = k.storage.phase == block.Online
     log.recording = false
     fb.clear(&log.console)
     fb.title(&log.console, "Workspace", w.devices)
@@ -244,7 +232,7 @@ fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
         styled(log, ":sync", fb.RUN)
         note(log, " saves /work to disk. Other files stay in RAM. ")
     } else {
-        if k.storage.requested { problem(log, "Workspace disk unavailable. Continuing in RAM.\n") }
+        if k.storage.mode != RamOnly { problem(log, "Workspace disk unavailable. Continuing in RAM.\n") }
         note(log, "Files live in RAM until shutdown. ")
     }
     if acpi.available(&k.power) {

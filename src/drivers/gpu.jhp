@@ -195,7 +195,7 @@ pub fn test(g: *Graphics, log: *Log) -> bool {
         return true
     }
     if g.renderer.failed { write(log, "VirGL disabled after a failed GPU test.\n"); return false }
-    if g.page == null { write(log, "No supported GPU command engine.\n"); return false }
+    if g.page == null || !transport.ready(&g.queue) { write(log, "No supported GPU command engine.\n"); return false }
     if !virgl.test(&g.renderer, g.page, fn(request, reply) => transport.submit(&g.queue, request, reply)) {
         write(log, "VirGL test failed   ")
         write(log, g.renderer.channel.reason)
@@ -221,7 +221,7 @@ fn drm_error(g: *Graphics, log: *Log) {
 }
 
 pub fn test_sdma(g: *Graphics, log: *Log) -> bool {
-    if !g.guest.available { write(log, "No RX 9060 XT DRM context.\n"); return false }
+    if !g.guest.available || !transport.ready(&g.queue) { write(log, "No RX 9060 XT DRM context.\n"); return false }
     if !amd.test(&g.guest, fn(request, reply) => transport.submit(&g.queue, request, reply)) {
         drm_error(g, log)
         return false
@@ -230,9 +230,14 @@ pub fn test_sdma(g: *Graphics, log: *Log) -> bool {
     true
 }
 
-pub fn close(g: *Graphics, log: *Log) {
-    if !g.guest.active || g.guest.failed { return }
-    if amd.close(&g.guest, fn(request, reply) => transport.submit(&g.queue, request, reply)) {
-        write(log, "[ok] AMDGPU DRM context released\n")
-    } else { drm_error(g, log) }
+pub fn close(g: *Graphics, log: *Log) -> bool {
+    if !lsdma.stopped(&g.pio, fn(offset) => mmio.read(g.regs + offset)) { return false }
+    if g.guest.active && !g.guest.failed {
+        if amd.close(&g.guest, fn(request, reply) => transport.submit(&g.queue, request, reply)) {
+            write(log, "[ok] AMDGPU DRM context released\n")
+        } else { drm_error(g, log) }
+    }
+    // Reset also retires partially created objects after a failed test.
+    // Never reuse their IDs or the DMA queue if the machine stays on.
+    transport.shutdown(&g.queue)
 }

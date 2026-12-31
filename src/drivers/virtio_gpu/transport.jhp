@@ -8,6 +8,7 @@ import "../../arch/x86_64/timer.jhp" as timer
 import "../../memory/layout.jhp" { PAGE_SIZE }
 import "../../memory/paging.jhp" as paging
 import "../../memory/physical.jhp" as phys
+import "../virtio.jhp" as virtio
 import "ring.jhp" as ring
 
 const STATUS = 20
@@ -22,6 +23,7 @@ pub struct Queue {
     private cycles: i64
     private sequence: i64
     private live: bool
+    private reset_issued: bool
 }
 
 pub fn ready(q: *Queue) -> bool { q != null && q.live }
@@ -35,17 +37,16 @@ fn offered(regs: *u8, bank: i64) -> i64 {
     bits
 }
 
-fn negotiate(regs: *u8, cycles: i64, shared: bool) -> i64 {
-    // Do not reset a 2D-only device or configure any of its queues.
-    if (offered(regs, 0) & config.GPU_VIRGL) == 0 { return 0 }
-    mmio.write8(regs + STATUS, 0)
-    let start = timer.tsc()
-    for spin in 0..1000000 {
-        if mmio.read8(regs + STATUS) == 0 { break }
-        if timer.tsc() - start >= cycles { return 0 }
-        pause()
-    }
-    if mmio.read8(regs + STATUS) != 0 { return 0 }
+// A failed queue may still have an outstanding DMA transfer. Stop it
+// through the status register without submitting another descriptor.
+pub fn shutdown(q: *Queue) -> bool {
+    if q.regs == null { return true }
+    q.live = false
+    let status = q.regs + STATUS
+    virtio.reset(&q.reset_issued, q.cycles, fn(value) => mmio.write8(status, value), fn() => mmio.read8(status))
+}
+
+fn negotiate(regs: *u8, shared: bool) -> i64 {
     mmio.write8(regs + STATUS, 1)
     mmio.write8(regs + STATUS, 3)
     let features = config.gpu_features(offered(regs, 0), shared)
@@ -71,10 +72,13 @@ pub fn init(q: *Queue, space: *paging.Space, cycles: i64) -> bool {
     let bars = pci.gpu_bars()
     if bars.regs == 0 { return false }
     let regs = paging.mmio(space, bars.regs, config.GPU_WINDOW)
-    if regs == null { return false }
+    // Never claim or reset the secondary adapter if it only supports 2D.
+    if regs == null || (offered(regs, 0) & config.GPU_VIRGL) == 0 { return false }
     q.regs = regs
     q.cycles = cycles * timer.HZ * 2
-    let features = negotiate(regs, q.cycles, bars.host != 0)
+    if !shutdown(q) { return false }
+    q.reset_issued = false
+    let features = negotiate(regs, bars.host != 0)
     if features == 0 { return false }
     mmio.write16(regs + 22, 0) // Select controlq.
     let count = mmio.read16(regs + 24)

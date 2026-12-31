@@ -18,7 +18,7 @@ fn help(topic: str) {
         print("  :gpu sdma        Test AMD SDMA on a virtualized RX 9060 XT\n")
         print("  :version :hello  :files  :kernel   Run compiler and system checks\n")
         print("  :clear           Clear the screen\n")
-        print("  :shutdown        Power off after confirmation\n\n")
+        print("  :shutdown        Confirm to stop jobs and power off. Save /work with :sync.\n\n")
         note("  Ctrl+R search history    Up/Down recall    Right accept suggestion\n")
         note("  PgUp/PgDn scroll    Esc cancel    Ctrl+L clear    Ctrl+U erase to start\n")
     } else if topic == "ko" || topic == "한글" {
@@ -41,7 +41,7 @@ fn help(topic: str) {
         print("  :gpu sdma                     가상화된 RX 9060 XT에서 SDMA 검사\n")
         print("  :bg :kernel                   커널 다시 빌드    :jobs   작업 목록\n\n")
         note("  nvme와 studio 모드에서는 :sync로 /work를 디스크에 저장하세요.\n")
-        note("  :shutdown으로 종료하면 RAM에만 있던 파일은 사라집니다.\n")
+        note("  :shutdown을 확인하면 작업이 중단되고 RAM에만 있던 파일은 사라집니다.\n")
     } else if topic == "code" {
         console.styled("Jihoop declarations and expressions\n\n", console.RUN)
         print("  let x = 6\n  fn twice(n) = n + n\n  twice(x)\n  :type twice(x)\n\n")

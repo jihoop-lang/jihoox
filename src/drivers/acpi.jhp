@@ -226,3 +226,26 @@ pub const SLP_EN = 1 << 13
 pub fn select_sleep(current: i64, kind: i64) -> i64 {
     (current & 0xc3fb) | (kind << 10)
 }
+
+// A floating I/O bus reads back all ones. Never enable ACPI or request
+// sleep if either advertised control port no longer responds.
+pub fn mode(a: i64, b: i64) -> i64 {
+    if a == 0xffff || b == 0xffff { return -1 }
+    (a | b) & 1
+}
+
+// Recheck the live controls after device teardown. Never enable ACPI a
+// second time or write either sleep type when one port has disappeared.
+pub fn request_s5(p: *Power, comptime read: fn(i64) -> i64, comptime write: fn(i64, i64)) -> bool {
+    if !available(p) { return false }
+    let a = read(p.pm1a)
+    let b = if p.pm1b == 0 { 0 } else { read(p.pm1b) }
+    if mode(a, b) != 1 { return false }
+    let first = select_sleep(a, p.sleep.a)
+    let other = select_sleep(b, p.sleep.b)
+    write(p.pm1a, first)
+    if p.pm1b != 0 { write(p.pm1b, other) }
+    write(p.pm1a, first | SLP_EN)
+    if p.pm1b != 0 { write(p.pm1b, other | SLP_EN) }
+    true
+}

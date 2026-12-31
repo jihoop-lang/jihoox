@@ -32,3 +32,11 @@ pub fn read() -> u8 {
 pub fn write(text: str) {
     for ch in text { put(ch) }
 }
+
+// At power off wait for the final byte to leave the shift register as
+// well as the FIFO. An absent or stuck diagnostic port is optional.
+pub fn drain() {
+    for attempt in 0..65536 {
+        if (in8(COM + 5) & 0x40) != 0 { return }
+    }
+}
