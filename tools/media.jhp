@@ -36,6 +36,16 @@ fn compiler_image(ctx: *Context, esp: str, inputs: str) -> str {
     file
 }
 
+// An installed compiler can accompany an explicitly supplied checker.
+// Without a source snapshot or an override, omit the optional checker.
+fn checker_image(ctx: *Context, esp: str, inputs: str) -> str {
+    let supplied = getenv(ctx, "JIHOOX_JPROOF")
+    if supplied != "" || getenv(ctx, "JIHOOX_COMPILER") != "" { return supplied }
+    let file = format(ctx.mem, f"{esp}.jproof")
+    compiler.checker(ctx, inputs, file);
+    file
+}
+
 pub fn prepare(ctx: *Context, esp: str, mode: Mode) {
     prepare_from(ctx, esp, mode, "")
 }
@@ -50,6 +60,7 @@ pub fn prepare_from(ctx: *Context, esp: str, mode: Mode, inbox: str) {
     pack.snapshot(ctx, toolchain_lib(ctx), lib)
     let guest = compiler_image(ctx, esp, inputs)
     expect_image(guest, "x86_64-jihoox")
+    let checker = checker_image(ctx, esp, inputs)
     let dir = format(ctx.mem, f"{esp}/EFI/BOOT")
     let file = format(ctx.mem, f"{dir}/BOOTX64.EFI")
     let client = format(ctx.mem, f"{esp}.edit")
@@ -60,7 +71,7 @@ pub fn prepare_from(ctx: *Context, esp: str, mode: Mode, inbox: str) {
     expect_image(client, "x86_64-jihoox")
     expect_image(shell, "x86_64-jihoox")
     pack.image(ctx, format(ctx.mem, f"{dir}/JIHOOX.FS"), pack.Inputs {
-            compiler: guest, client, shell, lib: option(ctx, "JIHOOX_LIB", lib), root: "root", source, efi: file, mode, inbox
+            compiler: guest, checker, client, shell, lib: option(ctx, "JIHOOX_LIB", lib), root: "root", source, efi: file, mode, inbox
         })
 }
 

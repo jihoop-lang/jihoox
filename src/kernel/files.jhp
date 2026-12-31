@@ -24,6 +24,19 @@ fn directory(k: *Kernel, w: *Workspace) {
 
 // Pass the two paths as separate arguments. Use absolute names so a
 // leading dash cannot become an option, and require a new destination.
+fn new_output(k: *Kernel, dest: *line.Line, name: str, suffix: str) -> bool {
+    if name.len > 0 && name[0] != '/' { line.insert(dest, "/"); }
+    if name == "" || !line.insert(dest, name) || !line.insert(dest, suffix) {
+        problem(&k.log, "Path is too long.\n")
+        return false
+    }
+    if fs.item(k.disk, line.text(dest)).inode != 0 {
+        problem(&k.log, "Choose a new output path.\n")
+        return false
+    }
+    true
+}
+
 fn debug_command(k: *Kernel, text: str) {
     let pair = commands.pair(text)
     if pair.source == "" || pair.dest == "" {
@@ -31,19 +44,38 @@ fn debug_command(k: *Kernel, text: str) {
         return
     }
     var source = zeroed(line.Line)
-    if !program_path(k, &source, pair.source) { return }
     var dest = zeroed(line.Line)
-    let name = pair.dest
-    if name.len > 0 && name[0] != '/' { line.insert(&dest, "/"); }
-    if !line.insert(&dest, name) { problem(&k.log, "Path is too long.\n"); return }
-    let output = line.text(&dest)
-    if fs.item(k.disk, output).inode != 0 {
-        problem(&k.log, "Choose a new output path.\n")
-        return
-    }
-    let status = run(k, ["/bin/jihoop", "build", "--offline", "-O0", "-g", line.text(&source), "-o", output])
+    if !program_path(k, &source, pair.source) || !new_output(k, &dest, pair.dest, "") { return }
+    let status = run(k, ["/bin/jihoop", "build", "--offline", "-O0", "-g", line.text(&source), "-o", line.text(&dest)])
     if status != 0 { report_exit(k, status) }
     else { styled(&k.log, "Debug build complete.\n", fb.OKAY) }
+}
+
+// Keep both artifacts so the caller can inspect the statement or replay
+// it against an independently supplied goal. Never run the source itself.
+fn prove_command(k: *Kernel, text: str) {
+    let pair = commands.pair(text)
+    if pair.source == "" || pair.dest == "" {
+        problem(&k.log, "Use :prove source.jihoop -> name.\n")
+        return
+    }
+    if !fs.regular(k.disk, "/bin/jproof") {
+        problem(&k.log, "Install /bin/jproof in the guest image first.\n")
+        return
+    }
+    var file = zeroed(line.Line)
+    var proof = zeroed(line.Line)
+    var goals = zeroed(line.Line)
+    if !program_path(k, &file, pair.source) || !new_output(k, &proof, pair.dest, ".jcube") ||
+        !new_output(k, &goals, pair.dest, ".jgoals") { return }
+    let source = line.text(&file)
+    let certificate = line.text(&proof)
+    let expected = line.text(&goals)
+    let first = run(k, ["/bin/jihoop", "check", "--offline", "--lib", "--cubical-proof", certificate, source])
+    if first != 0 { report_exit(k, first); return }
+    let second = run(k, ["/bin/jihoop", "check", "--offline", "--lib", "--cubical-goals", expected, source])
+    if second != 0 { report_exit(k, second); return }
+    report_exit(k, run(k, ["/bin/jproof", certificate, expected]))
 }
 
 fn file_command(k: *Kernel, w: *Workspace, name: str, path: str) {
@@ -55,6 +87,7 @@ fn file_command(k: *Kernel, w: *Workspace, name: str, path: str) {
     }
     if name == ":open" { open_result(k, w, path); return }
     if name == ":run" { run_command(k, path, false); return }
+    if name == ":prove" { prove_command(k, path); return }
     if name == ":debug" { debug_command(k, path); return }
     if name == ":build" || name == ":test" || name == ":check" {
         if path == "" { problem(log, "Choose a path. Try /examples/project.\n") }

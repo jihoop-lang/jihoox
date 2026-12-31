@@ -47,7 +47,7 @@ fn command_names(m: *Matches, input: str) {
     choices(m, input, [":begin", ":bg", ":build", ":cancel", ":cat", ":check", ":checked", ":clear", ":cp",
             ":debug", ":disk", ":edit", ":end", ":fetch", ":fg", ":files", ":find", ":gpu", ":grep", ":hello", ":help", ":inspect",
             ":jobs", ":kernel", ":kill", ":link", ":load", ":log", ":ls", ":mkdir", ":more", ":mv", ":open",
-            ":output", ":reset", ":rm", ":run", ":save", ":show", ":shutdown", ":stat", ":sync",
+            ":output", ":prove", ":reset", ":rm", ":run", ":save", ":show", ":shutdown", ":stat", ":sync",
             ":system", ":test", ":type", ":undo", ":version", ":wait", ":where"])
 }
 
@@ -106,7 +106,7 @@ fn candidates(mem: *Arena, m: *Matches, text: str,
         m.count = 1
         return arg
     }
-    if cmd.name == ":cp" || cmd.name == ":mv" || cmd.name == ":debug" {
+    if cmd.name == ":cp" || cmd.name == ":mv" || cmd.name == ":debug" || cmd.name == ":prove" {
         if cmd.name.len > input.len { return "" }
         let names = pair(left(input[cmd.name.len..]))
         if names.source != "" { return paths(mem, m, names.dest, false, true, list) }

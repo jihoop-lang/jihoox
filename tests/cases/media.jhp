@@ -26,6 +26,7 @@ fn fixture(ctx: *Context) {
     let guest = format(ctx.mem, f"{project}/test-guest")
     jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "-e", "fn main() {}", "-o", guest])
     set_env(ctx, "JIHOOX_COMPILER", guest)
+    set_env(ctx, "JIHOOX_JPROOF", "")
 }
 
 // Small compiler fixture with one dependency in each snapshotted tree.
@@ -78,6 +79,35 @@ fn main(argc: i64, argv: **u8) {
     set_env(&delegate, "JIHOOP", ctx.compiler)
     expect_equal(build_cached(&delegate, "dir 6", false), next)
     expect_equal(build_cached(&delegate, "dir 7", true), next)
+}
+
+fn checker_cached(ctx: *Context, dest: str, hit: bool) -> str {
+    let path = format(ctx.mem, f"out/{dest}")
+    let file = format(ctx.mem, f"{path}/checker")
+    for tree in ["proof", "lib"] { pack.snapshot(ctx, tree, format(ctx.mem, f"{path}/{tree}")) }
+    expect_equal(compiler.checker(ctx, path, file), hit)
+    let data = read(ctx, file)
+    expect_equal(jx.inspect(data).services, abi.CONSOLE | abi.FILES)
+    data
+}
+
+// A compiler-only edit cannot change the independent checker. Both
+// imported proof code and the library do affect its output.
+pub fn test_checker_cache(ctx: *Context) {
+    cache_fixture(ctx)
+    write(ctx, "proof/main.jhp", `import "check.jhp" { value }
+fn main() -> i64 = value()`)
+    let first = checker_cached(ctx, "one", false)
+    replace_file(ctx, "compiler/main.jhp", "fn main() -> i64 = 97")
+    expect_equal(checker_cached(ctx, "two", true), first)
+    replace_file(ctx, "lib/value.jhp", "pub fn answer() -> i64 = 42")
+    let next = checker_cached(ctx, "three", false)
+    expect(first != next)
+    replace_file(ctx, "proof/check.jhp", "pub fn value() -> i64 = 43")
+    let last = checker_cached(ctx, "four", false)
+    expect(last != next)
+    set_env(ctx, "JIHOOX_NO_CACHE", "1")
+    expect_equal(checker_cached(ctx, "five", false), last)
 }
 
 // A cache is optional. Detect damaged image bytes even with a valid
@@ -225,6 +255,36 @@ fn volume(ctx: *Context, dir: str, efi: str, mode: str) -> []Entry {
     expect_equal(v.version, config.project().version)
     expect(v.original == efi)
     vec.view(v.files)
+}
+
+// A compiler override omits the checker unless the host provides one.
+// Validate the grant on the bytes actually published in the archive.
+pub fn test_checker_image(ctx: *Context) {
+    fixture(ctx)
+    let build = [ctx.compiler, "build", "--offline", ctx.opt]
+    let path = "out/esp/EFI/BOOT/JIHOOX.FS"
+    jihoop(ctx, ["build", "--offline", ctx.opt])
+    let efi = read(ctx, "out/esp/EFI/BOOT/BOOTX64.EFI")
+    for file in volume(ctx, "out/esp", efi, "interactive") { expect(file.name != "/bin/jproof") }
+    set_env(ctx, "JIHOOX_JPROOF", "test-guest")
+    expect_command(ctx, build, 1, AnyOutput, includes("jproof requires a JX64 image with only console and files"))
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "--services", "console,files",
+            "-e", "fn main() {}", "-o", "checker"])
+    set_env(ctx, "JIHOOX_JPROOF", "checker")
+    jihoop(ctx, ["build", "--offline", ctx.opt])
+    var seen = false
+    for file in volume(ctx, "out/esp", efi, "interactive") {
+        if file.name == "/bin/jproof" {
+            expect_equal(file.contents, read(ctx, "checker"))
+            seen = true
+        }
+    }
+    expect(seen)
+    let good = read(ctx, path)
+    mkdir(ctx, "root/bin/jproof")
+    write(ctx, "root/bin/jproof/bad", "occupied")
+    expect_command(ctx, build, 1, AnyOutput, includes("guest root overlaps"))
+    expect(read(ctx, path) == good)
 }
 
 // All five volumes contain identical kernels and differ only in /boot/mode.

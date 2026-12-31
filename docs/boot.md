@@ -5,12 +5,12 @@
 The default [build](../build.jhp) writes two files into `out/esp/EFI/BOOT`.
 The [hardware target](usb.md) uses `out/hardware/EFI/BOOT`.
 `BOOTX64.EFI` contains both the UEFI loader and the kernel. `JIHOOX.FS`
-supplies the shell, editor, guest compiler, its library and the files
+supplies the shell, editor, guest compiler, proof checker, library and files
 under [root](../root/).
 It also carries the [kernel sources](../src/) and a copy of the EFI image
 for a byte-for-byte rebuild check inside Jihoox. Keep both files on the
 same FAT volume. The firmware loads the EFI image. Jihoox loads the
-shell, editor and compiler as [JX64](jx.md) user programs. The media
+shell, editor, compiler and checker as [JX64](jx.md) user programs. The media
 builder checks each format before publishing the boot files.
 
 The [staging step](../tools/stage.jhp) builds in a fresh directory.
@@ -22,28 +22,34 @@ Put guest additions in `root/` so they survive a rebuild. The image
 target also prepares a 32 MiB FAT disk there before publication.
 
 By default the [build tools](../tools/media.jhp) cross-compile
-`compiler/main.jhp` for `x86_64-jihoox` with `-O3`. They find the source
+`compiler/main.jhp` and `proof/main.jhp` for `x86_64-jihoox` with `-O3`.
+They find the source
 next to the host compiler's library, selected with `JIHOOP_LIB` if set.
 The guest gets the same library. If the host toolchain has no source,
-set `JIHOOX_COMPILER` to a compiler built for Jihoox. Use `JIHOOX_LIB`
+set `JIHOOX_COMPILER` to a compiler built for Jihoox. To use
+[`:prove`](workspace.md#replay-a-proof) with this override, set
+`JIHOOX_JPROOF` to a matching JX64 checker built with
+`--services console,files`. Otherwise the image omits the checker.
+The builder rejects any other grant. Use `JIHOOX_LIB`
 to override the guest library. Keep both toolchains at the same revision
 for a byte-identical kernel rebuild.
 
 ## Rebuild after an edit
 
-The [builder](../tools/compiler.jhp) keeps four separate executable
+The [builder](../tools/compiler.jhp) keeps five separate executable
 outputs. Editing examples under `root/`, changing boot modes or choosing a
-different inbox can reuse all four. Each build packs a fresh archive.
+different inbox can reuse all five. Each build packs a fresh archive.
 
 | Stored file | Rebuild when these change |
 | --- | --- |
 | `out/.guest-compiler` | Host compiler, `compiler/`, `proof/` or `lib/` |
+| `out/.guest-jproof` | Host compiler, `proof/` or `lib/` |
 | `out/.guest-kernel`, `out/.guest-editor`, `out/.guest-shell` | Host compiler, `src/`, `lib/` or optimization level |
 
 SHA-256 keys cover the host executable, target, entry, build flags and
 the sorted relative names and contents of the staged files. Reuse requires
 a matching key, an intact image digest and a valid image layout. The
-builder checks JX64 grants as well. The shell gets only console and files.
+builder checks JX64 grants as well. The shell and checker get only console and files.
 
 The cache is a private local build output. Keep it in a trusted workspace.
 A missing, damaged or unwritable cache cannot block a fresh build. The
@@ -58,7 +64,7 @@ JIHOOX_NO_CACHE=1 jihoop build --offline -O3
 
 To refresh a cached artifact, remove just its file from the table.
 Other files under `out/` can contain your saved workspace.
-`jihoop test --offline -O3 media/cache media/cache_recovery media/system_cache`
+`jihoop test --offline -O3 media/cache media/cache_recovery media/checker_cache media/checker_image media/system_cache`
 checks source and flag changes, grants, recovery and the bypass.
 
 ## Try a boot

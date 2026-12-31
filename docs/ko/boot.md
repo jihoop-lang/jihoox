@@ -5,12 +5,12 @@
 [빌드](../../build.jhp)를 실행하면 `out/esp/EFI/BOOT`에 파일 두 개가 생깁니다.
 [실기기 빌드](usb.md)는 `out/hardware/EFI/BOOT`에 두 파일을 만듭니다.
 `BOOTX64.EFI`에는 UEFI 로더와 커널이 들어 있습니다. `JIHOOX.FS`에는 게스트에서
-실행할 셸, 편집기, 컴파일러와 라이브러리, [root](../../root/) 아래의 파일이 들어 있습니다.
+실행할 셸, 편집기, 컴파일러, 증명 검사기, 라이브러리, [root](../../root/) 아래의 파일이 들어 있습니다.
 Jihoox에서 커널을 다시 빌드해 바이트 단위로 비교할 수 있도록
 [커널 소스](../../src/)와 EFI 이미지 사본도 담습니다. 두 파일을 같은 FAT
 볼륨에 두세요. 펌웨어가 EFI 이미지를 불러오면 Jihoox가 셸과 편집기,
-컴파일러를 [JX64](jx.md) 사용자 프로그램으로 실행합니다. 빌더는 부팅 파일을
-배치하기 전에 세 프로그램의 형식을 확인합니다.
+컴파일러와 증명 검사기를 [JX64](jx.md) 사용자 프로그램으로 실행합니다. 빌더는 부팅 파일을
+배치하기 전에 각 프로그램의 형식을 확인합니다.
 
 [빌드 준비 단계](../../tools/stage.jhp)에서는 커널 소스와 호스트 라이브러리를
 별도 디렉터리에 복사한 뒤 EFI 이미지를 컴파일합니다. [패커](../../tools/pack.jhp)도
@@ -19,30 +19,34 @@ Jihoox에서 커널을 다시 빌드해 바이트 단위로 비교할 수 있도
 `out/esp` 디렉터리를 교체합니다. 다시 빌드해도 유지할 게스트 파일은 `root/`에 두세요.
 이미지 타깃은 32MiB FAT 디스크까지 준비한 뒤 결과물을 교체합니다.
 
-[빌드 도구](../../tools/media.jhp)는 기본적으로 `compiler/main.jhp`를
+[빌드 도구](../../tools/media.jhp)는 기본적으로 `compiler/main.jhp`와 `proof/main.jhp`를
 `x86_64-jihoox` 대상으로 `-O3` 옵션을 써서 교차 컴파일합니다. 호스트
 컴파일러가 쓰는 라이브러리 옆에서 소스를 찾고 같은 라이브러리를 게스트에
 넣습니다. `JIHOOP_LIB`로 라이브러리 경로를 지정할 수 있습니다.
 소스가 없는 환경에서는 Jihoox용으로 빌드한 컴파일러 경로를
-`JIHOOX_COMPILER`로 지정하세요. 게스트 라이브러리는 `JIHOOX_LIB`로
+`JIHOOX_COMPILER`로 지정하세요. 이때 [`:prove`](workspace.md#증명-다시-검사하기)도
+쓰려면 `--services console,files`를 지정해 같은 버전으로 빌드한 JX64
+검사기 경로를 `JIHOOX_JPROOF`로 지정하세요. 생략하면 검사기를 넣지 않습니다.
+지정한 파일의 권한이 다르면 빌드를 중단합니다. 게스트 라이브러리는 `JIHOOX_LIB`로
 바꿀 수 있습니다. 커널 재빌드 결과가 바이트 단위로 같으려면 호스트와
 게스트의 도구를 같은 리비전으로 맞추세요.
 
 ## 소스를 편집한 뒤 다시 빌드하기
 
-[빌더](../../tools/compiler.jhp)는 실행 파일 네 개를 따로 보관합니다.
+[빌더](../../tools/compiler.jhp)는 실행 파일 다섯 개를 따로 보관합니다.
 `root/`의 예제만 편집하거나 부팅 모드나 받은 프로젝트만 바꾸면 모두
 재사용할 수 있습니다. 아카이브에는 매번 최신 게스트 파일을 넣습니다.
 
 | 저장 경로 | 다시 빌드하는 경우 |
 | --- | --- |
 | `out/.guest-compiler` | 호스트 컴파일러나 `compiler/`, `proof/`, `lib/`가 바뀔 때 |
+| `out/.guest-jproof` | 호스트 컴파일러나 `proof/`, `lib/`가 바뀔 때 |
 | `out/.guest-kernel`, `out/.guest-editor`, `out/.guest-shell` | 호스트 컴파일러나 `src/`, `lib/`, 최적화 단계가 바뀔 때 |
 
 빌드에 사용한 복사본으로 SHA-256 키를 계산합니다. 호스트 실행 파일과
 타깃, 진입 파일, 컴파일 옵션, 정렬한 상대 경로와 파일 내용을 반영합니다.
 각 결과물은 해당 키와 이미지 해시, 파일 형식이 모두 맞아야 재사용합니다.
-JX64에서는 서비스 요청도 확인합니다. 셸에는 콘솔과 파일만 허용합니다.
+JX64에서는 서비스 요청도 확인합니다. 셸과 검사기에는 콘솔과 파일만 허용합니다.
 
 캐시는 신뢰하는 작업 공간에 두는 개인용 빌드 결과물입니다.
 캐시가 없거나 손상됐거나 저장할 수 없어도 새로 빌드할 수 있습니다.
@@ -58,7 +62,7 @@ JIHOOX_NO_CACHE=1 jihoop build --offline -O3
 
 캐시를 새로 만들려면 위 표에서 해당 파일만 지우세요.
 `out/`의 다른 파일에는 저장한 작업이 있을 수 있습니다.
-`jihoop test --offline -O3 media/cache media/cache_recovery media/system_cache`로
+`jihoop test --offline -O3 media/cache media/cache_recovery media/checker_cache media/checker_image media/system_cache`로
 소스와 옵션 변경, 권한 확인, 손상된 파일 복구와 우회 경로를 시험합니다.
 
 ## 부팅해 보기

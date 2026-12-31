@@ -70,6 +70,27 @@ Open `:edit score.jihoop` to change the expression. **Ctrl+K** checks
 the saved proof against the new value. To continue a proof session
 later, enter `:checked` and then `:load score.jihoop`.
 
+## Replay a proof
+
+Try the two launch-policy theorems from the checked example.
+
+```text
+jihoox> :prove /examples/jxinfo/tests/main.jihoop -> grant
+checked cubical theorems: 2
+matched expected cubical goals
+jihoox> :run /bin/jproof -- /grant.jcube /grant.jgoals
+```
+
+`:prove` writes the certificate and expected goals to two new files and
+runs the standalone checker with console and file access. It never runs
+the example. The checker can also show the statement with
+`:run /bin/jproof -- /grant.jcube --show`.
+
+Both files come from the same source. To verify a particular claim, review
+the goals first and retain a trusted copy. Replaying a new certificate
+against that copy detects a changed statement. Use a fresh name each
+time. If a later step fails, an earlier output may remain on disk.
+
 ## Complete code
 
 At a fresh prompt, type `p` and press **Tab** to get `print`. If you
@@ -336,6 +357,7 @@ logo or colors. Both forms work over COM1. On screens narrower than
 | `:find name`, `:grep text` | Search paths or file contents. Use `directory -> query` to narrow the scope. |
 | `:open N`, `:more` | Edit a numbered result or continue a search or directory listing. |
 | `:edit path` | Open or create a file. Append `:line:column` to jump to a location in an existing file. |
+| `:prove source.jihoop -> name` | Write `.jcube` and `.jgoals` files and [replay the proof](#replay-a-proof). |
 | `:debug source.jhp -> program` | Build a systems program with source positions at a new path. |
 | `:where program [-- name or address]` | Find a [function or RIP](jx.md#find-a-source-position) and its editor location. Defaults to `main`. |
 | `:inspect path` | Show an executable's format and requested services. |
