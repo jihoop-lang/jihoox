@@ -1,0 +1,82 @@
+import std.testing { expect, expect_equal }
+import "../../src/sdk/window_protocol.jhp" as wire
+import "../../src/sdk/link_abi.jhp" as link
+import "../../src/sdk/gfx_types.jhp" as gfx
+
+// A receiver can derive the only valid packet length from the rectangle and row.
+pub fn test_strips() {
+    expect_equal(size_of(wire.Header), 64)
+    expect_equal(size_of(wire.Packet), link.LIMIT)
+    expect_equal(size_of(wire.Notice), 80)
+    for width in [1, 31, 127, 1280, 1920, 4096] {
+        let r = wire.Rect { x: 0, y: 0, width, height: 2160 }
+        var row = 0
+        while row < r.height {
+            let count = wire.rows(r, row)
+            expect(count > 0 && count <= r.height - row)
+            expect(count * width * 4 + size_of(wire.Header) <= link.LIMIT)
+            if row + count != r.height { expect((count + 1) * width > wire.WORDS) }
+            row += count
+        }
+        expect_equal(row, r.height)
+        expect_equal(wire.rows(r, row), 0)
+        expect_equal(wire.rows(r, -1), 0)
+    }
+}
+
+// Reject invalid dimensions before adding offsets or multiplying sizes.
+pub fn test_bounds() {
+    let max = 0x7fffffffffffffff
+    var r = wire.Rect { x: 112, y: 48, width: 16, height: 16 }
+    expect(wire.inside(r, 128, 64))
+    expect(!wire.inside(r, 127, 64))
+    expect(!wire.inside(r, 128, 63))
+    for n in [-max - 1, -1, 0, 4097, max] {
+        expect(!wire.dimensions(n, 1))
+        expect(!wire.dimensions(1, n))
+        r.width = n
+        expect(!wire.inside(r, 128, 64))
+        expect_equal(wire.rows(r, 0), 0)
+    }
+    r.width = 1
+    r.x = max
+    expect(!wire.inside(r, 128, 64))
+    expect(!wire.dimensions(4096, 4096))
+}
+
+// Never split a UTF-8 title or carry terminal controls across the display link.
+pub fn test_labels() {
+    expect_equal(wire.title_size("한글 • abc"), 14)
+    expect_equal(wire.title_size("a\nnext"), 1)
+    expect_equal(wire.title_size("ok\x1b[0m"), 2)
+    expect_equal(wire.title_size("ok\x80"), 2)
+    var name = zeroed([258]u8)
+    for i in 0..255 { name[i] = 'x' }
+    name[255] = 0xea
+    name[256] = 0xb0
+    name[257] = 0x80
+    expect_equal(wire.title_size(name[..]), 255)
+}
+
+// Validate the parent invitation and Unicode scalar before delivering an event.
+pub fn test_notice() {
+    var n = zeroed(wire.Notice)
+    n.event.kind = wire.RESIZE
+    n.event.x = 800
+    n.event.y = 600
+    expect(!wire.valid(&n))
+    n.magic = wire.MAGIC
+    expect(!wire.valid(&n))
+    n.serial = 1
+    expect(wire.valid(&n))
+    n.event.kind = gfx.KEY
+    n.event.text = 0xd800
+    expect(!wire.valid(&n))
+    n.event.text = 0xd55c
+    expect(wire.valid(&n))
+    n.event.kind = wire.FOCUS
+    n.event.key = 2
+    expect(!wire.valid(&n))
+    n.event.key = 1
+    expect(wire.valid(&n))
+}

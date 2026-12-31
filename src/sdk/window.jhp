@@ -1,0 +1,155 @@
+// A Jihoox application can own the display directly or draw into a
+// surface configured by its parent. Both paths use the same event loop.
+import std.bytes { copy_into }
+import "graphics.jhp" as gfx
+import "link.jhp" as link
+import "window_protocol.jhp" as wire
+pub import "window_protocol.jhp" { RESIZE, CLOSE, FOCUS }
+pub import "gfx_types.jhp" { Event, KEY, POINTER }
+
+pub struct Window {
+    width: i64, height: i64
+    private serial: i64
+    private first: bool
+    private packet: wire.Packet
+}
+
+// Direct drawing has no parent. In a window, wait only for space in the
+// outgoing queue. The server must continue to drain it while sending input.
+fn send(w: *Window, n: i64) -> i64 {
+    if n < size_of(wire.Header) || n > size_of(wire.Packet) { return -22 }
+    let base = &w.packet as *u8
+    if base == null { return -22 }
+    let bytes = slice_from(base, n)
+    var result = link.send(link.PARENT, bytes)
+    if result == link.AGAIN {
+        let ready = link.writable(link.PARENT, 5000)
+        if ready == 0 { return -110 }
+        if ready < 0 { return ready }
+        result = link.send(link.PARENT, bytes)
+    }
+    if result == n { 0 } else { result }
+}
+
+// The title is a single line. Truncate only at a UTF-8 boundary.
+pub fn title(w: *Window, value: str) -> i64 {
+    if w.width <= 0 { return -22 }
+    if w.serial == 0 { return 0 }
+    let n = wire.title_size(value)
+    if n < 0 || n > value.len || n > wire.TITLE_LIMIT { return -22 }
+    let h = &w.packet.header
+    *h = zeroed(wire.Header)
+    h.magic = wire.MAGIC
+    h.kind = wire.TITLE
+    h.serial = w.serial
+    let data = &w.packet.pixels[0] as *u8
+    if data == null || !copy_into(slice_from(data, wire.TITLE_LIMIT), value[..n]) { return -22 }
+    send(w, size_of(wire.Header) + n)
+}
+
+fn receive(w: *Window, event: *gfx.Event, timeout_ms: i64) -> i64 {
+    var notice = zeroed(wire.Notice)
+    let data = slice_from(&notice as *u8, size_of(wire.Notice))
+    var n = link.receive(link.PARENT, data)
+    if n == link.AGAIN {
+        if timeout_ms == 0 { return 0 }
+        let ready = link.readable(link.PARENT, timeout_ms)
+        if ready <= 0 { return ready }
+        n = link.receive(link.PARENT, data)
+    }
+    if n < 0 { return n }
+    if n != data.len || !wire.valid(&notice) { return -71 }
+    let e = notice.event
+    if e.kind == RESIZE {
+        if notice.serial <= w.serial { return -71 }
+        w.serial = notice.serial
+        w.width = e.x
+        w.height = e.y
+        w.first = true
+    } else if notice.serial != w.serial { return -71 }
+    *event = e
+    1
+}
+
+// Use a zeroed Window on a single UI thread. Keep it until close.
+// A parent's initial resize is also its invitation to exchange messages.
+pub fn open(w: *Window, name: str) -> i64 {
+    if w.width != 0 || w.serial != 0 { return -16 }
+    var display = zeroed(gfx.Display)
+    let status = gfx.open(&display)
+    if status == 0 {
+        w.width = display.width
+        w.height = display.height
+        return 0
+    }
+    if status != link.DENIED { return status }
+    var e = zeroed(gfx.Event)
+    let result = receive(w, &e, 3000)
+    if result <= 0 { return if result == 0 || result == link.GONE { status } else { result } }
+    let saved = title(w, name)
+    if saved != 0 { close(w) }
+    saved
+}
+
+pub fn close(w: *Window) {
+    if w.width > 0 && w.serial == 0 { gfx.release() }
+    w.width = 0
+    w.height = 0
+    w.serial = 0
+    w.first = false
+}
+
+// A resize has already updated width and height. Redraw at the new size.
+// A close is a request, so an editor can still ask about unsaved data.
+pub fn next(w: *Window, event: *gfx.Event, timeout_ms: i64) -> i64 {
+    if w.width <= 0 || event == null { return -22 }
+    if w.serial == 0 { return gfx.next(event, timeout_ms) }
+    receive(w, event, timeout_ms)
+}
+
+fn pack(output: [var]u32, pixels: []u32, stride: i64, h: *wire.Header, n: i64) -> bool {
+    let width = h.rect.width
+    if width <= 0 || stride < width || n <= 0 { return false }
+    for row in 0..n {
+        let offset = (h.rect.y + h.row + row) * stride + h.rect.x
+        let at = row * width
+        if offset < 0 || offset > pixels.len - width || at < 0 || at > output.len - width { return false }
+        for i in 0..width { output[at + i] = pixels[offset + i] }
+    }
+    true
+}
+
+// The caller supplies its whole frame, even for a dirty rectangle. The
+// first update after each configure initializes every pixel on the server.
+pub fn damage(w: *Window, pixels: []u32, stride: i64, x: i64, y: i64, width: i64, height: i64) -> i64 {
+    if w.width <= 0 || w.height <= 0 { return -22 }
+    if w.serial == 0 { return gfx.damage(pixels, stride, x, y, width, height) }
+    if width < 0 || height < 0 { return -22 }
+    if width == 0 || height == 0 || x >= w.width || y >= w.height || x <= -width || y <= -height { return 0 }
+    if stride <= 0 || stride < w.width || pixels.len < w.width || w.height - 1 > (pixels.len - w.width) / stride { return -22 }
+    let left = if x < 0 { 0 } else { x }
+    let top = if y < 0 { 0 } else { y }
+    let dx = width - (left - x)
+    let dy = height - (top - y)
+    var rect = wire.Rect { x: left, y: top,
+        width: if dx < w.width - left { dx } else { w.width - left },
+        height: if dy < w.height - top { dy } else { w.height - top } }
+    if w.first { rect = wire.Rect { x: 0, y: 0, width: w.width, height: w.height } }
+    if !wire.inside(rect, w.width, w.height) { return -22 }
+    let h = &w.packet.header
+    *h = wire.Header { magic: wire.MAGIC, kind: wire.PIXELS, serial: w.serial, rect, row: 0 }
+    while h.row < rect.height {
+        let n = wire.rows(rect, h.row)
+        if n <= 0 || n * rect.width > w.packet.pixels.len { return -22 }
+        if !pack(w.packet.pixels[..], pixels, stride, h, n) { return -22 }
+        let result = send(w, size_of(wire.Header) + n * rect.width * 4)
+        if result != 0 { return result }
+        h.row += n
+    }
+    w.first = false
+    0
+}
+
+pub fn present(w: *Window, pixels: []u32) -> i64 {
+    damage(w, pixels, w.width, 0, 0, w.width, w.height)
+}
