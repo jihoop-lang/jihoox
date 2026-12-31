@@ -48,7 +48,7 @@ pub fn test_checked(ctx: *Context) {
     expect_equal(completion.code_in(ctx.mem, lib, path, call, call.len).hint, "read() : u64 ! {Clock, Files}")
     let primitive: str = "jxRequiredServices("
     expect_equal(completion.code_in(ctx.mem, lib, path, primitive, primitive.len).hint,
-        "jxRequiredServices(path : String) : Option(u32) ! Files")
+        "jxRequiredServices(name : String) : Option(u32) ! Files")
 }
 
 // Resolve nested public imports next to their declaring module, prefer
