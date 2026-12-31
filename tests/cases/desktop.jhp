@@ -97,11 +97,32 @@ fn shells(ctx: *Context, vm: *VM) -> bool {
         observe(ctx, vm, "Jterm released display", text_screen)
 }
 
+// Compile a small SDK-only application on the guest. The exact same file
+// handles display ownership, delegated input, local damage and a close request.
+fn mosaic(ctx: *Context, vm: *VM) -> bool {
+    let compile = `jihoox.launch("/bin/jihoop", ["build", "--offline", "--static-safety", "--services", "console,clock,tasks", "/examples/mosaic.jhp", "-o", "/tmp/mosaic"])`
+    if !step(ctx, vm, format(ctx.mem, f"{compile}\r"), "\n0\njihoox> ") ||
+        !send(ctx, vm, "jihoox.run(\"/tmp/mosaic\")\r") ||
+        !observe(ctx, vm, "direct mosaic", fn(p) => paint(p, "\x1d\x31\x42", 100000)) ||
+        !send(ctx, vm, " ") || !observe(ctx, vm, "direct brush", fn(p) => paint(p, "\x6d\xe0\xc3", 500)) ||
+        !step(ctx, vm, "\x1b", "\n0\njihoox> ") || !observe(ctx, vm, "direct close", text_screen) {
+        return false
+    }
+    step(ctx, vm, "jihoox.launch(\"/bin/jwc\", [\"--trace\", \"--\", \"/tmp/mosaic\"])\r", "JWC ready.") &&
+        observe(ctx, vm, "windowed mosaic", fn(p) => paint(p, "\x1d\x31\x42", 50000)) &&
+        send(ctx, vm, "\x1b[C ") &&
+        observe(ctx, vm, "delegated brush", fn(p) => paint(p, "\x6d\xe0\xc3", 200)) &&
+        step(ctx, vm, "\x07w", "JWC removed ") && step(ctx, vm, "\x07q", "\n0\njihoox> ") &&
+        !contains(vm.log, "JWC protocol error")
+}
+
 fn session(ctx: *Context, vm: *VM, headless: bool) -> bool {
     if !step(ctx, vm, "", "jihoox> ") ||
         !step(ctx, vm, "jihoox.has_desktop()\r", "\ntrue\njihoox> ") { return false }
     if !step(ctx, vm, "jihoox.launch(\"/bin/jsh\", [\"-c\", \"n=6; echo $((n * 7))\"])\r",
             "\n42\n0\njihoox> ") { return false }
+    if !step(ctx, vm, "jihoox.jsh_ko()\r", "jsh> ") ||
+        !step(ctx, vm, "exit 42\r", "\n42\njihoox> ") { return false }
     // One TUI session drives both the foreground cell screen and COM1.
     // Switch from precomposed Hangul to Jamo and walk to the next glyph.
     if !step(ctx, vm, "jihoox.run(\"/bin/gallery\")\r", "D55C") ||
@@ -110,13 +131,14 @@ fn session(ctx: *Context, vm: *VM, headless: bool) -> bool {
         !step(ctx, vm, "l", "예문") ||
         !step(ctx, vm, "q", "0\njihoox> ") { return false }
     if headless {
-        if !step(ctx, vm, "jihoox.gui()\r", "JWC needs a foreground graphics display. -19\n3\njihoox> ") {
+        if !step(ctx, vm, "jihoox.run(\"/examples/mosaic.jhp\")\r", "No graphical display.\n0\njihoox> ") ||
+            !step(ctx, vm, "jihoox.gui()\r", "JWC needs a foreground graphics display. -19\n3\njihoox> ") {
             return false
         }
     } else {
         if !step(ctx, vm, "jihoox.run(\"/examples/desktop/rebuild.jhp\")\r", "Desktop rebuild complete\n0\njihoox> ") ||
             !shells(ctx, vm) ||
-            !workspace(ctx, vm) ||
+            !workspace(ctx, vm) || !mosaic(ctx, vm) ||
             !send(ctx, vm, "jihoox.run(\"/bin/compass\")\r") ||
             !observe(ctx, vm, "Canvas direct display", fn(p) => starts_with(p, "\x10\x1e\x2a")) ||
             !step(ctx, vm, "\x1b", "\n0\njihoox> ") { return false }

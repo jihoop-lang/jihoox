@@ -1,0 +1,106 @@
+// Draw with the mouse, or use the arrows and Space. Backspace erases.
+// A single event loop works with a foreground display or a parent window.
+import jihoox.window as win
+import jihoox.graphics as key
+import std.arena as mem
+
+const COLS = 16
+const ROWS = 12
+const COUNT = COLS * ROWS
+const PAPER = 0x1d3142u32
+const INK = 0x6de0c3u32
+
+struct Board {
+    marked: [ROWS][COLS]bool
+    cursor: i64
+    pixels: [var]u32
+}
+
+fn edge(p: i64, start: i64, end: i64) -> bool {
+    p - start < 2 || end - p <= 2
+}
+
+fn scan(pixels: [var]u32, offset: i64, l: i64, r: i64, rim: bool, border: u32, fill: u32) -> bool {
+    for col in l..r {
+        let index = offset + col
+        if index < 0 || index >= pixels.len { return false }
+        pixels[index] = if rim || edge(col, l, r) { border } else { fill }
+    }
+    true
+}
+
+// Partition the entire viewport, including odd sizes and tiny windows.
+fn cell(w: *win.Window, b: *Board, i: i64, upload: bool) -> bool {
+    if i < 0 || i >= COUNT { return false }
+    let x = i % COLS
+    let y = i / COLS
+    let l = x * w.width / COLS
+    let r = (x + 1) * w.width / COLS
+    let t = y * w.height / ROWS
+    let end = (y + 1) * w.height / ROWS
+    let fill = if b.marked[y][x] { INK } else { PAPER }
+    let border = if i == b.cursor { 0xffb269u32 } else { 0x0d1b27u32 }
+    for row in t..end {
+        if !scan(b.pixels, row * w.width, l, r, edge(row, t, end), border, fill) { return false }
+    }
+    !upload || win.damage(w, b.pixels, w.width, l, t, r - l, end - t) == 0
+}
+
+fn layout(a: *mem.Arena, w: *win.Window, b: *Board) -> bool {
+    if w.width <= 0 || w.height <= 0 || w.width > 4096 || w.height > 4096 ||
+        w.width * w.height > 4096 * 2160 { return false }
+    mem.reset_arena(a)
+    b.pixels = mem.alloc_slice(u32, a, w.width * w.height)
+    for i in 0..COUNT {
+        if !cell(w, b, i, false) { return false }
+    }
+    win.present(w, b.pixels) == 0
+}
+
+fn input(w: *win.Window, b: *Board, e: win.Event) -> bool {
+    let old = b.cursor
+    var draw = false
+    var erase = false
+    if e.kind == win.POINTER {
+        if e.x < 0 || e.x >= w.width || e.y < 0 || e.y >= w.height { return true }
+        let x = ((e.x + 1) * COLS - 1) / w.width
+        let y = ((e.y + 1) * ROWS - 1) / w.height
+        b.cursor = y * COLS + x
+        draw = (e.buttons & key.BUTTON_LEFT) != 0
+        erase = (e.buttons & key.BUTTON_RIGHT) != 0
+    } else if e.kind == win.KEY {
+        if e.key == key.LEFT && old % COLS > 0 { b.cursor -= 1 }
+        if e.key == key.RIGHT && old % COLS < COLS - 1 { b.cursor += 1 }
+        if e.key == key.UP && old >= COLS { b.cursor -= COLS }
+        if e.key == key.DOWN && old < COUNT - COLS { b.cursor += COLS }
+        draw = e.key == 32
+        erase = e.key == key.BACKSPACE
+    }
+    let i = b.cursor
+    if i < 0 || i >= COUNT { return false }
+    let before = b.marked[i / COLS][i % COLS]
+    if draw || erase { b.marked[i / COLS][i % COLS] = !erase }
+    if i != old && !cell(w, b, old, true) { return false }
+    (i == old && before == b.marked[i / COLS][i % COLS]) || cell(w, b, i, true)
+}
+
+fn main() -> i64 {
+    var w = zeroed(win.Window)
+    let status = win.open(&w, "Mosaic")
+    if status == -19 { println("No graphical display."); return 0 }
+    if status != 0 { println("Cannot open window", status); return 1 }
+    defer win.close(&w)
+    let a = mem.arena()
+    defer mem.release(a)
+    var board = zeroed(Board)
+    board.cursor = ROWS / 2 * COLS + COLS / 2
+    if !layout(a, &w, &board) { return 2 }
+    var e = zeroed(win.Event)
+    while win.next(&w, &e, -1) == 1 {
+        if e.kind == win.CLOSE || (e.kind == win.KEY && e.key == key.ESCAPE) { return 0 }
+        if e.kind == win.RESIZE {
+            if !layout(a, &w, &board) { return 2 }
+        } else if !input(&w, &board, e) { return 3 }
+    }
+    4
+}
