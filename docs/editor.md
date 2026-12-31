@@ -50,7 +50,13 @@ def main() : Unit ! {IO, Clock} {
 ```
 
 **Ctrl+K** checks the program. **Ctrl+R** runs it and prints `true`.
-Removing `Clock` makes the checker identify the missing effect.
+Try changing `! {IO, Clock}` to `! IO` and press **Ctrl+K**. Error
+`JH1047` points to `sleepMillis`. When the editor shows `Ctrl+T note`,
+press **Ctrl+T** to jump to the `!` in the definition and see the
+required effects. Press it again to return to the call. Navigation
+leaves the source unchanged. Add `Clock` only if you want to request
+the clock service. Edits invalidate the note until the next check.
+
 Open `:edit /examples/jobs.jihoop` to try [child jobs](jx.md).
 Completions include the checked prelude and public declarations from
 imported files. An import of `stats.jihoop` prefers `stats.jihoox.jihoop`

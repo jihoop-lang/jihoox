@@ -40,6 +40,54 @@ pub fn test_correction(ctx: *Context) {
     expect_equal(read(ctx, path), source)
 }
 
+// A checked effect error points from the call to the declaration.
+// Navigation never proposes edits to a service request.
+pub fn test_checked_effect(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/효과 검사.jihoop")
+    let source: str = "def main() : Unit ! IO {\n    let ok = sleepMillis(2)\n    println(ok)\n}\n"
+    write(ctx, path, source)
+    let result = check(ctx, path)
+    expect_equal(result.code, 1)
+    var report = zeroed(diag.Report)
+    expect(diag.read(ctx.mem, &report, result.stdout, path, source))
+    expect_equal(diag.summary(&report), "JH1047   missing Clock effect in this def")
+    expect_equal(report.offset, 38)
+    expect_equal(report.length, 11)
+    expect_equal(report.related, 18)
+    expect_equal(report.related_length, 1)
+    expect_equal(diag.note(&report), "if intended, use ! {IO, Clock} here")
+    expect_equal(diag.suggestion(&report), "")
+    expect_equal(read(ctx, path), source)
+}
+
+// Reject an unrelated path, a split UTF-8 scalar, overlong ranges and
+// terminal control sequences without losing the primary diagnostic.
+pub fn test_notes(ctx: *Context) {
+    let start: str = `{"severity":"error","version":1,"path":"/a","message":"missing","offset":0,"length":3,"notes":[`
+    let end: str = "]}"
+    var report = zeroed(diag.Report)
+    for note in [
+        `{"path":"/other","offset":3,"length":3,"message":"elsewhere"}`,
+        `{"path":"/a","offset":4,"length":2,"message":"partial"}`,
+        `{"path":"/a","offset":3,"length":9223372036854775807,"message":"huge"}`,
+        `{"path":"/a","offset":0,"length":3,"message":"same"}`,
+        `{"path":"/a","offset":3,"length":3,"message":"hidden\u001b"}`] {
+        let data = format(ctx.mem, f"{start}{note}{end}")
+        expect(diag.read(ctx.mem, &report, data, "/a", "한글"))
+        expect_equal(diag.summary(&report), "missing")
+        expect_equal(diag.note(&report), "")
+        expect_equal(diag.suggestion(&report), "")
+    }
+    let good = `{"path":"/a","offset":3,"length":3,"message":"처음 선언"}`
+    expect(diag.read(ctx.mem, &report, format(ctx.mem, f"{start}{good}{end}"), "/a", "한글"))
+    expect_equal(diag.note(&report), "처음 선언")
+    expect_equal(diag.mark("한글", report.related, report.related_length), 2)
+    let fix: str = `],"fix":{"offset":0,"length":3,"replacement":"x"}}`
+    expect(diag.read(ctx.mem, &report, format(ctx.mem, f"{start}{good}{fix}"), "/a", "한글"))
+    expect_equal(diag.note(&report), "")
+    expect_equal(diag.suggestion(&report), "x")
+}
+
 // Insert a complete import before a script. A clean check is silent
 // and must not run any of the user's source.
 pub fn test_import(ctx: *Context) {

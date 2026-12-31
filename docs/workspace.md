@@ -141,6 +141,8 @@ choices. At the start of a blank line Tab indents. **Ctrl+Z** undoes a
 completion in one step. **Ctrl+S** saves and **Ctrl+R** runs the file.
 Press **Ctrl+K** to save and check. If the compiler suggests a fix,
 press **Ctrl+T** to preview it and **Y** to apply it.
+When `Ctrl+T note` appears, **Ctrl+T** moves between the error and a
+[related location](editor.md#edit-checked-jihoop) without changing the file.
 The editor accepts printable ASCII, Hangul, tabs and LF, up to 64 KiB.
 It keeps 256 undo steps. If the program changes the file on disk, the
 editor refuses to overwrite that version. The parent directory must exist

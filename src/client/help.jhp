@@ -35,7 +35,7 @@ fn help(topic: str) {
         console.styled("  :edit /examples/korean.jhp    ", console.VALUE)
         print(`소스 열기
   Ctrl+F   찾기       Tab   바꿀 내용 입력     Ctrl+T   모두 바꾸기
-  Ctrl+K   코드 검사  Ctrl+T   수정 제안 확인  Ctrl+Z   실행 취소
+  Ctrl+K 검사  Ctrl+T 수정 제안 확인 또는 관련 위치로 이동  Ctrl+Z 실행 취소
   Ctrl+S   RAM에 저장    Ctrl+R   저장 후 실행    Esc   편집기 닫기
 
   :ls /examples                 파일 목록
@@ -82,7 +82,7 @@ fn help(topic: str) {
         print("  :edit /examples/greet.jhp:7:11   Open a file at a line and column\n")
         print("  :edit notes.txt                  Create or edit plain text\n\n")
         print("  Ctrl+S save    Ctrl+R save and run .jhp or .jihoop    Esc close\n")
-        print("  Ctrl+K save and check    Ctrl+T preview fix    Ctrl+O Korean input\n")
+        print("  Ctrl+K save and check   Ctrl+T preview fix or visit note   Ctrl+O Korean\n")
         print("  Ctrl+Z undo    Ctrl+Y redo                 Ctrl+G go to line[:column]\n")
         print("  Ctrl+F find    Ctrl+N next match           Ctrl+P previous match\n")
         print("  While searching, use Tab for replacement and Ctrl+T for replace all.\n\n")
