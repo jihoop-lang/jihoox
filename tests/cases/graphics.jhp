@@ -1,3 +1,4 @@
+import "../../testing/monitor.jhp" as monitor
 import std.testing { expect, expect_equal }
 import std.arena { arena, release, alloc_array }
 import libjihoop.jihoox as jx
@@ -268,4 +269,15 @@ pub fn test_modifiers() {
     expect(!keys.abort_requested(&q))
     keys.scan(&q, 31)
     expect_equal(keys.pop(&q), 's')
+}
+
+// Monitor samples are counted binary frames. Never accept a truncated frame
+// as proof that a released client has disappeared from the screen.
+pub fn test_capture() {
+    let data = "\x00\x11\x22\xff\x33\x00"
+    expect_equal(monitor.rgb("P6\n2 1\n255\n\x00\x11\x22\xff\x33\x00"), data)
+    for bad in ["", "P6\n2 1\n255\n12345", "P6\n1 1\n255\n1234", "P6\n1 -1\n255\nxyz",
+            "P6\n11111111111111 2\n255\n123", "P6\n2 1\n15\n123456", "P6\n3 2"] {
+        expect_equal(monitor.rgb(bad), "")
+    }
 }
