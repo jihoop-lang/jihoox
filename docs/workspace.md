@@ -99,7 +99,9 @@ At a fresh prompt, type `p` and press **Tab** to get `print`. If you
 define another name starting with `p`, such as `path`, Tab offers the
 matches so you can choose. Try `kernel.` and **Tab** to list the module's
 public names. Inside `kernel.inspect("/he` or `kernel.run("/exa`, Tab
-completes the path in the string.
+completes the path in the string. This also works in `jihoox.jem_ko("/exa`.
+For a destination, type `jihoox.copy("/hello", "/tm` and press **Tab**.
+The second path becomes `/tmp/`. Add a new filename before closing the string.
 
 With `twice` still defined, type `twi` and press **Tab** to fill in
 `twice`. Add `(` and press **Tab** again to see `twice(n)`. Finish with
@@ -301,20 +303,24 @@ starting a job without a binding also shows the table. Use the displayed
 shows `kernel.job(23)`, enter `let work = kernel.job(23)` to give it a
 name. The commands below operate on the same jobs by process ID (PID).
 
-After `:wait `, `:fg `, `:output ` or `:kill `, press **Tab** to complete
-a PID from the job list. **Ctrl+C** during `:wait` returns to the prompt
-and leaves the job running. In a foreground program with normal line
-input, **Ctrl+C** stops the program. A raw reader receives the byte 3.
+After `jihoox.wait(`, press **Tab** to complete a live PID. If several
+match, Tab fills in their common prefix. Press it again to list the
+candidates. This works with `kernel.job(` and each call that takes a PID
+in the table below. For a shortcut, press Tab after the space.
 
-| Input | Result |
-| --- | --- |
-| `:bg file.jhp` | Start a program and print its PID. |
-| `:bg :kernel` | Rebuild and compare the kernel while you work. |
-| `:jobs` | Show each job's PID, state, last CPU and program. |
-| `:output PID` | Read captured output without removing the job. |
-| `:fg PID` | Show captured output and give the job the console until it exits. |
-| `:wait PID` | Wait for completion and collect output and exit status. If the job needs input, use `:fg PID`. |
-| `:kill PID` | Stop the job and collect its exit status. |
+**Ctrl+C** during `jihoox.wait` returns to the prompt and leaves the job
+running. In a foreground program with normal line input, **Ctrl+C** stops
+the program. A raw reader receives the byte 3.
+
+| Jihoop expression | Shortcut | Result |
+| --- | --- | --- |
+| `jihoox.background("/hello", ["Ada"])` | `:bg /hello -- Ada` | Start a program and return its PID. |
+| `jihoox.rebuild()` | `:bg :kernel` | Rebuild and compare the kernel while you work. |
+| `jihoox.jobs()` | `:jobs` | Show each job's PID, state, last CPU and program. |
+| `jihoox.output(pid)` | `:output PID` | Read captured output without removing the job. |
+| `jihoox.foreground(pid)` | `:fg PID` | Show captured output and give the job the console until it exits. |
+| `jihoox.wait(pid)` | `:wait PID` | Wait for completion and collect output and exit status. If the job needs input, use `jihoox.foreground(pid)`. |
+| `jihoox.cancel(pid)` | `:kill PID` | Stop the job and collect its exit status. |
 
 Each of the eight job slots keeps up to 16 KiB of output while detached.
 A finished job keeps its slot until you collect it by name or PID.

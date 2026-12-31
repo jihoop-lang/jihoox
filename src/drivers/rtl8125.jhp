@@ -52,7 +52,7 @@ pub fn link(adapter: *Adapter, log: *Log, up: bool, cycles: i64, comptime sleep_
             phy.Disabled => write(log, "External PHY disable control is enabled.\n")
             phy.AccessFailed => write(log, "PHY register access failed.\n")
             phy.WakeTimeout => write(log, "PHY wake timed out.\n")
-            phy.LinkTimeout => write(log, "Auto-negotiation timed out. Check the cable and :link.\n")
+            phy.LinkTimeout => write(log, "Auto-negotiation timed out. Check the cable and run jihoox.network().\n")
         }
     }
     report(adapter, log)

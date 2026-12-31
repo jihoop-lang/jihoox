@@ -39,7 +39,7 @@ fn run_job(k: *Kernel, job: *Job, name: str, args: []str) -> *user.Process {
 
 fn start_job(k: *Kernel, kind: Work, path: str, args: []str, announce: bool) -> i64 {
     let log = &k.log
-    if path.len <= 0 { note(log, "Use :bg file.jhp or :bg :kernel\n"); return -22 }
+    if path.len <= 0 { note(log, "Use jihoox.background(\"/hello\", [\"Ada\"]) or jihoox.rebuild().\n"); return -22 }
     var job: *Job = null
     for i in 0..k.jobs.len {
         let slot = &k.jobs[i]
@@ -53,7 +53,7 @@ fn start_job(k: *Kernel, kind: Work, path: str, args: []str, announce: bool) -> 
             }
         }
     }
-    if job == null { problem(log, "Job list full. Use :wait PID to collect a job.\n"); return -11 }
+    if job == null { problem(log, "Job list full. Use jihoox.wait(pid) to collect a job.\n"); return -11 }
     *job = zeroed(Job)
     job.kind = kind
     var p: *user.Process = null
@@ -181,7 +181,11 @@ fn control_job(k: *Kernel, job: *Job, operation: i64, result: *jx.JobExit) -> i6
     if !p.exited {
         if needs_keyboard(k, p) {
             let name = line.text(&job.binding)
-            if name.len == 0 { note(log, "Job needs input. Use :fg PID.\n") }
+            if name.len == 0 {
+                note(log, "Job needs input. Use jihoox.foreground(")
+                number(log, job.pid)
+                note(log, ").\n")
+            }
             else { note(log, "Job needs input. Use "); write(log, name); note(log, ".foreground().\n") }
             return -11
         }
@@ -218,5 +222,5 @@ fn job_command(k: *Kernel, operation: i64, arg: str) {
             return
         }
     }
-    problem(&k.log, "Choose a PID from :jobs.\n")
+    problem(&k.log, "Choose a PID from jihoox.jobs().\n")
 }

@@ -209,16 +209,16 @@ fn jobs(ctx: *Context, vm: *Session) -> bool {
     let greet = start_job(ctx, vm, "/exa\tgr\t")
     if greet == "" || !serial(ctx, vm, [
             ["kernel.jobs()\r", format(ctx.mem, f"kernel.job({greet})")],
-            [format(ctx.mem, f":wait {greet}\r"), "Job needs input. Use :fg PID."],
-            [format(ctx.mem, f"let greeting = kernel.job({greet})\r"), "Bound greeting.\njihoox> "],
+            ["jihoox.wait(\t)\r", format(ctx.mem, f"Job needs input. Use jihoox.foreground({greet}).")],
+            ["let greeting = kernel.job(\t)\r", "Bound greeting.\njihoox> "],
             [format(ctx.mem, f":wait {greet}\r"), "Job needs input. Use greeting.foreground()."],
             ["greeting.status()\r", "\nInput\njihoox> "],
             [":jobs\r", format(ctx.mem, f"{greet}   Input")],
-            [format(ctx.mem, f":output {greet}\r"), "Name> \njihoox> "],
+            ["jihoox.output(\t)\r", "Name> \njihoox> "],
             ["twice(9)\r", "\n18\njihoox> "],
             [":fg \t\r", "Name> "], ["Jihoo\r", "Welcome to Jihoox, Jihoo"],
             ["kernel.named(\"greeting\").status()\r", "\nMissing\njihoox> "],
-            [format(ctx.mem, f":fg {greet}\r"), "Choose a PID from :jobs."]]) { return false }
+            [format(ctx.mem, f":fg {greet}\r"), "Choose a PID from jihoox.jobs()."]]) { return false }
     let timer = start_job(ctx, vm, "/examples/counter.jhp")
     if timer == "" || !serial(ctx, vm, [
             [":run /examples/processes.jhp\r", "Child timeout recovered\njihoox> "],
@@ -297,7 +297,7 @@ fn checked_prompt(ctx: *Context, vm: *Session) -> bool {
             [":quit\r", "jihoox> "],
             [":test /examples/jxinfo\r", "2 passed, 0 failed"],
             [":inspect /bin/jproof\r", "services: console files\n"],
-            [":prove\r", "Use :prove source.jihoop -> name."],
+            [":prove\r", "Use jihoox.prove(\"source.jihoop\", \"name\")."],
             [":pro\t/examples/jxinfo/tests/main.jihoop -> my grant\r",
                 "checked cubical theorems: 2\nmatched expected cubical goals\njihoox> "],
             [":prove score.jihoop -> my grant\r", "Choose a new output path."],
@@ -346,7 +346,7 @@ fn sdk(ctx: *Context, vm: *Session) -> bool {
             ["jihoox.launch(\"/hello\", [\"Ada Lovelace\"])\r", "Hello from Ada Lovelace\n6 * 6 + 6 = 42\n42\njihoox> "],
             ["jihoox.launch(\"/examples/arguments.jhp\", [\"two words\", \"\", \"42\"])\r", "Three Jihoox arguments"],
             ["jihoox.run(\"/examples/system.jhp\")\r", "Workspace control stays with the prompt\n0\njihoox> "],
-            ["jihoox.copy(\"/hello\", \"/tmp/source -> target\")\r", "Copied.\njihoox> "],
+            ["jihoox.copy(\"/hello\", \"/tm\tsource -> target\")\r", "Copied.\njihoox> "],
             ["jihoox.run(\"/tmp/source -> target\")\r", "42\njihoox> "],
             ["jihoox.network()\r", "No supported Ethernet adapter.\njihoox> "],
             ["jihoox.disk()\r", "RAM only. Boot with"],
@@ -1025,12 +1025,12 @@ fn shutdown(ctx: *Context, vm: *Session) -> bool {
         if !serial(ctx, vm, [["x", "x"], ["\x7f", "\x08 \x08"]]) { return false }
     }
     if !serial(ctx, vm, [
-            ["y\r", "Shutdown cancelled. Check /work again with :disk before powering off.\njihoox> "],
+            ["y\r", "Shutdown cancelled. Check /work again with jihoox.disk().\njihoox> "],
             [":wait \t\r", "exited with 0\njihoox> "],
             ["let saved = 42\r", "Defined.\njihoox> "],
             [":mkdir /tmp/held\r", "Directory created."],
             [":bg /examples/greet.jhp\r", "Started PID "],
-            [":wait \t\r", "Job needs input. Use :fg PID."]]) { return false }
+            [":wait \t\r", "Job needs input. Use jihoox.foreground("]]) { return false }
     let family = start_job(ctx, vm, "/bin/family")
     if family == "" || !serial(ctx, vm, [
             [":shutdown\r", "[y/N] "], ["n\r", "Shutdown cancelled.\njihoox> "],

@@ -10,7 +10,7 @@ const USAGE: str = "Use :where file, :where file -- name or :where file -- 0xADD
 
 fn location(mem: *Arena, site: *symbols.Location) -> str {
     if site.error == -8 { return "Not a valid JX64 executable.\n" }
-    if site.error == -61 { return "No debug data. Use :debug source.jhp -> program.\n" }
+    if site.error == -61 { return "No debug data. Use jihoox.debug(\"source.jhp\", \"program\").\n" }
     if site.error == -5 { return "Cannot read this program. The limit is 16 MiB.\n" }
     if site.error == -22 { return USAGE }
     if site.error == -36 { return "Cannot display this debug name or path.\n" }

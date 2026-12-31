@@ -52,6 +52,18 @@ fn command_names(m: *Matches, input: str) {
             ":system", ":test", ":type", ":undo", ":version", ":wait", ":where"])
 }
 
+fn process_ids(m: *Matches, arg: str) {
+    for i, pid in m.jobs {
+        if pid <= 0 { continue }
+        let label = format_int_text(&m.labels[i], pid)
+        let at = m.count
+        if at >= 0 && at < m.items.len && starts(label, arg) {
+            m.items[at] = Entry { name: label, directory: false }
+            m.count += 1
+        }
+    }
+}
+
 // Commands with a closed set of arguments never complete a path.
 fn argument_choices(m: *Matches, cmd: Command) -> bool {
     let arg = cmd.arg
@@ -76,15 +88,7 @@ fn argument_choices(m: *Matches, cmd: Command) -> bool {
         return true
     }
     if pid_command(cmd.name) {
-        for i, pid in m.jobs {
-            if pid <= 0 { continue }
-            let label = format_int_text(&m.labels[i], pid)
-            let at = m.count
-            if at >= 0 && at < m.items.len && starts(label, arg) {
-                m.items[at] = Entry { name: label, directory: false }
-                m.count += 1
-            }
-        }
+        process_ids(m, arg)
         return true
     }
     false
@@ -184,7 +188,7 @@ fn declared(files: *completion.Lookup, s: *session.Session, addition: str, name:
 }
 
 fn kernel_available(files: *completion.Lookup, s: *session.Session) -> bool {
-    !declared(files, s, "", "kernel") || bindings.imported(session.saved(s))
+    !declared(files, s, "", "kernel") || bindings.imported(session.saved(s), "kernel")
 }
 
 // Load the SDK only for code which references it. A user's explicit
@@ -264,26 +268,35 @@ pub fn complete_with(mem: *Arena, library: str, s: *session.Session, l: *line.Li
     scope.kernel = kernel_available(files, s)
     let draft = if session.editing(s) { session.draft(s) } else { part }
     scope.jihoox = (needs_sdk(s, draft) || contains(part, "jih")) && !declared(files, s, "", "jihoox")
-    if scope.kernel && !bindings.declaration(draft, false) {
-        for i, name in m.live {
-            if name == "jihoox" { scope.jihoox = false }
-            if bindings.identifier(name) && !declared(files, s, "", name) { scope.jobs[i] = name }
-        }
+    var sdk = scope.jihoox || bindings.imported(session.saved(s), "jihoox")
+    let jobs = scope.kernel && !bindings.declaration(draft, false)
+    for i, name in m.live {
+        if name == "jihoox" { scope.jihoox = false; sdk = false }
+        if jobs && bindings.identifier(name) && !declared(files, s, "", name) { scope.jobs[i] = name }
     }
     let source = session.preview(s, part, &scope)
     let cursor = source.len - input.len + l.cursor
-    complete_source(files, mem, l, m, source, cursor, scope.kernel, scope.jihoox, list)
+    complete_source(files, mem, l, m, source, cursor, scope.kernel, sdk, list)
 }
 
 fn complete_source(files: *completion.Lookup, mem: *Arena, l: *line.Line, m: *Matches,
     source: str, cursor: i64, kernel: bool, sdk: bool, comptime list: fn(str, str, i64, [var]Entry) -> i64) {
     if cursor < 0 || cursor > source.len { return }
-    if (kernel || sdk) && (cursor == source.len || source[cursor] == 34) {
-        let path = bindings.paths(source[..cursor], kernel, sdk)
-        let at = path.start
+    if (kernel || sdk) && (cursor == source.len || source[cursor] == 34 || source[cursor] == ')') {
+        let arg = bindings.argument(source[..cursor], kernel, sdk)
+        let at = arg.start
         if at >= 0 && at <= cursor {
-            extend(l, m, paths(mem, m, source[at..cursor], true, path.directory, list))
-            return
+            let prefix = source[at..cursor]
+            if arg.kind == bindings.ProcessId {
+                if cursor == source.len || source[cursor] == ')' {
+                    process_ids(m, prefix)
+                    if m.count > 0 { extend(l, m, prefix); return }
+                    if prefix.len > 0 { m.hint = "No matching job."; return }
+                }
+            } else if cursor == source.len || source[cursor] == 34 {
+                extend(l, m, paths(mem, m, prefix, true, arg.kind == bindings.Directory, list))
+                return
+            }
         }
     }
     let edit = completion.prompt(files, source, cursor)

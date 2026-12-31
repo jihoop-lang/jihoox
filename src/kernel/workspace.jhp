@@ -112,7 +112,7 @@ fn system_info(k: *Kernel, w: *Workspace) {
     job_info(k)
     if acpi.available(&k.power) { write(log, "ACPI power off available\n") }
     else { note(log, "ACPI power off unavailable\n") }
-    note(log, "Use :log for boot details.\n")
+    note(log, "Use jihoox.log() for boot details.\n")
 }
 
 // Yield on the init stack during a bounded wait. The timer wakes init
@@ -180,9 +180,9 @@ fn update_devices(k: *Kernel, w: *Workspace, usb: bool) {
     else if w.ps2 { "PS/2 keyboard   /   RAM only" }
     else { "COM1   /   RAM only" }
     if k.storage.phase == block.Online {
-        w.devices = if usb { "USB keyboard   /   :sync /work" }
-        else if w.ps2 { "PS/2 keyboard   /   :sync /work" }
-        else { "COM1   /   :sync /work" }
+        w.devices = if usb { "USB keyboard   /   jihoox.sync()" }
+        else if w.ps2 { "PS/2 keyboard   /   jihoox.sync()" }
+        else { "COM1   /   jihoox.sync()" }
     }
     k.screen_status = w.devices
 }
@@ -201,7 +201,7 @@ fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
     log.recording = false
     fb.clear(&log.console)
     fb.title(&log.console, "Workspace", w.devices)
-    if !checked { problem(log, "Startup check failed. See :log for details.\n") }
+    if !checked { problem(log, "Startup check failed. See jihoox.log() for details.\n") }
     if !usb && !ps2 { problem(log, "No local keyboard detected. Use COM1 for input.\n") }
     styled(log, "Jihoop is ready.   Jihoox / JX64\n", fb.RUN)
     styled(log, "  jihoox.fetch()", fb.VALUE)

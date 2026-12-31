@@ -12,7 +12,7 @@ fn directory(k: *Kernel, w: *Workspace) {
     for i in 0..n - offset {
         if i >= entries.len {
             page.more = true
-            note(log, "Use :more for the next page.\n")
+            note(log, "Use jihoox.more() for the next page.\n")
             break
         }
         let entry = entries[i]
@@ -39,7 +39,7 @@ fn new_output(k: *Kernel, dest: *line.Line, name: str, suffix: str) -> bool {
 
 fn debug_command(k: *Kernel, pair: commands.Pair) {
     if pair.source == "" || pair.dest == "" {
-        problem(&k.log, "Use :debug source.jhp -> program.\n")
+        problem(&k.log, "Use jihoox.debug(\"source.jhp\", \"program\").\n")
         return
     }
     var source = zeroed(line.Line)
@@ -54,7 +54,7 @@ fn debug_command(k: *Kernel, pair: commands.Pair) {
 // it against an independently supplied goal. Never run the source itself.
 fn prove_command(k: *Kernel, pair: commands.Pair) {
     if pair.source == "" || pair.dest == "" {
-        problem(&k.log, "Use :prove source.jihoop -> name.\n")
+        problem(&k.log, "Use jihoox.prove(\"source.jihoop\", \"name\").\n")
         return
     }
     if !fs.regular(k.disk, "/bin/jproof") {
@@ -80,7 +80,7 @@ fn file_command(k: *Kernel, w: *Workspace, op: i64, path: str, second: str) {
     let pair = commands.Pair { source: path, dest: second }
     let log = &k.log
     if op == ctrl.LIST || op == ctrl.FIND || op == ctrl.GREP {
-        if !browse.start(&w.results, op == ctrl.LIST, op == ctrl.GREP, path, second) { problem(log, "Try :find greet or :grep /src -> fn boot\n"); return }
+        if !browse.start(&w.results, op == ctrl.LIST, op == ctrl.GREP, path, second) { problem(log, "Try jihoox.find(\"/\", \"greet\") or jihoox.grep(\"/src\", \"fn boot\").\n"); return }
         if w.results.listing { directory(k, w) } else { show_results(k, w) }
         return
     }
@@ -98,7 +98,7 @@ fn file_command(k: *Kernel, w: *Workspace, op: i64, path: str, second: str) {
     if op == ctrl.REMOVE { remove_item(k, path); return }
     if op == ctrl.COPY || op == ctrl.MOVE {
         if pair.source == "" || pair.dest == "" {
-            problem(log, "Use :cp source -> destination or :mv source -> destination.\n")
+            problem(log, "Use jihoox.copy(src, dst) or jihoox.move(src, dst).\n")
             return
         }
         let status = fs.transfer(k.disk, pair.source, pair.dest, op == ctrl.MOVE)
@@ -194,8 +194,8 @@ fn show_results(k: *Kernel, w: *Workspace) {
         }
         write(log, "\n")
     }
-    note(log, "Use :open N to edit a match.")
-    if page.more { note(log, " Use :more for the next page.") }
+    note(log, "Use jihoox.open_result(1) to edit the first match on this page.")
+    if page.more { note(log, "\nUse jihoox.more() for the next page.") }
     write(log, "\n")
 }
 
@@ -213,7 +213,7 @@ fn next_results(k: *Kernel, w: *Workspace) {
 
 fn open_result(k: *Kernel, w: *Workspace, arg: str) {
     let hit = browse.select(&w.results, arg)
-    if hit == null { problem(&k.log, "Choose a result from :find or :grep.\n"); return }
+    if hit == null { problem(&k.log, "Choose a result from jihoox.find or jihoox.grep.\n"); return }
     let path = line.text(&hit.path)
     if fs.item(k.disk, path).inode != hit.inode {
         problem(&k.log, "File changed. Repeat the search.\n")
@@ -233,7 +233,7 @@ fn open_result(k: *Kernel, w: *Workspace, arg: str) {
 // normal launch record and cannot keep a reference to a kernel inode.
 fn edit_file(k: *Kernel, file: edit_target.Target) {
     if !file.exists && !fs.creatable(k.disk, file.path) {
-        problem(&k.log, "Cannot create a file here. Use :ls to check the directory.\n")
+        problem(&k.log, "Cannot create a file here. Use jihoox.list(\"/\") to check the path.\n")
         return
     }
     let status = run(k, ["/bin/edit", file.path, file.location])

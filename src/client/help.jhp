@@ -145,6 +145,6 @@ fn help(topic: str) {
   jihoox.cancel(pid)             Stop a job
 
 `)
-        note("  Use the printed number for pid. Press Tab after kernel. or build.\n")
+        note("  Press Tab after jihoox.wait( to complete a PID, or after build. for methods.\n")
     } else { problem("Try :help api, code, files, editor, projects, jobs or ko.\n") }
 }

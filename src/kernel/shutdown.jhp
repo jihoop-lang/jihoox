@@ -87,10 +87,14 @@ fn turn_off(k: *Kernel) {
     let mounted = k.storage.phase == block.Online
     let clean = mounted && storage_info(k, false)
     if disk_failed(k) { return }
+    let recovery = k.workspace.owner == 0
     let jobs = live_programs(k)
     if jobs { styled(log, "Shutdown will stop all background jobs.\n", fb.VALUE) }
     if mounted {
-        if !clean { note(log, "Cancel and use :sync to save /work first.\n") }
+        if !clean {
+            note(log, if recovery { "Cancel and use :sync to save /work first.\n" }
+                else { "Cancel and use jihoox.sync() to save /work first.\n" })
+        }
         styled(log, "Power off Jihoox? Unsaved RAM changes will be lost. [y/N] ", fb.VALUE)
     } else { styled(log, "Power off Jihoox? All RAM files will be lost. [y/N] ", fb.VALUE) }
     var reply = zeroed(line.Line)
@@ -99,7 +103,10 @@ fn turn_off(k: *Kernel) {
         return
     }
     if jobs && clean && !storage_clean(k) {
-        if !disk_failed(k) { problem(log, "Shutdown cancelled. Check /work again with :disk before powering off.\n") }
+        if !disk_failed(k) {
+            problem(log, if recovery { "Shutdown cancelled. Check /work again with :disk before powering off.\n" }
+                else { "Shutdown cancelled. Check /work again with jihoox.disk().\n" })
+        }
         return
     }
     if !power.prepare(&k.power, k.info.tsc_per_tick) {
