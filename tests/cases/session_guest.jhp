@@ -13,8 +13,8 @@ fn console(ctx: *Context, vm: *VM, headless: bool) -> bool {
         step(ctx, vm, "jihoox.shutdown()\r", "[y/N] ") && send(ctx, vm, "y\r")
 }
 
-// A private session works with no display. The real compiler and a raw
-// program exercise the same streams, including EOF before wait and cancel.
+// A private session works with no display.
+// Exercise raw input, EOF, cancellation and the real REPL on a private console.
 pub fn test_console(ctx: *Context) {
     let esp = format(ctx.mem, f"{ctx.tmp}/ESP")
     pack.snapshot(ctx, "root", format(ctx.mem, f"{ctx.tmp}/root"))

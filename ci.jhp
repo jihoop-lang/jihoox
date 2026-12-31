@@ -1,4 +1,4 @@
-import std.ci { Context, jihoop, test }
+import std.ci { Context, jihoop, set_env, test }
 
 // Check the kernel, host algorithms and firmware image.
 pub fn ci(ctx: *Context) {
@@ -15,10 +15,19 @@ pub fn site(ctx: *Context) {
 
 // Boot with and without graphics, then exercise PS/2, USB and serial input.
 pub fn guest(ctx: *Context) {
-    jihoop(ctx, ["test", "--offline", ctx.opt, "guest", "interactive"])
+    jihoop(ctx, ["test", "--offline", ctx.opt, "--timeout-ms", "600000", "guest", "interactive", "graphics_guest", "session_guest"])
 }
 
 // Replay the frame, address range and bit-vector proofs with jproof.
 pub fn proofs(ctx: *Context) {
     jihoop(ctx, ["test", "--offline", "memory_proof"])
+}
+
+// The desktop dependencies are separate from the base system and website.
+// Build, boot and check the exact desktop image for distribution.
+pub fn desktop(ctx: *Context) {
+    jihoop(ctx, ["build", "desktop_image", "--offline", ctx.opt])
+    set_env(ctx, "JIHOOX_TEST_BUILT_DESKTOP", "1")
+    jihoop(ctx, ["test", "--offline", ctx.opt, "--timeout-ms", "600000",
+        "fat", "session", "graphics_guest", "session_guest", "desktop"])
 }

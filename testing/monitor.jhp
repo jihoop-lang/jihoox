@@ -97,16 +97,22 @@ pub fn observe(ctx: *Context, vm: *VM, reason: str, comptime accept: fn(str) -> 
 
 pub fn boot(ctx: *Context, volume: str, headless: bool, limit_ms: i64,
         comptime session: fn(*Context, *VM, bool) -> bool) {
-    cd(ctx, ctx.tmp)
     let display = if headless { "none" } else { "std" }
-    var cmd = command(ctx, media.qemu(ctx, volume, "512M", media.Ps2,
-            ["-display", "none", "-no-reboot", "-vga", display, "-serial", "mon:stdio"]))
+    let argv = media.qemu(ctx, volume, "512M", media.Ps2,
+            ["-display", "none", "-no-reboot", "-vga", display, "-serial", "mon:stdio"])
+    run_vm(ctx, argv, display, limit_ms, fn(c, vm) => session(c, vm, headless))
+}
+
+pub fn run_vm(ctx: *Context, argv: []str, name: str, limit_ms: i64,
+        comptime session: fn(*Context, *VM) -> bool) {
+    cd(ctx, ctx.tmp)
+    var cmd = command(ctx, argv)
     var input = zeroed(Pipe)
     expect_equal(os_pipe(&input), 0)
     cmd.stdin = input.read_fd
     var vm = zeroed(VM)
     vm.input = input.write_fd
-    vm.path = to_c(ctx.mem, format(ctx.mem, f"{ctx.tmp}/{display}.log"))
+    vm.path = to_c(ctx.mem, format(ctx.mem, f"{ctx.tmp}/{name}.log"))
     cmd.stdout = os_create_mode(vm.path, 0o600)
     expect(cmd.stdout >= 0)
     cmd.group = true
@@ -114,7 +120,7 @@ pub fn boot(ctx: *Context, volume: str, headless: bool, limit_ms: i64,
     expect_equal(process.start(ctx.mem, &cmd, &vm.child), 0)
     os_close(input.read_fd)
     os_close(cmd.stdout)
-    let passed = session(ctx, &vm, headless)
+    let passed = session(ctx, &vm)
     var status = zeroed(process.Exit)
     let stopped = passed && vm.child.pid > 0 && process.wait(&vm.child, 5000, &status) == 1
     os_close(input.write_fd)
@@ -125,6 +131,6 @@ pub fn boot(ctx: *Context, volume: str, headless: bool, limit_ms: i64,
     let data = file.read(ctx.mem, vm.path, 262144)
     if data != null { vm.log = str(view(data)) }
     if !stopped || status.code != 0 || status.signal != 0 || !contains(vm.log, "Powering off...") {
-        fail(format(ctx.mem, f"Graphics boot failed waiting for '{vm.waiting}'\n{vm.log}"))
+        fail(format(ctx.mem, f"QEMU boot failed waiting for '{vm.waiting}'\n{vm.log}"))
     }
 }

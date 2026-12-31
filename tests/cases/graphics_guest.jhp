@@ -43,6 +43,7 @@ fn session(ctx: *Context, vm: *VM, headless: bool) -> bool {
     step(ctx, vm, ":shutdown\r", "[y/N] ") && send(ctx, vm, "y\r")
 }
 
+// Inspect VGA output and restore the terminal on exit, fault or replacement.
 pub fn test_display(ctx: *Context) {
     let esp = format(ctx.mem, f"{ctx.tmp}/ESP")
     pack.snapshot(ctx, "root", format(ctx.mem, f"{ctx.tmp}/root"))

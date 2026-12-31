@@ -1,10 +1,16 @@
 // Exercise the same locked applications and FAT disk as desktop_image.
 // Observe real pixels separately from shell status and compositor tracing.
-import std.build { Context }
+import std.build { Context, mkdir, read, getenv }
+import std.testing { expect, expect_equal }
+import std.file
+import std.sha256
+import std.string { to_c }
+import "../../tools/fat.jhp" as fat
+import "../../tools/work.jhp" as work
 import std.text { contains, starts_with }
 import "../../tools/media.jhp" as media
 import "../../tools/desktop.jhp" as apps
-import "../../testing/monitor.jhp" { VM, boot, step, send, observe }
+import "../../testing/monitor.jhp" { VM, boot, run_vm, step, send, observe }
 
 fn paint(pixels: str, rgb: str, minimum: i64) -> bool {
     var i = 0
@@ -89,13 +95,67 @@ fn session(ctx: *Context, vm: *VM, headless: bool) -> bool {
     step(ctx, vm, "jihoox.shutdown()\r", "[y/N] ") && send(ctx, vm, "y\r")
 }
 
-// Build and reproduce inside the guest, then edit, save, reopen and quit.
-pub fn test_boot(ctx: *Context) {
+// The CI job tests the exact image it will publish. Running the test by
+// itself builds a separate image without replacing anything under out/.
+fn boot_volume(ctx: *Context) -> str {
+    if getenv(ctx, "JIHOOX_TEST_BUILT_DESKTOP") == "1" {
+        let disk = format(ctx.mem, f"{ctx.root}/out/jihoox-desktop.img")
+        let bytes = file.read(ctx.mem, to_c(ctx.mem, disk), fat.SIZE)
+        expect(bytes != null && bytes.len == fat.SIZE)
+        var digest = zeroed([65]u8)
+        expect(sha256.hex(&digest, bytes.data, bytes.len))
+        let hash = str(digest[..64])
+        expect_equal(read(ctx, format(ctx.mem, f"{disk}.sha256")),
+            format(ctx.mem, f"{hash}  jihoox-desktop.img\n"))
+        return disk
+    }
     apps.fetch(ctx)
     let esp = format(ctx.mem, f"{ctx.tmp}/ESP")
     let disk = format(ctx.mem, f"{ctx.tmp}/desktop.img")
     media.prepare_volume(ctx, esp, media.Interactive, "", true)
     media.disk(ctx, esp, disk)
+    disk
+}
+
+// Reproduce native programs, then edit, check, save, reopen and quit.
+pub fn test_boot(ctx: *Context) {
+    let disk = boot_volume(ctx)
     boot(ctx, disk, false, 300000, session)
     boot(ctx, disk, true, 60000, session)
+}
+
+const SOURCE: str = "fn main() { println(\"안녕하세요\") }"
+
+fn save(ctx: *Context, vm: *VM) -> bool {
+    step(ctx, vm, "", "jihoox> ") &&
+        step(ctx, vm, "jihoox.launch(\"/bin/jwc\", [\"--trace\", \"--studio\", \"/work/첫 앱.jhp\"])\r",
+            "JWC ready. Ctrl+G opens commands.") &&
+        step(ctx, vm, format(ctx.mem, f"{SOURCE}\x13\x07w"), "JWC removed ") &&
+        step(ctx, vm, "\x07w", "JWC removed ") && step(ctx, vm, "\x07q", "\n0\njihoox> ") &&
+        step(ctx, vm, "jihoox.sync()\r", "\ntrue\njihoox> ") &&
+        contains(vm.log, "Saved /work   generation 2") &&
+        step(ctx, vm, "jihoox.shutdown()\r", "[y/N] ") && send(ctx, vm, "y\r")
+}
+
+fn reopen(ctx: *Context, vm: *VM) -> bool {
+    step(ctx, vm, "", "jihoox> ") &&
+        step(ctx, vm, "jihoox.cat(\"/work/첫 앱.jhp\")\r", format(ctx.mem, f"\n{SOURCE}\njihoox> ")) &&
+        step(ctx, vm, "jihoox.run(\"/work/첫 앱.jhp\")\r", "\n안녕하세요\n0\njihoox> ") &&
+        step(ctx, vm, "jihoox.shutdown()\r", "[y/N] ") && send(ctx, vm, "y\r")
+}
+
+// Save a source in a JWC child, sync it, reboot and execute it on a fresh kernel.
+pub fn test_studio(ctx: *Context) {
+    apps.fetch(ctx)
+    let esp = format(ctx.mem, f"{ctx.tmp}/Studio")
+    let disk = format(ctx.mem, f"{ctx.tmp}/Work, disk.img")
+    media.prepare_volume(ctx, esp, media.Studio, "root/examples/project", true)
+    work.prepare(ctx, disk)
+    let argv = media.studio(ctx, esp, disk, ["-display", "none", "-vga", "std"])
+    run_vm(ctx, argv, "save", 60000, save)
+    work.resume(ctx, esp, disk)
+    run_vm(ctx, argv, "reopen", 60000, reopen)
+    mkdir(ctx, "out")
+    work.extract(ctx, disk, false)
+    expect_equal(read(ctx, "out/work-2/첫 앱.jhp"), SOURCE)
 }
