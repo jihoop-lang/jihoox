@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jihoop-lang/jihoop@ef0455a05f3dc86ec094b90e1d1eeca3f166d078
+      - uses: jihoop-lang/jihoop@b55fa4170fbc2faf2313ec6e99bae99440dd28cc
       - name: Check both languages and build the website
         run: jihoop ci site --offline
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
