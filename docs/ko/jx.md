@@ -69,21 +69,26 @@ JX64는 x86-64 Jihoox의 기본 실행 파일 형식입니다. 첫 40바이트�
 ## 소스 위치 찾기
 
 게스트에서 `.jhp`나 `.jihoop` 프로그램을 `-O0 -g`로 빌드해 함수 위치를 찾고
-편집기로 이동합니다. `:debug`에는 새 출력 경로를 지정하세요.
+편집기로 이동합니다. `jihoox.debug`에는 새 출력 경로를 지정하세요.
 양쪽 경로에 공백이 있어도 됩니다.
 
-```text
-:debug /examples/arguments.jhp -> test app
-:where test app -- main
-:edit /examples/arguments.jhp:3:4
-:debug /examples/welcome.jihoop -> welcome
-:where welcome
-:edit /examples/welcome.jihoop:5:5
+```jihoop
+jihoox.debug("/examples/arguments.jhp", "/test app")
+jihoox.locate("/test app", "main").line
+jihoox.edit("/examples/arguments.jhp:3:4")
+jihoox.debug("/examples/welcome.jihoop", "/welcome")
+jihoox.locate("/welcome", "main").line
+jihoox.edit("/examples/welcome.jihoop:5:5")
 ```
 
 `.jihoop` 프로그램에서도 작성한 원본 소스의 위치가 표시됩니다.
 `welcome.jihoop`의 출력문 두 개는 서로 다른 주소에 대응합니다.
 증명은 실행 명령을 만들지 않습니다.
+
+앱 코드에서는 `jihoox.locate("/welcome", "main")`으로 같은 위치를 읽을 수
+있습니다. 함수 이름 대신 `RIP`의 16진수 문자열도 받습니다.
+[SDK](sdk.md)의 반환값은 디버그 정보가 들어 있던 파일을 닫은 뒤에도
+유효합니다. 다음 예제처럼 짧은 별칭도 쓸 수 있습니다.
 
 `:where test app`은 기본으로 `main`을 찾습니다. 예외가 발생하면
 `RIP` 뒤의 16진수 주소를 복사해 같은 프로그램을 조회하세요.
@@ -106,10 +111,10 @@ JX64 파일을 읽습니다. 조회할 프로그램을 실행하지 않으며 �
 `/hello`로 컴파일합니다. 산술 결과는 증명으로 확인합니다. `IO` 효과가
 기본으로 요청하는 콘솔 권한에 파일 권한을 더해 출력을 돌릴 수 있게 합니다.
 
-```text
-:inspect /hello
-:run /hello -- "Ada Lovelace"
-:run /examples/jobs.jihoop
+```jihoop
+jihoox.inspect("/hello")
+jihoox.launch("/hello", ["Ada Lovelace"])
+jihoox.run("/examples/jobs.jihoop")
 ```
 
 [jobs.jihoop](../../root/examples/jobs.jihoop)은 `std.checked.jihoox`에서
@@ -133,7 +138,7 @@ JX64 파일을 읽습니다. 조회할 프로그램을 실행하지 않으며 �
 
 | 비트 값 | 이름 | 기능 |
 | --- | --- | --- |
-| `0x01` | `console` | 콘솔 입출력 |
+| `0x01` | `console` | 콘솔 입출력, 시스템 정보와 전경 [그래픽](graphics.md) |
 | `0x02` | `files` | 파일과 디렉터리 접근 |
 | `0x04` | `clock` | 시각 조회와 시간 제한이 있는 대기 |
 | `0x08` | `threads` | 작업 스레드와 동기화 |
@@ -156,6 +161,11 @@ JX64 파일을 읽습니다. 조회할 프로그램을 실행하지 않으며 �
 모두 가진 포그라운드 평가 프로세스가 스레드 하나로 실행될 때만 쓸 수
 있습니다. 일반 프로그램은 `std.process`로 자기 자식 프로세스를 관리할 수
 있습니다. 프롬프트의 작업은 넘겨받을 수 없습니다.
+
+[링크](link.md)는 부모와 자식 모두 `tasks`가 필요합니다. [전용 콘솔](session.md)을
+시작하려면 `console,files,tasks`와 자식이 요청하는 권한이 필요합니다.
+[데스크톱](desktop.md)은 JWC와 컴파일러를 실행하는 앱에 다섯 권한을
+모두 부여합니다. 그래도 프롬프트에만 허용된 작업은 거부됩니다.
 
 ## 시작 레코드 읽기
 

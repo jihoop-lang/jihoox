@@ -1,13 +1,18 @@
 # Jihoox에서 그림 그리기와 입력 처리
 
-[English](../graphics.md) · [콘솔](framebuffer.md) · [JX64](jx.md)
+[English](../graphics.md) · [콘솔](framebuffer.md) · [JX64](jx.md) · [SDK](sdk.md) · [창](window.md) · [데스크톱](desktop.md)
 
-Jihoox 프롬프트에서 `:run /src/examples/graphics.jhp`를 실행하세요.
+Jihoox 프롬프트에서 `jihoox.run("/src/examples/graphics.jhp")`를 실행하세요.
 [색상 선택기](../../src/examples/graphics.jhp)는 처음에 팔레트를 그린 다음
 선택 표시가 움직일 때 작은 사각형 두 곳만 다시 그립니다. 마우스나 방향키로
 이동하고 Home과 End로 모서리까지 갈 수 있습니다. 클릭하거나 Enter 또는
 Ctrl+S를 누르면 선택한 픽셀의 RGB 값이 기록됩니다. Esc로 돌아오면
 터미널에서 값을 볼 수 있습니다.
+
+앱이 직접 화면을 소유하는 방법은 아래 예제를 참고하세요.
+Mosaic처럼 전체 화면과 JWC 창을 모두 지원하려면
+[`jihoox.window`](window.md)를 사용하세요. JWC는 이 그래픽 API로 화면을
+열고 자식의 픽셀과 포인터를 합성합니다.
 
 ## 응용 프로그램
 

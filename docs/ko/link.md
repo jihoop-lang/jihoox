@@ -5,15 +5,16 @@
 Jihoox 프롬프트에서 [이미지 처리 예제](../../root/examples/link.jhp)를 실행해 보세요.
 
 ```text
-:run /examples/link.jhp
+jihoox.run("/examples/link.jhp")
 Checked 132096 RGBA bytes in three packets
+0
 ```
 
 부모는 [작업 프로그램](../../root/examples/link_worker.jhp)을
 `--services tasks`로 빌드합니다. 자식은 64KiB 패킷 두 개와 마지막
 1KiB 한 줄을 받아 RGB를 반전하고 알파 값은 유지한 채 돌려줍니다.
 부모가 모든 바이트를 검사합니다. 권한 분리와 종료 처리도 확인하려면
-`:run /examples/link.jhp -- verify`를 실행하세요.
+`jihoox.launch("/examples/link.jhp", ["verify"])`를 실행하세요.
 
 ## 연결 열기
 

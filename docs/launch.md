@@ -18,6 +18,13 @@ At the Jihoox prompt, pass three words directly to the
 [example](../root/examples/arguments.jhp). Press Enter after each line.
 
 ```jihoop
+jihoox.launch("/examples/arguments.jhp", ["two words", "", "42"])
+```
+
+This [workspace call](sdk.md) waits for the program and returns its exit
+status. To start it as a background job with a handle, use
+
+```jihoop
 let demo = kernel.launch("/examples/arguments.jhp", ["two words", "", "42"])
 demo.wait().code
 ```
@@ -26,7 +33,7 @@ The last line prints the program’s message and returns `0`. For an empty
 argument list use `kernel.run("/examples/arguments.jhp").wait()`.
 
 To do the same from a separate program, save the following as `caller.jhp`
-and enter `:run caller.jhp`. The `--` ends the compiler's options.
+and enter `jihoox.run("caller.jhp")`. The `--` ends the compiler's options.
 
 ```jihoop
 import std.arena { release }

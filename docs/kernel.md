@@ -2,7 +2,7 @@
 
 [한국어](ko/kernel.md) · [Boot](boot.md) · [Multicore](smp.md) · [Memory](memory.md) · [Files](files.md)
 
-Follow a `:kernel` command. The [init thread](../src/kernel/init.jhp)
+Follow a call to `jihoox.kernel_check()`. The [init thread](../src/kernel/init.jhp)
 starts the guest compiler with these arguments when the host build used
 `-O3`.
 
@@ -16,8 +16,8 @@ the same sources and library as the host. It emits a new EFI file into
 RAM. Init compares that file with the reference after the process exits.
 The running kernel stays in memory until shutdown.
 
-Use `:bg :kernel` for the same check in the background. Its output file
-is `/background.efi`. Type `:jobs` for the PID, then `:wait PID` to see
+Use `jihoox.rebuild()` for the same check in the background. Its output file
+is `/background.efi`. Type `jihoox.jobs()` for the PID, then `jihoox.wait(pid)` to see
 the comparison. The [job manager](../src/kernel/jobs.jhp) allows one
 background rebuild at a time.
 
@@ -31,11 +31,24 @@ owns the draft, history and saved declarations. Its [completion code](../src/cli
 reads imported source and pages through matching filenames without running
 the compiler.
 
-The [private channel](../src/kernel/shell_service.jhp) accepts submissions
-only from the foreground shell launched by init. Running another copy with
-`:run /bin/shell` gives it no access to this channel. The kernel copies each
-request before the shell sleeps. Init runs the command and gives the keyboard
-back when it finishes.
+The [private channel](../src/kernel/shell_service.jhp) carries code checks,
+evaluation, type queries and job snapshots for the original foreground
+shell. A second copy started with `jihoox.run("/bin/shell")` cannot use it.
+
+The [workspace API](sdk.md) passes an [operation number](../src/sdk/control_abi.jhp)
+and counted values to `0x4a580056`. The boot shell and its current
+single-threaded foreground evaluator can use it. Init starts that evaluator
+for one expression and allows one executable replacement. The [request
+handler](../src/kernel/channel.jhp) checks the argument count, lengths and
+memory ranges, then copies the values before putting the caller to sleep.
+`jihoox.launch` preserves paths with spaces and empty arguments.
+[Shortcuts](../src/client/aliases.jhp) call the same functions in user space.
+
+Applications can call [inventory](../src/sdk/inventory.jhp), [graphics](graphics.md),
+[messaging](link.md) and [private console](session.md) services directly.
+Clients and parents exchange [window](window.md) titles, sizes and
+changed rectangles. JWC handles layout and focus. The same kernel can
+boot with or without a desktop.
 
 [Session preparation](../src/ui/session.jhp) uses `std.repl` to combine
 declarations and the current input. The guest runs `jihoop repl --check`.
@@ -118,13 +131,13 @@ The XID mask and the backup MAC at `0x19e0` follow
 [Linux r8169](https://github.com/torvalds/linux/blob/master/drivers/net/ethernet/realtek/r8169_main.c).
 If the backup is invalid, the driver tries the current address at offset zero.
 
-Boot, `:link` and `:system` each read the 16-bit PHY status at `0x6c` once.
+Boot, `jihoox.network()` and `:system` each read the 16-bit PHY status at `0x6c` once.
 `:log` replays the boot reading without accessing the device.
 The [decoder](../src/drivers/rtl8125/registers.jhp) uses the
 [OpenBSD rge flags](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_rgereg.h).
 Even if a speed bit remains set, a clear link bit means `link down`.
 
-Connect a cable and run `:link up` from the boot shell. A live link needs no
+Connect a cable and run `jihoox.link_up()` from the boot shell. A live link needs no
 writes. For an idle adapter with the link down, the [PHY code](../src/drivers/rtl8125/phy.jhp)
 sets two PLL power bits with a byte access at `0x6f`. It uses the 32-bit
 indirect port at `0xb8` to wake the PHY, wait up to 200 ms for state 3 and
@@ -134,13 +147,13 @@ and [Linux MII definitions](https://github.com/torvalds/linux/blob/master/includ
 Init sleeps between polls for up to six seconds while the input worker
 and user jobs run. Once carrier appears, the first MII status read clears
 any latched loss. The second must confirm both link and completed negotiation.
-If the command times out, check the cable and peer, then run `:link` again.
+If the command times out, check the cable and peer, then run `jihoox.network()` again.
 
 | QEMU/KVM with an RTL8125BG passed through via VFIO | Observed result |
 | --- | --- |
-| Boot and `:link` | `link down`, PHY `0x0008` |
-| First `:link up` | 100 Mbps full duplex after about 3 seconds, PHY `0x00eb` |
-| Second `:link up` | Link already up, no further register writes |
+| Boot and `jihoox.network()` | `link down`, PHY `0x0008` |
+| First `jihoox.link_up()` | 100 Mbps full duplex after about 3 seconds, PHY `0x00eb` |
+| Second `jihoox.link_up()` | Link already up, no further register writes |
 
 The link test leaves PCI configuration, MAC transmit and receive engines,
 DMA and interrupts untouched. It does not exchange Ethernet frames or assign

@@ -1,13 +1,17 @@
 # Drawing and input on Jihoox
 
-[한국어](ko/graphics.md) · [Console](framebuffer.md) · [JX64](jx.md)
+[한국어](ko/graphics.md) · [Console](framebuffer.md) · [JX64](jx.md) · [SDK](sdk.md) · [Windows](window.md) · [Desktop](desktop.md)
 
-At the Jihoox prompt run `:run /src/examples/graphics.jhp`. The
+At the Jihoox prompt run `jihoox.run("/src/examples/graphics.jhp")`. The
 [color picker](../src/examples/graphics.jhp) paints a palette once and
 then updates only two small rectangles when the ring moves. Move the
 mouse or use the arrows. Home and End move to the corners. Click, press
 Enter or press Ctrl+S to sample a pixel. Esc returns to the terminal.
 The RGB values remain in the transcript.
+
+Use this API to own the display. For an application that runs directly
+and in JWC, see [`jihoox.window` and Mosaic](window.md). JWC opens this
+display to compose its children's pixels and the pointer.
 
 ## An application
 

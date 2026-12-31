@@ -24,7 +24,7 @@
 `TMPDIR=/tmp`를 설정합니다.
 커널은 `/boot/version`의 [패키지 버전](../../project.jhp)과 부팅 모드, 최적화
 수준을 마운트할 때 저장합니다. RAM에서 파일을 편집해도
-[`:fetch`](workspace.md#시스템-정보-보기)는 부팅 당시 값을 보여 줍니다.
+[`jihoox.fetch()`](workspace.md#시스템-정보-보기)는 부팅 당시 값을 보여 줍니다.
 
 `:run 경로`를 입력하면 게스트 파일 경로가 `jihoop run --offline`의 인수 하나로
 전달됩니다. 예를 들어 `/examples/memory.jhp`는 타이머 인터럽트 전후의

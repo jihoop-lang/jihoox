@@ -2,7 +2,7 @@
 
 [English](../kernel.md) · [부팅](boot.md) · [멀티코어](smp.md) · [메모리](memory.md) · [파일](files.md)
 
-`:kernel`을 입력하면 어떤 일이 일어나는지 따라가 봅시다. 호스트에서 `-O3`로
+`jihoox.kernel_check()`를 입력하면 어떤 일이 일어나는지 따라가 봅시다. 호스트에서 `-O3`로
 빌드했다면 [init 스레드](../../src/kernel/init.jhp)가 다음 인수로 게스트
 컴파일러를 시작합니다.
 
@@ -16,8 +16,8 @@
 init이 그 파일을 원본과 비교합니다. 현재 실행 중인 커널은 시스템이 종료될
 때까지 그대로 유지됩니다.
 
-`:bg :kernel`은 같은 검사를 백그라운드에서 실행하고 결과를
-`/background.efi`에 씁니다. `:jobs`로 PID를 찾은 다음 `:wait PID`로
+`jihoox.rebuild()`은 같은 검사를 백그라운드에서 실행하고 결과를
+`/background.efi`에 씁니다. `jihoox.jobs()`로 PID를 찾은 다음 `jihoox.wait(pid)`로
 비교 결과를 볼 수 있습니다. [작업 관리자](../../src/kernel/jobs.jhp)는
 백그라운드 커널 빌드를 한 번에 하나씩 실행합니다.
 
@@ -31,10 +31,23 @@ Jihoox는 모듈형 모놀리식 커널을 사용합니다. 드라이버, 스케
 [자동 완성](../../src/client/commands.jhp)은 컴파일러를 실행하지 않고
 가져온 모듈의 소스와 이름이 일치하는 파일 목록을 나눠 읽습니다.
 
-[전용 호출](../../src/kernel/shell_service.jhp)은 init이 시작한 셸이
-포그라운드에 있을 때만 사용할 수 있습니다. `:run /bin/shell`로 실행한
-복사본은 이 권한을 얻지 못합니다. 커널이 요청 내용을 복사한 뒤 셸은
-대기합니다. init은 명령을 처리하고 키보드 제어권을 셸에 돌려줍니다.
+[전용 호출](../../src/kernel/shell_service.jhp)은 init이 시작한 전경 셸의
+코드 검사, 실행, 타입 조회와 작업 목록 읽기에 쓰입니다. `jihoox.run("/bin/shell")`로
+시작한 복사본은 이 권한을 얻지 못합니다.
+
+[작업 공간 API](sdk.md)는 `0x4a580056`으로 [연산 번호](../../src/sdk/control_abi.jhp)와
+필요한 인자를 보냅니다. 부팅 셸과, 현재 식을 평가하도록 init이 실행하고
+이미지를 한 번 교체한 단일 스레드 전경 프로세스만 사용할 수 있습니다.
+[요청 처리기](../../src/kernel/channel.jhp)는 호출자를 재우기 전에 인자 개수,
+길이와 메모리 범위를 확인한 뒤 값을 복사합니다. 따라서 `jihoox.launch`의
+공백이 있는 경로나 빈 인수도 원래대로 전달됩니다. 셸의 짧은 별칭은
+[사용자 공간](../../src/client/aliases.jhp)에서 같은 함수로 변환됩니다.
+
+[시스템 정보](../../src/sdk/inventory.jhp), [그래픽](graphics.md), [메시지](link.md)와
+[전용 콘솔](session.md)은 앱이 직접 사용할 수 있는 서비스입니다.
+[창](window.md)의 제목, 크기와 갱신 영역은 앱과 부모가 처리합니다.
+JWC가 창 배치와 포커스를 관리하므로 커널은 데스크톱을 설치하지 않아도
+같은 방식으로 부팅합니다.
 
 [세션 코드](../../src/ui/session.jhp)는 `std.repl`로 기존 선언과 새 코드를
 합칩니다. 게스트의 `jihoop repl --check`가 0을 반환하면 선언을 추가하고
@@ -116,13 +129,13 @@ PCI ID가 `10ec:8125`, 리비전이 `05`인 타입 0 이더넷 장치가 대상�
 [Linux r8169](https://github.com/torvalds/linux/blob/master/drivers/net/ethernet/realtek/r8169_main.c)를
 따릅니다. 백업 주소가 유효하지 않으면 오프셋 0에서 현재 주소를 읽습니다.
 
-부팅 시점과 `:link`, `:system`을 실행할 때마다 오프셋 `0x6c`에서
+부팅 시점과 `jihoox.network()`, `:system`을 실행할 때마다 오프셋 `0x6c`에서
 16비트 PHY 상태를 한 번 읽습니다. `:log`는 장치에 접근하지 않고 부팅 당시
 기록을 보여 줍니다. [레지스터 해석 코드](../../src/drivers/rtl8125/registers.jhp)는
 [OpenBSD rge의 비트 정의](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_rgereg.h)를
 따릅니다. 속도 비트가 남아 있어도 링크 비트가 꺼져 있으면 `link down`으로 표시합니다.
 
-케이블을 연결하고 부팅 셸에서 `:link up`을 실행하세요. 이미 연결돼 있으면
+케이블을 연결하고 부팅 셸에서 `jihoox.link_up()`을 실행하세요. 이미 연결돼 있으면
 레지스터에 쓰지 않습니다. 유휴 장치의 링크가 내려가 있으면
 [PHY 코드](../../src/drivers/rtl8125/phy.jhp)가 `0x6f`에서 1바이트만 읽고 써서
 PLL 전원 비트 두 개를 켭니다. 이어서 `0xb8`의 32비트 간접 접근 포트로
@@ -134,13 +147,13 @@ PHY를 깨우고 최대 200밀리초 동안 상태 3을 기다립니다. 기존�
 스레드와 사용자 작업이 계속 실행될 수 있습니다. 링크 신호가 잡히면 MII 상태를
 두 번 읽습니다. 첫 번째 읽기로 이전 끊김 기록을 지우고 두 번째 값에서 연결과
 협상 완료를 모두 확인합니다. 시간이 초과되면 케이블과 상대 장치를 확인한 뒤
-`:link`로 다시 조회하세요.
+`jihoox.network()`로 다시 조회하세요.
 
 | QEMU/KVM에 VFIO로 RTL8125BG를 연결한 실험 | 관측 결과 |
 | --- | --- |
-| 부팅 직후와 `:link` | `link down`, PHY `0x0008` |
-| 첫 번째 `:link up` | 약 3초 뒤 100 Mbps 전이중, PHY `0x00eb` |
-| 두 번째 `:link up` | 기존 링크 유지, 추가 레지스터 쓰기 없음 |
+| 부팅 직후와 `jihoox.network()` | `link down`, PHY `0x0008` |
+| 첫 번째 `jihoox.link_up()` | 약 3초 뒤 100 Mbps 전이중, PHY `0x00eb` |
+| 두 번째 `jihoox.link_up()` | 기존 링크 유지, 추가 레지스터 쓰기 없음 |
 
 링크 테스트는 PCI 설정, MAC 송수신 엔진, DMA와 인터럽트를 변경하지 않습니다.
 이더넷 프레임을 주고받거나 IP 주소를 할당하지 않습니다. 실물 장치 없이

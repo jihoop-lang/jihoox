@@ -69,20 +69,25 @@ at offset 43 map to `0x00403000`. An entry offset of 2 starts execution at
 
 Build a `.jhp` or `.jihoop` program in the guest with `-O0 -g`, find a function
 and open the source in the editor. Choose a new output path for
-`:debug`. Both paths can contain spaces.
+`jihoox.debug`. Both paths can contain spaces.
 
-```text
-:debug /examples/arguments.jhp -> test app
-:where test app -- main
-:edit /examples/arguments.jhp:3:4
-:debug /examples/welcome.jihoop -> welcome
-:where welcome
-:edit /examples/welcome.jihoop:5:5
+```jihoop
+jihoox.debug("/examples/arguments.jhp", "/test app")
+jihoox.locate("/test app", "main").line
+jihoox.edit("/examples/arguments.jhp:3:4")
+jihoox.debug("/examples/welcome.jihoop", "/welcome")
+jihoox.locate("/welcome", "main").line
+jihoox.edit("/examples/welcome.jihoop:5:5")
 ```
 
 For checked programs the location points into the original source.
 The two output statements in `welcome.jihoop` have distinct addresses.
 The proof has no runtime instructions.
+
+An application can read the same location with `jihoox.locate("/welcome", "main")`.
+The query can be a function name or the hexadecimal `RIP` string.
+The [SDK](sdk.md) result owns the debug names after the file closes.
+The interactive shortcuts also remain available.
 
 `:where test app` looks up `main` by default. After an exception,
 copy the hex address following `RIP` and query the same program.
@@ -106,10 +111,10 @@ The media builder compiles [welcome.jihoop](../root/examples/welcome.jihoop)
 to `/hello`. Its proof checks the arithmetic. Its `IO` effect requests a
 console by default. The build adds files so a job can redirect output.
 
-```text
-:inspect /hello
-:run /hello -- "Ada Lovelace"
-:run /examples/jobs.jihoop
+```jihoop
+jihoox.inspect("/hello")
+jihoox.launch("/hello", ["Ada Lovelace"])
+jihoox.run("/examples/jobs.jihoop")
 ```
 
 [jobs.jihoop](../root/examples/jobs.jihoop) uses `std.checked.jihoox` to read the
@@ -132,7 +137,7 @@ lowercase name at most once, without spaces or empty entries.
 
 | Bit value | Name | Operations |
 | --- | --- | --- |
-| `0x01` | `console` | Console input and output |
+| `0x01` | `console` | Console input/output, system snapshot and foreground [graphics](graphics.md) |
 | `0x02` | `files` | File and directory access |
 | `0x04` | `clock` | Clock queries and timed waits |
 | `0x08` | `threads` | Worker threads and synchronization |
@@ -154,6 +159,11 @@ The [workspace job operations](../src/kernel/job_service.jhp) require all
 five services and a single-threaded foreground evaluation. A regular
 program can use `std.process` to manage its own children. It cannot take
 over a job from the prompt.
+
+Both ends of a [link](link.md) require `tasks`. Starting a [private console](session.md)
+requires `console,files,tasks` plus the child's grants. The [desktop](desktop.md)
+gives all five grants to JWC and the apps that launch the compiler.
+These grants still do not confer workspace control.
 
 ## Read the launch record
 

@@ -5,15 +5,16 @@
 At the Jihoox prompt, run a small [image processor](../root/examples/link.jhp).
 
 ```text
-:run /examples/link.jhp
+jihoox.run("/examples/link.jhp")
 Checked 132096 RGBA bytes in three packets
+0
 ```
 
 The parent builds a [worker](../root/examples/link_worker.jhp) with
 `--services tasks`. The worker receives two 64 KiB packets and a final
 1 KiB row, inverts the RGB channels and returns each packet with its
 alpha bytes intact. The parent checks every byte. Run
-`:run /examples/link.jhp -- verify` for the isolation and lifecycle tests.
+`jihoox.launch("/examples/link.jhp", ["verify"])` for the isolation and lifecycle tests.
 
 ## Open a link
 

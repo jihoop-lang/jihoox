@@ -2,25 +2,27 @@
 
 [한국어](ko/workspace.md) · [Build](../README.md) · [USB](usb.md) · [Kernel](kernel.md) · [Files](files.md) · [Editor](editor.md) · [Framebuffer](framebuffer.md)
 
-The `jihoox>` prompt accepts Jihoop source. Type each line and press
-Enter. A colon starts a workspace command.
+Enter Jihoop expressions at `jihoox>`, one per line. Call the
+[Jihoox API](sdk.md) directly. `jihoox.fetch()` shows system information,
+`jihoox.info().online` returns the CPU count and `jihoox.gui()` opens JWC
+on the optional [desktop](desktop.md). Use `:help api` for examples.
 
 ```text
-jihoox> :type kernel.inspect("/hello")
+jihoox> :type jihoox.inspect("/hello")
 Program
-jihoox> kernel.inspect("/hello").format
+jihoox> jihoox.inspect("/hello").format
 JX64
-jihoox> kernel.inspect("/hello").entry
+jihoox> jihoox.inspect("/hello").entry
 main(args: []str)
 ```
 
 The boot archive includes `/hello`. Inspect it without running it. Try
-`kernel.inspect("/hello").services` to see which services the program
-requests, or `kernel.services()` to see the current grants. The compiler
+`jihoox.inspect("/hello").services` to see which services the program
+requests, or `jihoox.services()` to see the current grants. The compiler
 answers `:type` without executing the expression.
 
-The prompt supplies `import libjihoop.kernel`. A declaration of your own
-named `kernel` takes precedence. In a program, write the import explicitly
+The prompt supplies `import jihoox` and `import libjihoop.kernel` as needed.
+Your own declarations take precedence. In a program, write the import explicitly
 as in [services.jhp](../root/examples/services.jhp). Inspection needs
 the `files` service. Check `info.error == 0` before using other fields.
 
@@ -48,13 +50,13 @@ intact. Press Up to recall a line and correct it.
 
 ## Prove a declaration
 
-Start a separate Jihoop session with `:checked` or `:checked ko`. The
+Start a separate Jihoop session with `jihoox.checked()` or `jihoox.checked_ko()`. The
 workspace pauses while the guest compiler runs the checked prompt.
 Use `:quit` to return. Existing workspace declarations and jobs survive.
 
 ```text
 jihoox> let score = 21
-jihoox> :checked
+jihoox> jihoox.checked()
 jihoop> def score : u64 = 6u64 * 7u64
 jihoop> score
 42u64
@@ -63,28 +65,28 @@ jihoop> :save score.jihoop
 jihoop> :quit
 jihoox> score
 21
-jihoox> :check score.jihoop
+jihoox> jihoox.check("score.jihoop")
 ```
 
-Open `:edit score.jihoop` to change the expression. **Ctrl+K** checks
+Open `jihoox.edit("score.jihoop")` to change the expression. **Ctrl+K** checks
 the saved proof against the new value. To continue a proof session
-later, enter `:checked` and then `:load score.jihoop`.
+later, enter `jihoox.checked()` and then `:load score.jihoop`.
 
 ## Replay a proof
 
 Try the two launch-policy theorems from the checked example.
 
 ```text
-jihoox> :prove /examples/jxinfo/tests/main.jihoop -> grant
+jihoox> jihoox.prove("/examples/jxinfo/tests/main.jihoop", "/grant")
 checked cubical theorems: 2
 matched expected cubical goals
-jihoox> :run /bin/jproof -- /grant.jcube /grant.jgoals
+jihoox> jihoox.launch("/bin/jproof", ["/grant.jcube", "/grant.jgoals"])
 ```
 
-`:prove` writes the certificate and expected goals to two new files and
+`jihoox.prove` writes the certificate and expected goals to two new files and
 runs the standalone checker with console and file access. It never runs
 the example. The checker can also show the statement with
-`:run /bin/jproof -- /grant.jcube --show`.
+`jihoox.launch("/bin/jproof", ["/grant.jcube", "--show"])`.
 
 Both files come from the same source. To verify a particular claim, review
 the goals first and retain a trusted copy. Replaying a new certificate
@@ -113,7 +115,7 @@ when you submit it. Completing a name never runs the code.
 
 ## Edit a program
 
-Open `:edit /examples/greet.jhp`. Change the greeting inside the quotes
+Open `jihoox.edit("/examples/greet.jhp")`. Change the greeting inside the quotes
 and press **Ctrl+R** to save and run. Type a name when prompted. On the
 framebuffer, the output appears under the source and the cursor stays in
 the editor. On COM1 the next edit returns to the ANSI editor. **Esc**
@@ -125,7 +127,7 @@ and scroll independently to fit their own screens.
 
 ![Signature help for read_line_into above the source and output from greet.jhp](editor.png)
 
-To create a file, enter `:edit main.jhp`. Type this program. Enter
+To create a file, enter `jihoox.edit("main.jhp")`. Type this program. Enter
 continues indentation, and typing a closing brace on an indented blank
 line moves it back one level.
 
@@ -148,7 +150,7 @@ It keeps 256 undo steps. If the program changes the file on disk, the
 editor refuses to overwrite that version. The parent directory must exist
 before you open a new file.
 
-In [NVMe](nvme.md) or [studio](studio.md) mode, use `:sync` to keep `/work` across boots.
+In [NVMe](nvme.md) or [studio](studio.md) mode, use `jihoox.sync()` to keep `/work` across boots.
 Other files and declarations live only in RAM.
 To start every boot with your program, put it at `root/main.jhp` in the
 host checkout and [rebuild the volume](../README.md#boot-from-the-workspace).
@@ -171,21 +173,20 @@ Run the search again if a program moves or replaces a file.
 
 ## Organize project files
 
-Try a program under a new name. Press **Tab** on either side of the arrow
-to complete an existing path. The destination is a new name, including the
+Try a program under a new name. Press **Tab** inside a path to complete it. The destination is a new name, including the
 file name when copying into a directory.
 
-```text
-:mkdir my project
-:cp /examples/hello.jhp -> my project/main.jhp
-:mv my project -> demo
-:stat demo/main.jhp
-:run demo/main.jhp
+```jihoop
+jihoox.mkdir("my project")
+jihoox.copy("/examples/hello.jhp", "my project/main.jhp")
+jihoox.move("my project", "demo")
+jihoox.stat("demo/main.jhp")
+jihoox.run("demo/main.jhp")
 ```
 
-Use one space on each side of `->`. Other spaces are part of the names.
+Each argument is a separate string. Spaces within names are preserved.
 Neither command overwrites a destination. A copy keeps the execute bits.
-To clean up, enter `:rm demo/main.jhp` and then `:rm demo`. Confirm each
+To clean up, enter `jihoox.remove("demo/main.jhp")` and then `jihoox.remove("demo")`. Confirm each
 with `y` and Enter. Enter alone cancels. Removal never descends into a
 directory.
 
@@ -193,18 +194,18 @@ directory.
 
 Copy an entire project to an unused directory. The copy appears only
 after every file and empty directory has been staged in RAM. With a workspace
-disk, use `/work/demo` in place of `demo` below and run `:sync` to keep it.
+disk, use `/work/demo` in place of `demo` below and run `jihoox.sync()` to keep it.
 
-```text
-:cp /examples/project -> demo
-:check demo/main.jhp
-:test demo
-:build demo
-:run demo/out/bin/answer
+```jihoop
+jihoox.copy("/examples/project", "demo")
+jihoox.check("demo/main.jhp")
+jihoox.test("demo")
+jihoox.build("demo")
+jihoox.run("demo/out/bin/answer")
 ```
 
 The test reports `PASS  cleanup/tree` and the program prints
-`The answer is 42`. Use `:check demo` to check the project's entry point.
+`The answer is 42`. Use `jihoox.check("demo")` to check the project's entry point.
 All three compiler commands run offline and wait for completion.
 
 The [jxinfo project](../root/examples/jxinfo) compares service masks
@@ -213,11 +214,11 @@ directly. Its [tests](../root/examples/jxinfo/tests/main.jihoop) prove
 that service inheritance is transitive and that a launcher without
 threads cannot grant them to a child.
 
-```text
-:test /examples/jxinfo
-:build /examples/jxinfo
-:run /examples/jxinfo/out/jxinfo
-:run /examples/jxinfo/out/jxinfo -- /bin/jihoop /hello
+```jihoop
+jihoox.test("/examples/jxinfo")
+jihoox.build("/examples/jxinfo")
+jihoox.run("/examples/jxinfo/out/jxinfo")
+jihoox.launch("/examples/jxinfo/out/jxinfo", ["/bin/jihoop", "/hello"])
 ```
 
 The default comparison reports `JX64 3 -> 31 denied`. Reversing the
@@ -226,12 +227,14 @@ predicate checks both the service subset and the parent's file and task
 grants. Even `3 -> 3` is denied because the parent lacks tasks. Jihoox
 checks the file and available resources again at launch.
 
-```text
-:run /hello -- "Ada Lovelace"
-:run /examples/arguments.jhp -- "two words" "" 42
+```jihoop
+jihoox.launch("/hello", ["Ada Lovelace"])
+jihoox.launch("/examples/arguments.jhp", ["two words", "", "42"])
 ```
 
-For `:run` and `:bg`, separate the program from arguments with ` -- `.
+Each item in the array is one argument. An empty string stays empty.
+The optional `:run` and `:bg` shortcuts use ` -- ` to separate the program
+from its arguments.
 A filename that matches the entire input takes precedence. Only arguments
 use double quotes and backslash escapes. An empty pair of quotes is one
 empty argument. A backslash makes the next byte literal. There is no shell
@@ -315,35 +318,39 @@ input, **Ctrl+C** stops the program. A raw reader receives the byte 3.
 
 Each of the eight job slots keeps up to 16 KiB of output while detached.
 A finished job keeps its slot until you collect it by name or PID.
-Use `:system` to see how many CPUs are online and how often
+Use `jihoox.system()` to see how many CPUs are online and how often
 each has switched tasks.
 
 ## System summary
 
-Run `:fetch` at `jihoox>` to see the running build, uptime, hardware and
-workspace storage. Use `:fetch plain` to copy the same data without the
+Run `jihoox.fetch()` at `jihoox>` to see the running build, uptime, hardware and
+workspace storage. Use `jihoox.fetch_plain()` to copy the same data without the
 logo or colors. Both forms work over COM1. On screens narrower than
 72 columns the logo disappears and long values wrap under their labels.
 
-![Jihoox reporting two display adapters and an active VirGL console in QEMU](fetch.png)
+![Jihoox reporting two online CPUs, QEMU VGA and a 1280 × 800 display](fetch.png)
 
 - **CPU** counts online logical CPUs. The model and the computer or board
   name appear when [SMBIOS](boot.md#what-crosses-the-firmware-boundary)
   supplies usable names.
 - **GPU** lists PCI display adapters visible to Jihoox. **Console** shows
-  which driver handles scrolling and fills. Try `:fetch` before and after
-  [`:gpu on`](gpu.md#accelerate-the-console) to see the change.
+  which driver handles scrolling and fills. Try `jihoox.fetch()` before and after
+  [`jihoox.gpu_scroll(true)`](gpu.md#accelerate-the-console) to see the change.
 - **Memory** shows used and total [kernel-managed memory](memory.md) in
   MiB. **Installed** shows the capacity of the system memory modules
   when the firmware reports a complete inventory.
-- **Storage** identifies a mounted workspace disk. Use `:sync` to save
+- **Storage** identifies a mounted workspace disk. Use `jihoox.sync()` to save
   changes to `/work`. A RAM-only session loses changes at shutdown.
 
 ## Commands
 
+This table lists session commands and optional shortcuts. For system
+operations use the corresponding [Jihoox functions](sdk.md). The `:gui`
+shortcut calls `jihoox.gui()` and `:jem path` calls `jihoox.jem("path")`.
+
 | Input | Result |
 | --- | --- |
-| `:help [topic]` | Show a quick reference. Try `code`, `editor`, `files`, `jobs` or `projects`. |
+| `:help [topic]` | Show a quick reference. Try `api`, `code`, `editor`, `files`, `jobs` or `projects`. |
 | `:checked [en or ko]` | Open a Jihoop proof session. Return with `:quit`. |
 | `:type expression` | Inspect the type without running the expression. |
 | `:show` | Print the retained source. |

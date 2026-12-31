@@ -3,24 +3,27 @@
 [English](../workspace.md) · [빌드](../../README.ko.md) · [USB](usb.md) · [커널](kernel.md) · [파일](files.md) · [편집기](editor.md) · [프레임버퍼](framebuffer.md)
 
 `jihoox>`에서 Jihoop 코드를 한 줄씩 입력하고 Enter를 누릅니다.
-콜론으로 시작하는 줄은 작업 공간 명령입니다.
+[Jihoox API](sdk.md)를 바로 호출할 수 있습니다. `jihoox.fetch()`는 시스템
+정보를 표시하고 `jihoox.info().online`은 CPU 개수를 돌려줍니다. 선택
+[데스크톱](desktop.md)을 설치했다면 `jihoox.gui_ko()`로 JWC를 여세요.
+`:help api`에 자주 쓰는 호출이 있습니다.
 
 ```text
-jihoox> :type kernel.inspect("/hello")
+jihoox> :type jihoox.inspect("/hello")
 Program
-jihoox> kernel.inspect("/hello").format
+jihoox> jihoox.inspect("/hello").format
 JX64
-jihoox> kernel.inspect("/hello").entry
+jihoox> jihoox.inspect("/hello").entry
 main(args: []str)
 ```
 
 부팅 아카이브에 담긴 `/hello`를 실행 전에 살펴보세요.
-`kernel.inspect("/hello").services`는 이 프로그램이 요청한 서비스를,
-`kernel.services()`는 현재 쓸 수 있는 서비스를 보여 줍니다.
+`jihoox.inspect("/hello").services`는 이 프로그램이 요청한 서비스를,
+`jihoox.services()`는 현재 쓸 수 있는 서비스를 보여 줍니다.
 `:type`을 쓰면 컴파일러가 식을 실행하지 않고 타입을 알려 줍니다.
 
-프롬프트가 `import libjihoop.kernel`을 자동으로 추가합니다. 직접 선언한
-`kernel`이 있으면 그 선언을 우선합니다. 프로그램 파일에서는
+프롬프트가 필요에 따라 `import jihoox`와 `import libjihoop.kernel`을
+자동으로 추가합니다. 같은 이름을 직접 선언하면 그 선언을 우선합니다. 프로그램 파일에서는
 [services.jhp](../../root/examples/services.jhp)처럼 import를 직접 적으세요.
 프로그램 정보를 읽으려면 `files` 서비스가 필요합니다. 결과를 `info`에
 담았다면 다른 필드를 읽기 전에 `info.error == 0`인지 확인하세요.
@@ -49,13 +52,13 @@ i64
 
 ## 선언 증명하기
 
-`:checked ko`나 `:checked`로 Jihoop 세션을 따로 시작하세요. 게스트
+`jihoox.checked_ko()`나 `jihoox.checked()`로 Jihoop 세션을 따로 시작하세요. 게스트
 컴파일러의 증명 프롬프트가 실행되는 동안 작업 공간의 입력은 잠시 멈춥니다.
 `:quit`으로 돌아오면 기존 선언과 작업을 그대로 사용할 수 있습니다.
 
 ```text
 jihoox> let score = 21
-jihoox> :checked ko
+jihoox> jihoox.checked_ko()
 jihoop> def score : u64 = 6u64 * 7u64
 jihoop> score
 42u64
@@ -64,27 +67,27 @@ jihoop> :save score.jihoop
 jihoop> :quit
 jihoox> score
 21
-jihoox> :check score.jihoop
+jihoox> jihoox.check("score.jihoop")
 ```
 
-`:edit score.jihoop`을 열어 식을 바꿔 보세요. **Ctrl+K**를 누르면 새
+`jihoox.edit("score.jihoop")`을 열어 식을 바꿔 보세요. **Ctrl+K**를 누르면 새
 값에 대해 증명이 성립하는지 검사합니다. 나중에 증명을 이어 가려면
-`:checked ko`를 실행한 뒤 `:load score.jihoop`을 입력하세요.
+`jihoox.checked_ko()`를 실행한 뒤 `:load score.jihoop`을 입력하세요.
 
 ## 증명 다시 검사하기
 
 예제의 실행 권한 정책을 다루는 정리 두 개를 검사해 보세요.
 
 ```text
-jihoox> :prove /examples/jxinfo/tests/main.jihoop -> grant
+jihoox> jihoox.prove("/examples/jxinfo/tests/main.jihoop", "/grant")
 checked cubical theorems: 2
 matched expected cubical goals
-jihoox> :run /bin/jproof -- /grant.jcube /grant.jgoals
+jihoox> jihoox.launch("/bin/jproof", ["/grant.jcube", "/grant.jgoals"])
 ```
 
-`:prove`는 증명과 목표를 각각 새 파일에 쓴 뒤 콘솔과 파일 권한을 가진 독립
+`jihoox.prove`는 증명과 목표를 각각 새 파일에 쓴 뒤 콘솔과 파일 권한을 가진 독립
 검사기로 확인합니다. 예제 프로그램 자체는 실행하지 않습니다.
-`:run /bin/jproof -- /grant.jcube --show`로 명제를 읽어 볼 수도 있습니다.
+`jihoox.launch("/bin/jproof", ["/grant.jcube", "--show"])`로 명제를 읽어 볼 수도 있습니다.
 
 두 파일은 같은 소스에서 생성합니다. 특정 명제를 계속 확인하려면 목표를
 먼저 검토하고 신뢰하는 사본을 남겨 두세요. 새 증명을 그 사본에 대조하면
@@ -113,7 +116,7 @@ Tab은 키워드, 내장 함수, 저장된 선언과 작성 중인 블록에서 
 
 ## 프로그램 편집하기
 
-`:edit /examples/greet.jhp`로 파일을 열고 따옴표 안의 인사말을 고친 다음
+`jihoox.edit("/examples/greet.jhp")`로 파일을 열고 따옴표 안의 인사말을 고친 다음
 **Ctrl+R**로 저장하고 실행하세요. 이름을 묻는 줄에 답을 입력합니다.
 화면에서는 소스 아래에 결과가 표시되고 커서는 편집기에 남습니다.
 COM1에서는 다음 편집 입력이 들어오면 ANSI 편집기로 돌아갑니다.
@@ -126,7 +129,7 @@ COM1에서는 다음 편집 입력이 들어오면 ANSI 편집기로 돌아갑�
 
 ![read_line_into의 매개변수 안내와 greet.jhp 실행 결과](../editor.png)
 
-새 파일은 `:edit main.jhp`로 열어 보세요. 아래 프로그램을 입력할 때 Enter를
+새 파일은 `jihoox.edit("main.jhp")`로 열어 보세요. 아래 프로그램을 입력할 때 Enter를
 누르면 들여쓰기가 이어지고, 빈 줄에서 닫는 중괄호를 입력하면 한 단계 줄어듭니다.
 
 ```jihoop
@@ -147,7 +150,7 @@ fn main() {
 256개까지 취소할 수 있습니다. 실행한 프로그램이 파일을 바꾸면 편집기는
 그 버전을 덮어쓰지 않습니다. 새 파일을 열려면 상위 디렉터리가 있어야 합니다.
 
-[NVMe](nvme.md)와 [studio](studio.md) 모드에서 `:sync`로 `/work`를 저장하면 재부팅 후에도
+[NVMe](nvme.md)와 [studio](studio.md) 모드에서 `jihoox.sync()`로 `/work`를 저장하면 재부팅 후에도
 유지됩니다. 다른 파일과 선언은 RAM에만 있습니다.
 부팅할 때마다 쓸 프로그램은 호스트 저장소의 `root/main.jhp`에 넣고
 [부팅 볼륨을 다시 빌드하세요](../../README.ko.md#워크스페이스에서-부팅하기).
@@ -169,21 +172,20 @@ fn main() {
 
 ## 프로젝트 파일 정리하기
 
-예제 파일을 복사해 새 이름으로 실행해 보세요. 화살표 양쪽에서 **Tab**으로
-경로를 완성할 수 있습니다. 디렉터리로 복사할 때는 대상 경로에 새 파일 이름까지
+예제 파일을 복사해 새 이름으로 실행해 보세요. **Tab**으로 경로를 완성할 수 있습니다. 디렉터리로 복사할 때는 대상 경로에 새 파일 이름까지
 적으세요.
 
-```text
-:mkdir my project
-:cp /examples/hello.jhp -> my project/main.jhp
-:mv my project -> demo
-:stat demo/main.jhp
-:run demo/main.jhp
+```jihoop
+jihoox.mkdir("my project")
+jihoox.copy("/examples/hello.jhp", "my project/main.jhp")
+jihoox.move("my project", "demo")
+jihoox.stat("demo/main.jhp")
+jihoox.run("demo/main.jhp")
 ```
 
-`->` 양쪽에 공백을 하나씩 넣으세요. 이름 안의 공백은 그대로 유지됩니다.
+두 경로는 별도의 문자열입니다. 이름 안의 공백은 그대로 유지됩니다.
 복사와 이동 모두 기존 파일을 덮어쓰지 않습니다. 복사본에는 실행 권한이 유지됩니다.
-정리하려면 `:rm demo/main.jhp`와 `:rm demo`를 차례로 입력하고 각각
+정리하려면 `jihoox.remove("demo/main.jhp")`와 `jihoox.remove("demo")`를 차례로 입력하고 각각
 `y`와 Enter로 확인하세요. Enter만 누르면 취소합니다. 하위 파일이 있는
 디렉터리는 지울 수 없습니다.
 
@@ -191,18 +193,18 @@ fn main() {
 
 프로젝트를 새 이름으로 복사해 보세요. 파일과 빈 디렉터리를 모두 RAM에
 복사한 뒤에만 대상 경로가 나타납니다. 작업 디스크를 쓴다면 아래 `demo`를
-`/work/demo`로 바꾸고 `:sync`를 실행하면 다음 부팅에도 사용할 수 있습니다.
+`/work/demo`로 바꾸고 `jihoox.sync()`를 실행하면 다음 부팅에도 사용할 수 있습니다.
 
-```text
-:cp /examples/project -> demo
-:check demo/main.jhp
-:test demo
-:build demo
-:run demo/out/bin/answer
+```jihoop
+jihoox.copy("/examples/project", "demo")
+jihoox.check("demo/main.jhp")
+jihoox.test("demo")
+jihoox.build("demo")
+jihoox.run("demo/out/bin/answer")
 ```
 
 테스트에 성공하면 `PASS  cleanup/tree`가 나오며 프로그램은
-`The answer is 42`를 출력합니다. 프로젝트 진입점은 `:check demo`로
+`The answer is 42`를 출력합니다. 프로젝트 진입점은 `jihoox.check("demo")`로
 검사하세요. 세 컴파일러 명령은 모두 오프라인으로 실행되며 완료까지 기다립니다.
 
 [jxinfo 프로젝트](../../root/examples/jxinfo)는 두 이미지를 실행하지 않고
@@ -211,11 +213,11 @@ fn main() {
 추이성과 스레드 권한이 없는 작업이 새로 스레드를 요청하는 이미지를
 실행할 수 없음을 증명합니다.
 
-```text
-:test /examples/jxinfo
-:build /examples/jxinfo
-:run /examples/jxinfo/out/jxinfo
-:run /examples/jxinfo/out/jxinfo -- /bin/jihoop /hello
+```jihoop
+jihoox.test("/examples/jxinfo")
+jihoox.build("/examples/jxinfo")
+jihoox.run("/examples/jxinfo/out/jxinfo")
+jihoox.launch("/examples/jxinfo/out/jxinfo", ["/bin/jihoop", "/hello"])
 ```
 
 기본 비교 결과는 `JX64 3 -> 31 denied`입니다. 이미지 순서를 바꾸면
@@ -225,12 +227,13 @@ fn main() {
 없으므로 실행할 수 없습니다. 실제로 실행할 때는 Jihoox가 파일과
 사용 가능한 자원도 확인합니다.
 
-```text
-:run /hello -- "Ada Lovelace"
-:run /examples/arguments.jhp -- "two words" "" 42
+```jihoop
+jihoox.launch("/hello", ["Ada Lovelace"])
+jihoox.launch("/examples/arguments.jhp", ["two words", "", "42"])
 ```
 
-`:run`과 `:bg`에서 프로그램과 인수 사이에 ` -- `를 넣습니다. 입력 전체와
+배열의 항목 하나가 인수 하나입니다. 빈 문자열도 그대로 전달됩니다.
+`:run`과 `:bg` 별칭을 쓸 때는 프로그램과 인수 사이에 ` -- `를 넣습니다. 입력 전체와
 일치하는 파일 이름이 있으면 그 파일을 우선합니다. 인수에만 큰따옴표와 역슬래시
 이스케이프를 사용합니다. 빈 큰따옴표 한 쌍은 빈 인수 하나이며 역슬래시 다음
 바이트는 그대로 전달됩니다. 셸 확장은 없습니다. 프롬프트의 512바이트 한도 안에서
@@ -319,33 +322,37 @@ ASCII 식별자로 정하세요. 프롬프트는 식을 실행할 때마다 새 
 
 목록에는 작업 8개까지 두고 백그라운드 출력은 작업별로 최대 16 KiB까지
 보관합니다. 종료한 작업도 이름이나 PID로 결과를 받을 때까지 자리를
-차지합니다. `:system`으로 사용 중인 CPU 수와 각 CPU의 작업 전환 횟수를 볼 수 있습니다.
+차지합니다. `jihoox.system()`으로 사용 중인 CPU 수와 각 CPU의 작업 전환 횟수를 볼 수 있습니다.
 
 ## 시스템 정보 보기
 
-`jihoox>`에서 `:fetch`를 입력하면 실행 중인 버전, 부팅 후 경과 시간,
-하드웨어와 저장소 정보가 표시됩니다. `:fetch plain`은 로고와 색을 빼고
+`jihoox>`에서 `jihoox.fetch()`를 입력하면 실행 중인 버전, 부팅 후 경과 시간,
+하드웨어와 저장소 정보가 표시됩니다. `jihoox.fetch_plain()`은 로고와 색을 빼고
 같은 내용을 보여 줍니다. 두 명령 모두 COM1에서 쓸 수 있습니다.
 화면이 72열보다 좁으면 로고가 사라지고 긴 값은 다음 줄로 이어집니다.
 
-![QEMU에서 그래픽 장치 두 개와 VirGL 가속 상태를 보여 주는 Jihoox 화면](../fetch.png)
+![QEMU VGA와 1280 × 800 화면, 온라인 CPU 두 개를 표시하는 Jihoox](../fetch.png)
 
 - **CPU**는 현재 온라인인 논리 CPU 수입니다. [SMBIOS](boot.md#펌웨어가-넘기는-정보)에서
   읽을 수 있으면 CPU 모델명과 컴퓨터 또는 메인보드 이름도 표시합니다.
 - **GPU**는 Jihoox가 인식한 PCI 그래픽 장치 목록입니다. **Console**은
   스크롤과 화면 채우기에 사용하는 드라이버입니다.
-  [`:gpu on`](gpu.md#콘솔-가속-사용하기) 전후에 `:fetch`를 실행해 비교해 보세요.
+  [`jihoox.gpu_scroll(true)`](gpu.md#콘솔-가속-사용하기) 전후에 `jihoox.fetch()`를 실행해 비교해 보세요.
 - **Memory**는 [커널이 관리하는 메모리](memory.md)의 사용량과 전체 크기를
   MiB 단위로 표시합니다. **Installed**는 펌웨어에서 시스템 메모리 슬롯을 모두
   확인한 경우에만 표시하는 설치 용량입니다.
 - **Storage**에서 작업용 디스크가 연결됐는지 확인하세요. `/work`의 변경 사항을
-  저장하려면 `:sync`를 실행합니다. RAM만 쓸 때는 종료하면 변경 사항이 사라집니다.
+  저장하려면 `jihoox.sync()`를 실행합니다. RAM만 쓸 때는 종료하면 변경 사항이 사라집니다.
 
 ## 명령
 
+아래 표는 세션 제어와 짧은 별칭을 정리합니다. 시스템 작업에는 [같은
+기능의 Jihoox 함수](sdk.md)를 사용할 수 있습니다. `:gui`는 `jihoox.gui()`,
+`:jem 파일`은 `jihoox.jem("파일")`을 호출합니다.
+
 | 입력 | 동작 |
 | --- | --- |
-| `:help [주제]` | 명령 요약을 표시합니다. `code`, `editor`, `files`, `jobs`, `projects`를 선택할 수 있습니다. |
+| `:help [주제]` | 명령 요약을 표시합니다. `api`, `code`, `editor`, `files`, `jobs`, `projects`를 선택할 수 있습니다. |
 | `:checked [en 또는 ko]` | Jihoop 증명 세션을 엽니다. `:quit`으로 돌아옵니다. |
 | `:type 식` | 실행 없이 식의 타입을 확인합니다. |
 | `:show` | 현재 저장된 선언을 출력합니다. |

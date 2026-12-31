@@ -17,7 +17,7 @@ The [staging step](../tools/stage.jhp) builds in a fresh directory.
 It copies `root/`, the kernel source and host library there before compiling
 the EFI image. By default the [packer](../tools/pack.jhp) reads those
 same copies, so an edit after compilation cannot change the source
-used by `:kernel`. The build replaces `out/esp` only after both boot files are ready.
+used by `jihoox.kernel_check()`. The build replaces `out/esp` only after both boot files are ready.
 Put guest additions in `root/` so they survive a rebuild. The image
 target uses the [Jihoop FAT16 writer](../tools/fat.jhp) to create a 32 MiB
 UEFI disk and a SHA-256 checksum in the same staging directory. Fixed
@@ -32,7 +32,7 @@ They find the source
 next to the host compiler's library, selected with `JIHOOP_LIB` if set.
 The guest gets the same library. If the host toolchain has no source,
 set `JIHOOX_COMPILER` to a compiler built for Jihoox. To use
-[`:prove`](workspace.md#replay-a-proof) with this override, set
+[`jihoox.prove`](workspace.md#replay-a-proof) with this override, set
 `JIHOOX_JPROOF` to a matching JX64 checker built with
 `--services console,files`. Otherwise the image omits the checker.
 The builder rejects any other grant. Use `JIHOOX_LIB`
@@ -42,10 +42,17 @@ for a byte-identical kernel rebuild.
 Each build compiles the staged [greeting](../root/examples/welcome.jihoop)
 at `-O3`, checking its proof and requesting only console and files.
 The builder reserves `/hello` and rejects an invalid service mask.
-A normal boot runs the greeting directly. Use `:hello` to compile it
-again in the guest or `:files` to run the file example. Verification
+A normal boot runs the greeting directly. Use `jihoox.hello()` to compile it
+again in the guest or `jihoox.files()` to run the file example. Verification
 and hardware boots perform both checks and require the freshly built
 greeting to match the archived one byte for byte.
+
+The [SDK](sdk.md) installs the same [sources](../src/sdk/) as
+`/lib/jihoox` on the guest and `out/sdk/lib/jihoox` on the host. Fetch
+optional apps once with `jihoop -C desktop fetch --locked`. Build the
+desktop disk with `jihoop build desktop_image --offline -O3` or boot it
+with `jihoop build gui --offline -O3`. This uses the same EFI kernel as
+the base image. The extra applications and fonts live in JIHOOX.FS.
 
 ## Build a Jihoox app on the host
 
@@ -185,7 +192,7 @@ After validating the final memory map and before switching page tables,
 the [reader](../src/boot/smbios.jhp) checks the entry checksums and bounds
 each read to a reserved data range. It keeps display names and a total
 for system memory from types 1, 2, 4, 16 and 17. Missing or invalid tables
-leave those fields out of [`:fetch`](workspace.md#system-summary). The
+leave those fields out of [`jihoox.fetch()`](workspace.md#system-summary). The
 command reads the saved values without calling firmware.
 
 ## Read the display
