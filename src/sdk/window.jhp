@@ -91,6 +91,10 @@ pub fn open(w: *Window, name: str) -> i64 {
     saved
 }
 
+// Direct clients draw their own pointer. A parent compositor owns the
+// pointer for all its children. A closed window has neither role.
+pub fn direct(w: *Window) -> bool { w.width > 0 && w.serial == 0 }
+
 pub fn close(w: *Window) {
     if w.width > 0 && w.serial == 0 { gfx.release() }
     w.width = 0
