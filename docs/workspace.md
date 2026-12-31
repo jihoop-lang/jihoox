@@ -187,8 +187,8 @@ All three compiler commands run offline and wait for completion.
 The [jxinfo project](../root/examples/jxinfo) compares service masks
 without running either image. Its checked manifest builds the utility
 directly. Its [tests](../root/examples/jxinfo/tests/main.jihoop) prove
-that service inheritance is transitive and that a grant of 23 cannot
-authorize an image requesting 31.
+that service inheritance is transitive and that a launcher without
+threads cannot grant them to a child.
 
 ```text
 :test /examples/jxinfo
@@ -198,8 +198,10 @@ authorize an image requesting 31.
 ```
 
 The default comparison reports `JX64 3 -> 31 denied`. Reversing the
-images reports `JX64 31 -> 3 allowed`. This only tests the service
-subset. Jihoox checks the file and resources again at launch.
+images reports `JX64 31 -> 3 allowed`. The `std.checked.jihoox.canLaunch`
+predicate checks both the service subset and the parent's file and task
+grants. Even `3 -> 3` is denied because the parent lacks tasks. Jihoox
+checks the file and available resources again at launch.
 
 ```text
 :run /hello -- "Ada Lovelace"

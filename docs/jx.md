@@ -105,9 +105,10 @@ console by default. The build adds files so a job can redirect output.
 :run /examples/jobs.jihoop
 ```
 
-[jobs.jihoop](../root/examples/jobs.jihoop) calls `jxRequiredServices`
-to validate the images, then `captureTask` to collect both streams and
-check the exit code. Its `IO`, `Files`, `Clock` and `Tasks` effects
+[jobs.jihoop](../root/examples/jobs.jihoop) uses `std.checked.jihoox` to read the
+live grant with `current()` and the images' requests with `requested(name)`.
+Both return `Option(Services)`. It checks `canLaunch` and uses `captureTask`
+to collect both streams and check the exit code. Its `IO`, `Files`, `Clock` and `Tasks` effects
 request mask 23. It can start `/hello` (3). Trying to start
 `/bin/jihoop` (31) returns `taskError(-13)` because the launcher has
 no thread grant. Jihoox checks the actual image again at launch.

@@ -76,6 +76,8 @@ pub fn test_policy(ctx: *Context) {
     jihoop(ctx, ["-C", project, "build", "--offline", ctx.opt])
     expect_command(ctx, [exe, small, wide], 0, exact("JX64 3 -> 31 denied\n"), exact(""))
     expect_command(ctx, [exe, wide, small], 0, exact("JX64 31 -> 3 allowed\n"), exact(""))
+    // Even an identical subset cannot confer the missing tasks grant.
+    expect_command(ctx, [exe, small, small], 0, exact("JX64 3 -> 3 denied\n"), exact(""))
     expect_command(ctx, [exe, wide, "project.jhp"], 1, exact(""), exact("Expected two readable JX64 images\n"))
 }
 

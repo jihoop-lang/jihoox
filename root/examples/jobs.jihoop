@@ -1,4 +1,25 @@
 // Inspect the guest images and collect /hello's output without a shell.
+import std.checked.jihoox as jx
+
+def policy(parent hello compiler : Option(jx.Services)) : Bool =
+    match parent {
+        some(grant) => match hello {
+            some(child) => match compiler {
+                some(tool) => jx.canLaunch(grant, child) && !jx.canLaunch(grant, tool) &&
+                    !jx.has(grant, jx.threads) && jx.has(tool, jx.threads)
+                none => false
+            }
+            none => false
+        }
+        none => false
+    }
+
+def advanced(before after : Option(u64)) : Bool =
+    match before {
+        some(start) => match after { some(finish) => start < finish, none => false }
+        none => false
+    }
+
 def greeted(result : TaskResult) : Bool =
     match result {
         taskExited(code, taskStreams(out, err)) =>
@@ -10,9 +31,10 @@ def denied(result : TaskResult) : Bool =
     match result { taskError(code) => code == -13, _ => false }
 
 def main() : Unit ! {IO, Files, Clock, Tasks} {
-    let hello = jxRequiredServices("/hello")
-    let compiler = jxRequiredServices("/bin/jihoop")
-    if valueOr(hello, 0u32) != 3u32 || valueOr(compiler, 0u32) != 31u32 {
+    let grant = jx.current()
+    let hello = jx.requested("/hello")
+    let compiler = jx.requested("/bin/jihoop")
+    if !policy(grant, hello, compiler) {
         eprintln("Unexpected image services")
         exit(1u8)
     }
@@ -30,7 +52,7 @@ def main() : Unit ! {IO, Files, Clock, Tasks} {
     }
     let wait = sleepMillis(20)
     let finish = monotonicNanos()
-    if !wait || valueOr(start, 18446744073709551615u64) >= valueOr(finish, 0u64) {
+    if !wait || !advanced(start, finish) {
         eprintln("No monotonic clock")
         exit(4u8)
     }

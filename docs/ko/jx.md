@@ -105,8 +105,10 @@ JX64 파일을 읽습니다. 조회할 프로그램을 실행하지 않으며 �
 :run /examples/jobs.jihoop
 ```
 
-[jobs.jihoop](../../root/examples/jobs.jihoop)은 `jxRequiredServices`로
-이미지를 검사한 뒤 `captureTask`로 두 출력과 종료 코드를 확인합니다.
+[jobs.jihoop](../../root/examples/jobs.jihoop)은 `std.checked.jihoox`에서
+`current()`로 실제 권한을, `requested(name)`으로 이미지가 요청한 서비스를
+읽습니다. 두 함수 모두 `Option(Services)`를 반환합니다. `canLaunch`로
+자식의 실행 조건을 확인한 뒤 `captureTask`로 두 출력과 종료 코드를 검사합니다.
 `IO`, `Files`, `Clock`, `Tasks` 효과를 선언했으므로 마스크는 23입니다.
 `/hello`(3)는 실행할 수 있습니다. `/bin/jihoop`(31)을 시작하려고 하면
 부모에게 스레드 권한이 없어 `taskError(-13)`을 돌려받습니다. Jihoox는

@@ -1,6 +1,8 @@
-// Compare two images without starting either program. The loader checks
-// the actual child again at launch.
-pub def permits(parent child : u32) : Bool = (parent & child) == child
+// Compare two images without starting either program. The kernel checks
+// the actual child and live parent grant again at launch.
+import std.checked.jihoox as jx
+
+pub def permits(parent child : jx.Services) : Bool = jx.canLaunch(parent, child)
 
 def second(words : List(String)) : String =
     match words {
@@ -8,18 +10,22 @@ def second(words : List(String)) : String =
         _ => "/bin/jihoop"
     }
 
+def describe(parent child : jx.Services) : String =
+    "JX64 " ++ showUInt(jx.mask(parent) as u64) ++ " -> " ++ showUInt(jx.mask(child) as u64) ++
+    (if permits(parent, child) then " allowed" else " denied")
+
+def invalid : IO(Unit) =
+    bind(eprintln("Expected two readable JX64 images"), fn _ => exit(1u8))
+
+def compare(parent child : Option(jx.Services)) : IO(Unit) =
+    match parent {
+        some(p) => match child { some(c) => println(describe(p, c)), none => invalid }
+        none => invalid
+    }
+
 def main() : Unit ! {IO, Files} {
     let args = getArgs()
-    let parent = valueOr(headList(args), "/hello")
-    let child = second(args)
-    let grant = jxRequiredServices(parent)
-    let need = jxRequiredServices(child)
-    let p = valueOr(grant, 32u32)
-    let c = valueOr(need, 32u32)
-    if p > 31u32 || c > 31u32 {
-        eprintln("Expected two readable JX64 images")
-        exit(1u8)
-    }
-    let decision = if permits(p, c) then "allowed" else "denied"
-    println("JX64 " ++ showUInt(p as u64) ++ " -> " ++ showUInt(c as u64) ++ " " ++ decision)
+    let parent = jx.requested(valueOr(headList(args), "/hello"))
+    let child = jx.requested(second(args))
+    compare(parent, child)
 }
