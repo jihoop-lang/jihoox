@@ -14,3 +14,8 @@ pub const SIZE = -90
 
 // Read the two words as untrusted integers until both have been checked.
 pub struct View { address: i64, len: i64 }
+
+// Readiness waits have no pointer. RDX holds a timeout in milliseconds.
+pub const NR_READY = 0x4a580057
+pub const READABLE = 1
+pub const WRITABLE = 2

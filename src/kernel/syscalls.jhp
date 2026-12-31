@@ -43,7 +43,7 @@ fn wait_child(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, retr
 
 // Resolve the relation under the same lock as spawn, replace and wait.
 // A non-child PID is indistinguishable from an absent child.
-fn link_call(k: *Kernel, p: *user.Process, f: *trap.Frame) -> i64 {
+fn link_call(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, retry: bool) -> i64 {
     let target = f.rsi
     if target < 0 || target > 0x7fffffff { return -22 }
     let parent = target != link_api.PARENT
@@ -52,8 +52,17 @@ fn link_call(k: *Kernel, p: *user.Process, f: *trap.Frame) -> i64 {
         (!parent && (peer.stopping || peer.exited)) { return link_api.GONE }
     if peer.legacy || !services.includes(peer.services, jx.TASKS) { return link_api.DENIED }
     let child = if parent { peer } else { p }
-    links.call(&k.pages, &child.parent_link, user.memory(p), parent,
-        child.stopping || child.exited, f.rdi, f.rdx)
+    let stopped = child.stopping || child.exited
+    if f.rax == link_api.NR_READY {
+        let result = links.ready(&child.parent_link, parent, stopped, f.rdi)
+        if result != 0 { return result }
+        let until = if retry { t.deadline } else { time.after_ms(k.ticks, f.rdx) }
+        if f.rdx < 0 || until > k.ticks { sched.block(t, sched.Polling, -child.pid, until) }
+        return 0
+    }
+    let result = links.call(&k.pages, &child.parent_link, user.memory(p), parent, stopped, f.rdi, f.rdx)
+    if result > 0 && f.rdi != link_api.PENDING { wake_link(k, child.pid) }
+    result
 }
 
 fn signal_child(k: *Kernel, p: *user.Process, f: *trap.Frame) -> i64 {
@@ -251,7 +260,7 @@ fn service(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, core: i
     if nr == jx.NR_GETCPU || nr == jx.NR_CPU_COUNT { return processor_info(k, p, t, f, core, nr) }
     if nr == jx.NR_SPAWN { return spawn_process(k, p, f) }
     if nr == jx.NR_WAIT { return wait_child(k, p, t, f, retry) }
-    if !p.legacy && nr == link_api.NR_LINK { return link_call(k, p, f) }
+    if !p.legacy && (nr == link_api.NR_LINK || nr == link_api.NR_READY) { return link_call(k, p, t, f, retry) }
     if nr == jx.NR_CANCEL { return signal_child(k, p, f) }
     if nr == jx.NR_CLONE { return clone_thread(k, p, t, f) }
     if nr == jx.NR_PARK || nr == jx.NR_WAKE { return park(k, p, t, f, nr) }

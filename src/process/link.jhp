@@ -77,3 +77,18 @@ pub fn call(pages: *phys.Allocator, pair: *Pair, m: Memory, parent: bool, stoppe
     if stopped && !release(pages, packet) { return -5 }
     n
 }
+
+// Called both before parking and at each resumption. Unlike a receive,
+// this never borrows an address in the task's mapping.
+pub fn ready(pair: *Pair, parent: bool, stopped: bool, op: i64) -> i64 {
+    if op == abi.READABLE {
+        let n = if parent { pair.up.used } else { pair.down.used }
+        if stopped && (!parent || n == 0) { return abi.GONE }
+        return n
+    }
+    if op != abi.WRITABLE { return -22 }
+    if stopped { return abi.GONE }
+    if !parent && !pair.enabled { return abi.DENIED }
+    let n = if parent { pair.down.used } else { pair.up.used }
+    if n == 0 { 1 } else { 0 }
+}

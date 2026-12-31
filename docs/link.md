@@ -34,7 +34,7 @@ packet for the parent. Every thread in a process shares its links.
 Each direction holds one message of 1 through `link.LIMIT` (65,536)
 bytes. A send copies the entire input before returning. A receive
 consumes exactly one message, leaving the destination tail untouched.
-All calls are nonblocking and return an `i64`.
+These three calls return an `i64` immediately.
 
 | [SDK call](../src/sdk/link.jhp) | Positive result |
 | --- | --- |
@@ -57,6 +57,19 @@ sequence number in the packet budget. Validate those fields in the
 receiver before indexing a surface. A successful send means the packet
 entered the slot. Use a reply when the sender needs to know the data
 was processed.
+
+## Wait for a packet or space
+
+`link.readable(peer, ms)` returns the next length and
+`link.writable(peer, ms)` returns 1 when a send slot is free. Both
+return zero on timeout or a negative error. Pass zero to poll, a negative
+value to sleep until a change, or a positive timeout in milliseconds with
+the `clock` grant. Check the subsequent send or receive too. A thread
+sharing the link may have used the slot first.
+
+The wait call uses RAX `0x4a580057`, RDI 1 for read or 2 for write,
+RSI for the peer and RDX for milliseconds. On wake the kernel checks
+the relationship, grants and readiness again with the original deadline.
 
 ## Close and reclaim
 

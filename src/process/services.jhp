@@ -31,7 +31,7 @@ pub fn required(nr: i64, console: bool, timeout: i64) -> i64 {
     }
     if nr == jx.NR_SPAWN || nr == jx.NR_REPLACE { return jx.FILES | jx.TASKS }
     if nr == jx.NR_CANCEL || nr == link.NR_LINK { return jx.TASKS }
-    if nr == jx.NR_WAIT {
+    if nr == jx.NR_WAIT || nr == link.NR_READY {
         return if timeout > 0 { jx.TASKS | jx.CLOCK } else { jx.TASKS }
     }
     // Poll checks the table of requested streams separately.

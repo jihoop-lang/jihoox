@@ -175,3 +175,33 @@ pub fn test_exhaustion() {
     expect(link.close(&s.pages, &s.pair, false))
     expect_equal(s.pages.available, s.pages.total)
 }
+
+// Readiness cannot consume data or bypass grants and final-reply rules.
+pub fn test_readiness() {
+    for timeout in [-1, 0, 1] {
+        let grant = if timeout > 0 { jx.TASKS | jx.CLOCK } else { jx.TASKS }
+        expect_equal(services.required(abi.NR_READY, false, timeout), grant)
+    }
+    let memory = os_map(4 * phys.PAGE_SIZE)
+    expect(memory > 0)
+    defer os_unmap(memory as *u8, 4 * phys.PAGE_SIZE)
+    var s = zeroed(Session)
+    init(&s, memory, 4)
+    let p = &s.pair
+    expect_equal(link.ready(p, false, false, -1), -22)
+    expect_equal(link.ready(p, false, false, abi.READABLE), 0)
+    expect_equal(link.ready(p, false, false, abi.WRITABLE), abi.DENIED)
+    expect_equal(link.ready(p, true, false, abi.WRITABLE), 1)
+    expect_equal(packet(&s, true, abi.SEND, 12), 12)
+    expect_equal(link.ready(p, true, false, abi.WRITABLE), 0)
+    expect_equal(link.ready(p, false, false, abi.READABLE), 12)
+    expect_equal(link.ready(p, false, false, abi.WRITABLE), 1)
+    expect_equal(packet(&s, false, abi.SEND, 3), 3)
+    expect_equal(link.ready(p, false, false, abi.WRITABLE), 0)
+    expect(link.close(&s.pages, p, true))
+    expect_equal(link.ready(p, true, true, abi.WRITABLE), abi.GONE)
+    expect_equal(link.ready(p, true, true, abi.READABLE), 3)
+    expect_equal(call(&s, true, true, abi.RECEIVE, &s.caller.view as i64), 3)
+    expect_equal(link.ready(p, true, true, abi.READABLE), abi.GONE)
+    expect_equal(s.pages.available, s.pages.total)
+}

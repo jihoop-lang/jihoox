@@ -8,7 +8,6 @@ import std.arena { release }
 import std.process as process
 import std.string { to_c }
 import std.task as task
-import std.time as time
 
 const WORKER: str = "/examples/link_worker.jhp"
 
@@ -37,13 +36,7 @@ fn done(child: *process.Child) -> bool {
 
 // The parent can service other children or draw while awaiting a tile.
 fn ready(pid: i64, n: i64) -> bool {
-    let until = time.millis() + 5000
-    var size = link.pending(pid)
-    while size == link.AGAIN {
-        if time.millis() >= until || time.sleep_ms(1) != 0 { return false }
-        size = link.pending(pid)
-    }
-    size == n
+    link.readable(pid, 5000) == n && link.pending(pid) == n
 }
 
 fn transfer(pid: i64) -> bool {
@@ -91,6 +84,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
         if !start(ctx, &child, [worker]) || !verify(ctx, worker, relay, child.pid) { return 1 }
         println("Checked child grants, sibling isolation, full slots and replacement")
     } else if !start(ctx, &child, [worker]) { return 2 }
+    if link.readable(child.pid, 5) != 0 || link.writable(child.pid, 0) != 1 { return 4 }
     if !transfer(child.pid) || !done(&child) { return 3 }
     println("Checked 132096 RGBA bytes in three packets")
     0
