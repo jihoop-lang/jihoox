@@ -99,6 +99,7 @@ build.wait().code
 | --- | --- |
 | `:fetch` | Jihoox 로고 옆에 [시스템 정보](docs/ko/workspace.md#시스템-정보-보기)가 표시됩니다. 글자만 복사하려면 `:fetch plain`을 쓰세요. |
 | `:checked ko` | Jihoop 증명 세션을 따로 시작합니다. `:quit`으로 돌아오면 기존 선언이 그대로 남아 있습니다. |
+| `:debug /examples/arguments.jhp -> app` | 빌드 후 `:where app -- main`으로 [소스 위치](docs/ko/jx.md#소스-위치-찾기)를 찾습니다. |
 | `:test /examples/jxinfo` | [JX64 서비스 상속](root/examples/jxinfo/tests/main.jihoop)에 관한 증명 두 개를 검사합니다. |
 | `:run /examples/parallel.jhp` | 작업 스레드 8개가 512바이트를 갱신합니다. CPU 마스크로 어느 CPU에서 실행했는지 확인합니다. |
 | `:run /examples/processes.jhp` | 자식 프로세스에 입력을 전달하고, 다른 자식의 종료 코드 42를 읽고, 제한 시간을 넘긴 자식을 종료합니다. |

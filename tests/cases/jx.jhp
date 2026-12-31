@@ -1,5 +1,7 @@
 import std.bytes { copy_into }
 import std.testing { expect, expect_equal, expect_command, exact }
+import std.text { contains, replace }
+import "../../src/client/debug.jhp" as debug
 import std.task { Context, jihoop, read }
 import libjihoop.numbers as linux
 import libjihoop.jihoox as abi
@@ -10,6 +12,33 @@ import "../../src/process/inspect.jhp" { describe }
 import "../../src/process/services.jhp" as services
 import "../../src/process/stack.jhp" as stack
 import "../../tools/pack.jhp" as pack
+
+// Match RIP values as printed by the kernel, including leading zeros.
+pub fn test_address() {
+    expect_equal(debug.address("0x0000000000401234"), 0x401234)
+    expect_equal(debug.address("0X40aBcD"), 0x40abcd)
+    expect_equal(debug.address("0xFFFFFFFF"), 0xffffffff)
+    for bad in ["", "12", "0", "0x", "0x42z", "0x 1", "0x100000000", "0x00000000000000000"] {
+        expect_equal(debug.address(bad), -1)
+    }
+}
+
+// Names from a debug section are data. Never let terminal controls in
+// a filename escape into the shell's copyable :edit command.
+pub fn test_debug(ctx: *Context) {
+    let file = format(ctx.mem, f"{ctx.tmp}/program")
+    let source: str = "root/examples/arguments.jhp"
+    jihoop(ctx, ["build", "--offline", "-O0", "-g", "--target", "jihoox", source, "-o", file])
+    let bytes = read(ctx, file)
+    let report = debug.report(ctx.mem, bytes, "main")
+    expect(contains(report, "main+0\n:edit root/examples/arguments.jhp:3:4\n"))
+    if report.len < 10 { return expect(false) }
+    expect_equal(debug.report(ctx.mem, bytes, report[..10]), report)
+    expect(contains(debug.report(ctx.mem, "abc", "main"), "Not a valid JX64"))
+    expect(contains(debug.report(ctx.mem, bytes, "0x00"), "No matching address"))
+    let control = replace(ctx.mem, bytes, "root/examples/arguments.jhp", "root/examples/argume\x1bts.jhp")
+    expect(contains(debug.report(ctx.mem, control, "main"), "Cannot display"))
+}
 
 // Inspect the very programs built at boot, including the child launcher.
 // No emulator is needed to detect a widened or missing grant.

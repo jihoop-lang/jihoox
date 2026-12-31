@@ -10,6 +10,7 @@ import "../text.jhp" as cells
 import "../ui/session.jhp" as session
 import "../ui/line.jhp" as line
 import "commands.jhp" as commands
+import "debug.jhp" as debug
 import "console.jhp" as console
 import "file.jhp" as file
 
@@ -110,6 +111,7 @@ fn command(w: *Workspace, cmd: commands.Command, raw: str) {
     let s = &w.state
     let name = cmd.name
     if name == ":help" { help(cmd.arg); return }
+    if name == ":where" { print(debug.inspect(w.temp, cmd.arg)); return }
     if name == ":save" || name == ":load" { declarations(w, name, cmd.arg); return }
     if name != ":begin" && name != ":undo" && name != ":reset" && name != ":show" && name != ":clear" {
         if issue(w, api.COMMAND, raw) != 0 { problem("Cannot submit command.\n") }

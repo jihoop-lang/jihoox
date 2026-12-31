@@ -65,6 +65,34 @@ Two literal bytes at file offset 41 map to `0x00402000`. Three code bytes
 at offset 43 map to `0x00403000`. An entry offset of 2 starts execution at
 `0x00403002`. The final two bytes are debug data.
 
+## Find a source position
+
+Build a systems program in the guest with `-O0 -g`, find a function
+and open the source in the editor. Choose a new output path for
+`:debug`. Both paths can contain spaces.
+
+```text
+:debug /examples/arguments.jhp -> test app
+:where test app -- main
+:edit /examples/arguments.jhp:3:4
+```
+
+`:where test app` looks up `main` by default. After an exception,
+copy the hex address following `RIP` and query the same program.
+For example, for `0x000000000040000d` enter
+`:where test app -- 0x000000000040000d`. The result includes the
+function name, byte offset and, when available, an `:edit` command.
+Lines and UTF-8 byte columns start at one. A program counter can locate
+the expression even when a name is ambiguous or a function was inlined.
+
+The [shell](../src/client/debug.jhp) reads up to 16 MiB of JX64 data in a
+user process. Looking up an address never runs the program. The kernel
+leaves debug records unmapped. The path comes from the build, so host
+paths may need adjusting. Query the original binary before changing it or
+its source. Run `jihoop test --offline -O3 interactive/debug` to trigger a
+test exception in QEMU and open its real RIP at the matching source
+line and column.
+
 ## Check jobs before launch
 
 At boot, the guest compiles [welcome.jihoop](../root/examples/welcome.jihoop)

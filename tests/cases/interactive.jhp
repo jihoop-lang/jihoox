@@ -7,7 +7,8 @@ import std.slice { clone }
 import "../../tools/work.jhp" as work
 import "../../src/fs/disk.jhp" as volume
 import std.string { to_c, view }
-import std.text { contains, replace, split, starts_with }
+import std.text { contains, replace, split, starts_with, index_of }
+import std.option { value_or }
 import std.testing { expect, expect_equal, fail }
 import std.file as file
 import std.process as process
@@ -235,6 +236,39 @@ fn jobs(ctx: *Context, vm: *Session) -> bool {
     send(ctx, vm, "y\r")
 }
 
+// Enter a program, build it with debug data, recover from a deliberate
+// user trap, then use the actual RIP from the guest to reopen the source.
+fn debug_prompt(ctx: *Context, vm: *Session) -> bool {
+    if !await_text(ctx, vm, "jihoox> ") { return false }
+    if !serial(ctx, vm, [
+            [":where /hello\r", "No debug data."],
+            [":edit fault test.jhp\r", "Ctrl+S save"],
+            ["fn main() -> i64 {\rasm { ud2 }\r}\x13", "Saved in RAM."],
+            ["\x1b", "jihoox> "],
+            [":debug fault test.jhp -> /hello\r", "Choose a new output path."],
+            [":de\tfault test.jhp -> test app\r", "Debug build complete."],
+            [":wh\ttest app -- main\r", ":edit /fault test.jhp:2:5\n"],
+            [":where test app -- 0x123456789\r", "Use :where file"],
+            [":where test app -- absent\r", "No matching address"]]) { return false }
+    let start = vm.log.len
+    if !serial(ctx, vm, [[":run test app\r", "Exit status 134\njihoox> "]]) { return false }
+    let log = vm.log
+    if start < 0 || start >= log.len { return false }
+    let prefix: str = "Exception 6 RIP "
+    let at = value_or(index_of(log[start..], prefix), -1)
+    let first = start + at + prefix.len
+    let last = first + 18
+    if at < 0 || first < 0 || last < first || last > log.len { return false }
+    let address = log[first..last]
+    if !serial(ctx, vm, [
+            [format(ctx.mem, f":where test app -- {address}\r"), "main+0\n:edit /fault test.jhp:2:5\n"],
+            [":edit /fault test.jhp:2:5\r", "Ln 2:5"],
+            ["\x1b", "jihoox> "],
+            ["6 * 7\r", "\n42\njihoox> "],
+            [":shutdown\r", "[y/N] "]]) { return false }
+    send(ctx, vm, "y\r")
+}
+
 fn checked_prompt(ctx: *Context, vm: *Session) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
     if !serial(ctx, vm, [
@@ -355,7 +389,7 @@ fn editor(ctx: *Context, vm: *Session) -> bool {
     send(ctx, vm, "y\r")
 }
 
-type Script = Keyboard | Summary | Jobs | Checked | Project | Files | Editor | Korean | Isolation | Shell | Save | Restore | Recover |
+type Script = Keyboard | Summary | Jobs | Debug | Checked | Project | Files | Editor | Korean | Isolation | Shell | Save | Restore | Recover |
     Offline | Foreign | Virgl | Acceleration | NoVirgl | AmdDrm | Shutdown | RecoveryShutdown
 
 const NVME_MOUNT: str = "[ok] NVMe workspace mounted at /work"
@@ -489,6 +523,7 @@ fn replay(ctx: *Context, devices: media.Devices, script: Script, serial: str, vi
     else if script == Editor { editor(ctx, &vm) }
     else if script == Korean { korean(ctx, &vm) }
     else if script == Files { files(ctx, &vm) }
+    else if script == Debug { debug_prompt(ctx, &vm) }
     else if script == Checked { checked_prompt(ctx, &vm) }
     else if script == Project { project(ctx, &vm) }
     else if script == Jobs { jobs(ctx, &vm) } else { exercise(ctx, &vm, devices) }
@@ -755,6 +790,11 @@ pub fn test_nvme(ctx: *Context) {
     nvme_unchanged(ctx, esp, disk, Foreign, 0, "foreign.log")
     nvme_unchanged(ctx, esp, disk, Recover, volume.BLOCK, "recover.log")
     nvme_unchanged(ctx, esp, disk, Offline, 2 * volume.BLOCK, "offline.log")
+}
+
+// Translate a fault address into an editor location in the running guest.
+pub fn test_debug(ctx: *Context) {
+    boot(ctx, media.Ps2, Debug)
 }
 
 // Prove and save a declaration in the guest, return to an intact

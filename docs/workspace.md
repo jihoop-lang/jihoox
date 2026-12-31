@@ -334,6 +334,8 @@ logo or colors. Both forms work over COM1. On screens narrower than
 | `:find name`, `:grep text` | Search paths or file contents. Use `directory -> query` to narrow the scope. |
 | `:open N`, `:more` | Edit a numbered result or continue a search or directory listing. |
 | `:edit path` | Open or create a file. Append `:line:column` to jump to a location in an existing file. |
+| `:debug source.jhp -> program` | Build a systems program with source positions at a new path. |
+| `:where program [-- name or address]` | Find a [function or RIP](jx.md#find-a-source-position) and its editor location. Defaults to `main`. |
 | `:inspect path` | Show an executable's format and requested services. |
 | `:check path`, `:test dir`, `:build dir` | Check source or a project, run tests or build a project. |
 | `:run [path] [-- args]` | Launch a source file or executable. The default is `/examples/greet.jhp`. |
