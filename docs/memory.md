@@ -132,6 +132,25 @@ that adding the length cannot overflow on an accepted buffer. The three
 allowed ranges are selected by the kernel. Page presence, permissions
 and the full [address-space layout](kernel.md) are separate runtime checks.
 
+## Replay inside Jihoox
+
+A [source build](boot.md) includes `/bin/jproof`. In a fresh guest, check
+the four frame theorems, then export and compare the verification
+conditions and unoptimized UEFI Core. Use fresh paths for all outputs.
+
+```text
+:prove /src/memory/frames.jhp -> frames
+:run /bin/jihoop -- check --offline --lib --target uefi -O0 --vc-proof /frames.jvc /src/memory/frames.jhp
+:run /bin/jihoop -- check --offline --lib --target uefi -O0 --vc-core /frames.jvir /src/memory/frames.jhp
+:run /bin/jproof -- /frames.jvc /frames.jvir
+```
+
+Look for `matched expected cubical goals` and `matched expected Core`.
+The compiler exports both inputs to each comparison. To check against
+a specific revision, supply a separately reviewed goal or Core file.
+Run `jihoop test --offline -O3 interactive/frame_proof` to exercise this
+sequence in QEMU.
+
 ## Where the proof starts
 
 The allocator owns each newly claimed range. It constructs an aligned

@@ -309,6 +309,22 @@ fn checked_prompt(ctx: *Context, vm: *Session) -> bool {
     send(ctx, vm, "y\r")
 }
 
+// The installed checker also handles the real kernel allocator. Keep
+// independent expected files for the theorems and unoptimized UEFI Core.
+fn frame_proof(ctx: *Context, vm: *Session) -> bool {
+    if !await_text(ctx, vm, "jihoox> ") { return false }
+    if !serial(ctx, vm, [
+            [":prove /src/memory/frames.jhp -> frames\r",
+                "checked cubical theorems: 4\nmatched expected cubical goals\njihoox> "],
+            [":run /bin/jihoop -- check --offline --lib --target uefi -O0 --vc-proof /frames.jvc /src/memory/frames.jhp\r",
+                "jihoox> "],
+            [":run /bin/jihoop -- check --offline --lib --target uefi -O0 --vc-core /frames.jvir /src/memory/frames.jhp\r",
+                "jihoox> "],
+            [":run /bin/jproof -- /frames.jvc /frames.jvir\r", "matched expected Core\njihoox> "],
+            [":shutdown\r", "[y/N] "]]) { return false }
+    send(ctx, vm, "y\r")
+}
+
 fn project(ctx: *Context, vm: *Session) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
     if !serial(ctx, vm, [
@@ -404,7 +420,7 @@ fn editor(ctx: *Context, vm: *Session) -> bool {
     send(ctx, vm, "y\r")
 }
 
-type Script = Keyboard | Summary | Jobs | Debug | Checked | Project | Files | Editor | Korean | Isolation | Shell | Save | Restore | Recover |
+type Script = Keyboard | Summary | Jobs | Debug | Checked | FrameProof | Project | Files | Editor | Korean | Isolation | Shell | Save | Restore | Recover |
     Offline | Foreign | Virgl | Acceleration | NoVirgl | AmdDrm | Shutdown | RecoveryShutdown
 
 const NVME_MOUNT: str = "[ok] NVMe workspace mounted at /work"
@@ -540,6 +556,7 @@ fn replay(ctx: *Context, devices: media.Devices, script: Script, serial: str, vi
     else if script == Files { files(ctx, &vm) }
     else if script == Debug { debug_prompt(ctx, &vm) }
     else if script == Checked { checked_prompt(ctx, &vm) }
+    else if script == FrameProof { frame_proof(ctx, &vm) }
     else if script == Project { project(ctx, &vm) }
     else if script == Jobs { jobs(ctx, &vm) } else { exercise(ctx, &vm, devices) }
     let start = vm.log.len
@@ -816,6 +833,11 @@ pub fn test_debug(ctx: *Context) {
 // workspace, then test and build a checked JX64 project.
 pub fn test_checked(ctx: *Context) {
     boot(ctx, media.Ps2, Checked)
+}
+
+// Run both parts of the frame proof using only the guest toolchain.
+pub fn test_frame_proof(ctx: *Context) {
+    boot(ctx, media.Ps2, FrameProof)
 }
 
 // Edit a running program and plain text with both framebuffer and COM1 active.

@@ -139,6 +139,25 @@ Core가 같은 결과를 내는지 확인합니다.
 커널은 허용 구간 세 개를 선택합니다. 페이지 존재 여부와 권한,
 [주소 공간 배치](kernel.md)는 실행 중에 별도로 확인합니다.
 
+## Jihoox 안에서 증명 다시 검사하기
+
+[소스에서 빌드한 이미지](boot.md)에는 `/bin/jproof`가 들어 있습니다.
+새 게스트에서 프레임 정리 네 개를 검사한 뒤 검증 조건과 최적화 전
+UEFI Core를 내보내 대조하세요. 출력 파일은 모두 새 경로에 만드세요.
+
+```text
+:prove /src/memory/frames.jhp -> frames
+:run /bin/jihoop -- check --offline --lib --target uefi -O0 --vc-proof /frames.jvc /src/memory/frames.jhp
+:run /bin/jihoop -- check --offline --lib --target uefi -O0 --vc-core /frames.jvir /src/memory/frames.jhp
+:run /bin/jproof -- /frames.jvc /frames.jvir
+```
+
+`matched expected cubical goals`와 `matched expected Core`가 출력되는지
+확인하세요. 두 검사에 사용하는 입력은 모두 컴파일러에서 생성합니다.
+특정 버전과 대조하려면 따로 검토한 목표나 Core 파일을 지정하세요.
+`jihoop test --offline -O3 interactive/frame_proof`로 QEMU에서 이 과정을
+시험할 수 있습니다.
+
 ## 증명의 출발점
 
 할당기는 새로 확보한 메모리 구간을 소유합니다. 정렬된 쓰기 가능 슬라이스를
