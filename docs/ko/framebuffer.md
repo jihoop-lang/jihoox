@@ -1,6 +1,6 @@
 # 프레임버퍼 콘솔
 
-[English](../framebuffer.md) · [작업 공간](workspace.md) · [부팅](boot.md)
+[English](../framebuffer.md) · [작업 공간](workspace.md) · [부팅](boot.md) · [그래픽 API](graphics.md)
 
 프롬프트에서 `:cat /src/kernel/workspace.jhp`를 실행하고 **Page Up**을
 누르세요. 제목 표시줄이 있는 화면에서는 아래쪽 여백에 최신 화면에서

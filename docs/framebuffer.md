@@ -1,6 +1,6 @@
 # Framebuffer console
 
-[한국어](ko/framebuffer.md) · [Workspace](workspace.md) · [Boot](boot.md)
+[한국어](ko/framebuffer.md) · [Workspace](workspace.md) · [Boot](boot.md) · [Graphics API](graphics.md)
 
 At the prompt, enter `:cat /src/kernel/workspace.jhp`, then press **Page Up**.
 On a display with a title strip, the bottom margin shows the distance from
