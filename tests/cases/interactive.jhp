@@ -341,6 +341,15 @@ fn sdk(ctx: *Context, vm: *Session) -> bool {
             ["\x1b", "jihoox> "],
             [":debug sdk-demo.jhp -> sdk-demo\r", "Debug build complete."],
             [":run sdk-demo\r", "Jihoox SDK ABI 1\njihoox> "],
+            ["jihoox.launch(\"/hello\", [\"Ada Lovelace\"])\r", "Hello from Ada Lovelace\n6 * 6 + 6 = 42\n42\njihoox> "],
+            ["jihoox.launch(\"/examples/arguments.jhp\", [\"two words\", \"\", \"42\"])\r", "Three Jihoox arguments"],
+            ["jihoox.run(\"/examples/system.jhp\")\r", "Workspace control stays with the prompt\n0\njihoox> "],
+            ["jihoox.copy(\"/hello\", \"/tmp/source -> target\")\r", "Copied.\njihoox> "],
+            ["jihoox.run(\"/tmp/source -> target\")\r", "42\njihoox> "],
+            ["jihoox.network()\r", "No supported Ethernet adapter.\njihoox> "],
+            ["jihoox.disk()\r", "RAM only. Boot with"],
+            ["jihoox.gui()\r", "Desktop application unavailable. Boot the desktop image.\n-2\njihoox> "],
+            ["jihoox.shutdown()\r", "[y/N] "], ["n\r", "Shutdown cancelled.\njihoox> "],
             [":shutdown\r", "[y/N] "]]) { return false }
     send(ctx, vm, "y\r")
 }

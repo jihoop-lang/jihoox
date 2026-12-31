@@ -1,0 +1,14 @@
+// A normal program can read a copy of the device inventory but cannot
+// take control of the prompt, even with the full service set.
+import jihoox
+
+fn main() -> i64 {
+    var info = jihoox.info()
+    if info.error != 0 || info.online < 1 { return 1 }
+    println("Jihoox SDK ABI", jihoox.ABI)
+    println("Processors", info.online)
+    println("Display", info.width, info.height)
+    if jihoox.run("/hello") != -13 { return 2 }
+    println("Workspace control stays with the prompt")
+    0
+}

@@ -37,8 +37,7 @@ fn new_output(k: *Kernel, dest: *line.Line, name: str, suffix: str) -> bool {
     true
 }
 
-fn debug_command(k: *Kernel, text: str) {
-    let pair = commands.pair(text)
+fn debug_command(k: *Kernel, pair: commands.Pair) {
     if pair.source == "" || pair.dest == "" {
         problem(&k.log, "Use :debug source.jhp -> program.\n")
         return
@@ -53,8 +52,7 @@ fn debug_command(k: *Kernel, text: str) {
 
 // Keep both artifacts so the caller can inspect the statement or replay
 // it against an independently supplied goal. Never run the source itself.
-fn prove_command(k: *Kernel, text: str) {
-    let pair = commands.pair(text)
+fn prove_command(k: *Kernel, pair: commands.Pair) {
     if pair.source == "" || pair.dest == "" {
         problem(&k.log, "Use :prove source.jihoop -> name.\n")
         return
@@ -78,39 +76,38 @@ fn prove_command(k: *Kernel, text: str) {
     report_exit(k, run(k, ["/bin/jproof", certificate, expected]))
 }
 
-fn file_command(k: *Kernel, w: *Workspace, name: str, path: str) {
+fn file_command(k: *Kernel, w: *Workspace, op: i64, path: str, second: str) {
+    let pair = commands.Pair { source: path, dest: second }
     let log = &k.log
-    if name == ":ls" || name == ":find" || name == ":grep" {
-        if !browse.begin(&w.results, name, path) { problem(log, "Try :find greet or :grep /src -> fn boot\n"); return }
+    if op == ctrl.LIST || op == ctrl.FIND || op == ctrl.GREP {
+        if !browse.start(&w.results, op == ctrl.LIST, op == ctrl.GREP, path, second) { problem(log, "Try :find greet or :grep /src -> fn boot\n"); return }
         if w.results.listing { directory(k, w) } else { show_results(k, w) }
         return
     }
-    if name == ":open" { open_result(k, w, path); return }
-    if name == ":run" { run_command(k, path, false); return }
-    if name == ":prove" { prove_command(k, path); return }
-    if name == ":debug" { debug_command(k, path); return }
-    if name == ":build" || name == ":test" || name == ":check" {
+    if op == ctrl.OPEN { open_result(k, w, path); return }
+    if op == ctrl.PROVE { prove_command(k, pair); return }
+    if op == ctrl.DEBUG { debug_command(k, pair); return }
+    if op == ctrl.BUILD || op == ctrl.TEST || op == ctrl.CHECK {
         if path == "" { problem(log, "Choose a path. Try /examples/project.\n") }
-        else { project_command(k, name, path) }
+        else { project_command(k, op, path) }
         return
     }
     if path == "" { problem(log, "Enter a file name after the command.\n"); return }
-    if name == ":stat" { show_item(k, path); return }
-    if name == ":mkdir" { file_result(log, fs.make_dir(k.disk, path), "Directory created.\n"); return }
-    if name == ":rm" { remove_item(k, path); return }
-    if name == ":cp" || name == ":mv" {
-        let paths = commands.pair(path)
-        if paths.source == "" || paths.dest == "" {
+    if op == ctrl.STAT { show_item(k, path); return }
+    if op == ctrl.MKDIR { file_result(log, fs.make_dir(k.disk, path), "Directory created.\n"); return }
+    if op == ctrl.REMOVE { remove_item(k, path); return }
+    if op == ctrl.COPY || op == ctrl.MOVE {
+        if pair.source == "" || pair.dest == "" {
             problem(log, "Use :cp source -> destination or :mv source -> destination.\n")
             return
         }
-        let status = fs.transfer(k.disk, paths.source, paths.dest, name == ":mv")
-        file_result(log, status, if name == ":mv" { "Moved.\n" } else { "Copied.\n" })
+        let status = fs.transfer(k.disk, pair.source, pair.dest, op == ctrl.MOVE)
+        file_result(log, status, if op == ctrl.MOVE { "Moved.\n" } else { "Copied.\n" })
         return
     }
-    if name == ":edit" { edit_file(k, edit_target.resolve(k.disk, path)); return }
+    if op == ctrl.EDIT { edit_file(k, edit_target.resolve(k.disk, path)); return }
     if !fs.regular(k.disk, path) { problem(log, "File not found.\n"); return }
-    if name == ":inspect" { inspect_image(log, fs.file(k.disk, path)); return }
+    if op == ctrl.INSPECT { inspect_image(log, fs.file(k.disk, path)); return }
     let text = str(fs.file(k.disk, path))
     if text.len > 65536 { problem(log, "File is larger than 64 KiB.\n"); return }
     for byte in text {
@@ -119,7 +116,7 @@ fn file_command(k: *Kernel, w: *Workspace, name: str, path: str) {
             return
         }
     }
-    if name == ":cat" { write(log, text) }
+    if op == ctrl.CAT { write(log, text) }
 }
 
 fn file_result(log: *Log, status: i64, success: str) {

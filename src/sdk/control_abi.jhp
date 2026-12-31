@@ -1,0 +1,62 @@
+// Init accepts these operations only from the original shell or its
+// current foreground evaluator. No operation interprets source or a
+// command line. Nonempty arguments use the native JX64 Arguments record.
+pub const NR = 0x4a580056
+
+// No payload. Keep these disjoint from the private shell operations.
+pub const SYSTEM = 64
+pub const LOG = 65
+pub const DISK = 66
+pub const SYNC = 67
+pub const GPU = 68
+pub const GPU_PROBE = 69
+pub const GPU_ON = 70
+pub const GPU_OFF = 71
+pub const GPU_TEST = 72
+pub const GPU_SDMA = 73
+pub const NETWORK = 74
+pub const LINK_UP = 75
+pub const SHUTDOWN = 76
+pub const CHECKED = 77
+pub const CHECKED_KO = 78
+pub const VERSION = 79
+pub const HELLO = 80
+pub const FILES = 81
+pub const KERNEL = 82
+pub const MORE = 83
+pub const JOBS = 84
+pub const REBUILD = 85
+
+// One path or identifier.
+pub const LIST = 96
+pub const CAT = 97
+pub const STAT = 98
+pub const INSPECT = 99
+pub const EDIT = 100
+pub const MKDIR = 101
+pub const REMOVE = 102
+pub const OPEN = 103
+pub const CHECK = 104
+pub const BUILD = 105
+pub const TEST = 106
+pub const FOREGROUND = 107
+pub const WAIT = 108
+pub const OUTPUT = 109
+pub const CANCEL = 110
+
+// A pair of paths or a directory and a search term.
+pub const COPY = 112
+pub const MOVE = 113
+pub const DEBUG = 114
+pub const PROVE = 115
+pub const FIND = 116
+pub const GREP = 117
+
+// Executable or source path, followed by literal arguments.
+pub const RUN = 128
+pub const BACKGROUND = 129
+
+pub fn valid(op: i64) -> bool {
+    (op >= SYSTEM && op <= REBUILD) || (op >= LIST && op <= CANCEL) ||
+        (op >= COPY && op <= GREP) || op == RUN || op == BACKGROUND
+}

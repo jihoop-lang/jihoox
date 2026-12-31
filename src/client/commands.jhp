@@ -46,8 +46,8 @@ fn choices(m: *Matches, input: str, names: []str) {
 
 fn command_names(m: *Matches, input: str) {
     choices(m, input, [":begin", ":bg", ":build", ":cancel", ":cat", ":check", ":checked", ":clear", ":cp",
-            ":debug", ":disk", ":edit", ":end", ":fetch", ":fg", ":files", ":find", ":gpu", ":grep", ":hello", ":help", ":inspect",
-            ":jobs", ":kernel", ":kill", ":link", ":load", ":log", ":ls", ":mkdir", ":more", ":mv", ":open",
+            ":debug", ":disk", ":edit", ":end", ":fetch", ":fg", ":files", ":find", ":gpu", ":grep", ":gui", ":hello", ":help", ":inspect",
+            ":jem", ":jobs", ":kernel", ":kill", ":link", ":load", ":log", ":ls", ":mkdir", ":more", ":mv", ":open",
             ":output", ":prove", ":reset", ":rm", ":run", ":save", ":show", ":shutdown", ":stat", ":sync",
             ":system", ":test", ":type", ":undo", ":version", ":wait", ":where"])
 }

@@ -44,3 +44,7 @@ pub fn fetch() { show(false) }
 
 // Write the same fields to standard output without colors or a logo.
 pub fn fetch_plain() { show(true) }
+
+// Control calls are scoped to the Jihoox prompt. Regular applications
+// use the independent graphics, file, window and link modules.
+pub import "control.jhp" *

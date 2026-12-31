@@ -1,0 +1,91 @@
+// Operations on the interactive workspace. A program launched by the
+// prompt runs in a separate address space and cannot borrow this authority.
+import libjihoop.jihoox as jx
+import std.io { put }
+import "control_abi.jhp" as op
+
+fn report(status: i64) {
+    if status == -13 { put(2, "This operation needs the Jihoox workspace prompt.\n") }
+    else if status == -16 { put(2, "Release the display or input before using the workspace.\n") }
+    else if status == -22 { put(2, "Invalid workspace arguments.\n") }
+    else if status < 0 { put(2, "Workspace request failed.\n") }
+}
+
+fn simple(operation: i64) { report(syscall(op.NR, operation, 0, 0)) }
+
+fn request(operation: i64, name: str, args: []str) -> i64 {
+    var input = jx.Arguments { program: name, args, environment: zeroed([]str) }
+    syscall(op.NR, operation, &input, 0)
+}
+
+fn one(operation: i64, name: str) { report(request(operation, name, zeroed([]str))) }
+fn pair(operation: i64, a: str, b: str) { report(request(operation, a, [b])) }
+
+pub fn system() { simple(op.SYSTEM) }
+pub fn log() { simple(op.LOG) }
+pub fn disk() { simple(op.DISK) }
+
+// Return true only when the /work generation on disk matches RAM.
+pub fn sync() -> bool {
+    let result = syscall(op.NR, op.SYNC, 0, 0)
+    report(result)
+    result == 0
+}
+
+pub fn gpu() { simple(op.GPU) }
+pub fn gpu_probe() { simple(op.GPU_PROBE) }
+pub fn gpu_scroll(enabled: bool) { simple(if enabled { op.GPU_ON } else { op.GPU_OFF }) }
+pub fn gpu_test() { simple(op.GPU_TEST) }
+pub fn gpu_sdma() { simple(op.GPU_SDMA) }
+pub fn network() { simple(op.NETWORK) }
+pub fn link_up() { simple(op.LINK_UP) }
+pub fn checked() { simple(op.CHECKED) }
+pub fn checked_ko() { simple(op.CHECKED_KO) }
+pub fn version() { simple(op.VERSION) }
+pub fn hello() { simple(op.HELLO) }
+pub fn files() { simple(op.FILES) }
+pub fn kernel_check() { simple(op.KERNEL) }
+
+// A request always goes through init's interactive confirmation. The
+// prompt asks after the current expression has finished.
+pub fn shutdown() { simple(op.SHUTDOWN) }
+
+pub fn list(path: str) { one(op.LIST, path) }
+pub fn cat(path: str) { one(op.CAT, path) }
+pub fn stat(path: str) { one(op.STAT, path) }
+pub fn describe(path: str) { one(op.INSPECT, path) }
+pub fn edit(path: str) { one(op.EDIT, path) }
+pub fn mkdir(path: str) { one(op.MKDIR, path) }
+pub fn remove(path: str) { one(op.REMOVE, path) }
+pub fn open_result(number: str) { one(op.OPEN, number) }
+pub fn check(path: str) { one(op.CHECK, path) }
+pub fn build(path: str) { one(op.BUILD, path) }
+pub fn test(path: str) { one(op.TEST, path) }
+pub fn copy(source: str, dest: str) { pair(op.COPY, source, dest) }
+pub fn move(source: str, dest: str) { pair(op.MOVE, source, dest) }
+pub fn debug(source: str, dest: str) { pair(op.DEBUG, source, dest) }
+pub fn prove(source: str, dest: str) { pair(op.PROVE, source, dest) }
+pub fn find(dir: str, name: str) { pair(op.FIND, dir, name) }
+pub fn grep(dir: str, text: str) { pair(op.GREP, dir, text) }
+pub fn more() { simple(op.MORE) }
+
+// Return the foreground program's exit status or a negative error.
+// Each argument is one counted string, even when empty or containing spaces.
+pub fn launch(path: str, args: []str) -> i64 { request(op.RUN, path, args) }
+pub fn run(path: str) -> i64 { launch(path, zeroed([]str)) }
+
+pub fn gui() -> i64 { launch("/bin/jwc", ["--studio"]) }
+pub fn jem(path: str) -> i64 {
+    if path == "" { return run("/bin/jem") }
+    launch("/bin/jem", [path])
+}
+
+// Command aliases can also control an unbound job by its printed PID.
+// Programs generally use the typed kernel.Job handle instead.
+pub fn jobs() { simple(op.JOBS) }
+pub fn background(path: str, args: []str) -> i64 { request(op.BACKGROUND, path, args) }
+pub fn rebuild() { simple(op.REBUILD) }
+pub fn foreground(pid: str) { one(op.FOREGROUND, pid) }
+pub fn wait(pid: str) { one(op.WAIT, pid) }
+pub fn output(pid: str) { one(op.OUTPUT, pid) }
+pub fn cancel(pid: str) { one(op.CANCEL, pid) }

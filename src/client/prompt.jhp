@@ -1,6 +1,8 @@
 // The interactive shell runs in its own address space. Only init may
 // launch it with the private command channel. Evaluated programs execute
 // in fresh processes and never inherit this channel or the shell's memory.
+import libjihoop.platform { os_file_info, OS_REGULAR }
+import "../ui/invocation.jhp" as invocation
 import std.arena { Arena, alloc_one, alloc_slice, arena, reset_arena, release }
 import std.repl as repl
 import std.string { to_c }
@@ -28,6 +30,7 @@ fn note(text: str) { console.styled(text, console.MUTED) }
 fn problem(text: str) { console.styled(text, console.ERROR) }
 
 include "help.jhp"
+include "aliases.jhp"
 
 fn issue(w: *Workspace, op: i64, text: str) -> i64 {
     let data = to_c(w.temp, text)
@@ -112,7 +115,7 @@ fn declarations(w: *Workspace, name: str, arg: str) {
     session.cancel(s)
 }
 
-fn command(w: *Workspace, cmd: commands.Command, raw: str) {
+fn command(w: *Workspace, cmd: commands.Command) {
     let s = &w.state
     let name = cmd.name
     if name == ":help" { help(cmd.arg); return }
@@ -125,11 +128,11 @@ fn command(w: *Workspace, cmd: commands.Command, raw: str) {
     if name == ":where" { print(debug.inspect(w.temp, cmd.arg)); return }
     if name == ":save" || name == ":load" { declarations(w, name, cmd.arg); return }
     if name != ":begin" && name != ":undo" && name != ":reset" && name != ":show" && name != ":clear" {
-        if issue(w, api.COMMAND, raw) != 0 { problem("Cannot submit command.\n") }
+        alias(w, name, cmd.arg)
         return
     }
     if cmd.arg.len > 0 { problem("Unexpected argument. Try :help.\n"); return }
-    if name == ":clear" { console.clear() }
+    if name == ":clear" { jihoox.clear() }
     else if name == ":begin" { session.begin(s) }
     else if name == ":show" {
         let code = session.saved(s)
@@ -155,7 +158,7 @@ fn submit(w: *Workspace, raw: str) {
             return
         }
         if pending { note("Use :end to submit or Esc to cancel.\n"); return }
-        if cmd.name != ":type" { command(w, cmd, start); return }
+        if cmd.name != ":type" { command(w, cmd); return }
         if cmd.arg.len == 0 { note("Try :type 6 * 7\n"); return }
         s.type_only = true
         text = cmd.arg

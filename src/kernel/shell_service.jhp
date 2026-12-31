@@ -21,7 +21,9 @@ fn shell_call(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, retr
         return channel.snapshot(user.memory(p), f.rsi, &snapshot)
     }
     if k.prompt.owner == p.pid { return -16 }
-    let result = channel.post(q, user.memory(p), t.process, op, f.rsi, f.rdx)
+    let result = if f.rax == ctrl.NR {
+        channel.post_control(q, user.memory(p), t.process, op, f.rsi, f.rdx)
+    } else { channel.post(q, user.memory(p), t.process, op, f.rsi, f.rdx) }
     if result != 0 { return result }
     sched.block(t, sched.Workspace, p.pid, 0)
     k.queue.tasks[sched.INIT].state = sched.Ready
@@ -43,7 +45,7 @@ fn shell_submitted(k: *Kernel, pid: i64) {
 // Init runs one command at a time. The shell is asleep during interactive
 // input, even while another program borrows the separate job channel.
 fn serve(k: *Kernel, w: *Workspace, op: i64, text: str) -> i64 {
-    if op == shell.COMMAND { command(k, w, commands.parse(text)); return 0 }
+    if ctrl.valid(op) { return perform_control(k, w, op, w.request.words.argv) }
     if op == shell.CHECK { return run_input(k, ["/bin/jihoop", "repl", "--check", "--en"], text) }
     if op == shell.EVAL { return run_input(k, ["/bin/jihoop", "eval", "--en", "-"], text) }
     if op == shell.TYPE { return run_input(k, ["/bin/jihoop", "eval", "--en", "--type", "-"], text) }
@@ -55,6 +57,12 @@ fn answer_shell(k: *Kernel, w: *Workspace) -> () {
     k.foreground = 0
     k.waiting = 0
     q.status = serve(k, w, q.operation, channel.text(q))
+    // The evaluator must release its CPU and address space before init
+    // asks about shutdown. Never inherit confirmation from program input.
+    if w.shutdown_requested {
+        w.shutdown_requested = false
+        if q.status == 0 { turn_off(k) }
+    }
     q.complete = true
     sched.wake(&k.queue, q.slot, sched.Workspace, w.owner, 1);
     k.waiting = w.owner

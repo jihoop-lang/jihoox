@@ -8,6 +8,7 @@ import "../process/inspect.jhp" { describe }
 import "../process/compat.jhp" as compat
 import "../process/link.jhp" as links
 import "../sdk/link_abi.jhp" as link_api
+import "../sdk/control_abi.jhp" as ctrl
 import "../process/services.jhp" as services
 import "../process/request.jhp" as request
 import "../sdk/gfx_types.jhp" as gfx

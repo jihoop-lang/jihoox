@@ -206,27 +206,17 @@ fn control_job(k: *Kernel, job: *Job, operation: i64, result: *jx.JobExit) -> i6
     0
 }
 
-fn job_command(k: *Kernel, name: str, arg: str) -> bool {
-    if name == ":bg" {
-        if arg == ":kernel" { start_job(k, KernelBuild, arg, zeroed([]str), true); }
-        else { run_command(k, arg, true) }
-        return true
-    }
-    if name == ":jobs" {
-        if arg == "" { show_jobs(k, false) } else { problem(&k.log, "Use :jobs without arguments.\n") }
-        return true
-    }
-    if !commands.pid_command(name) { return false }
+fn job_command(k: *Kernel, operation: i64, arg: str) {
     for i in 0..k.jobs.len {
         let job = &k.jobs[i]
         var buf = zeroed(IntBuffer)
         if job.pid > 0 && arg == format_int_text(&buf, job.pid) {
-            let op = if name == ":fg" { jx.NR_JOB_FOREGROUND } else if name == ":output" { jx.NR_JOB_OUTPUT }
-            else if name == ":kill" { jx.NR_JOB_CANCEL } else { jx.NR_JOB_WAIT }
+            let op = if operation == ctrl.FOREGROUND { jx.NR_JOB_FOREGROUND }
+            else if operation == ctrl.OUTPUT { jx.NR_JOB_OUTPUT }
+            else if operation == ctrl.CANCEL { jx.NR_JOB_CANCEL } else { jx.NR_JOB_WAIT }
             control_job(k, job, op, null);
-            return true
+            return
         }
     }
     problem(&k.log, "Choose a PID from :jobs.\n")
-    true
 }

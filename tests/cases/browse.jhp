@@ -24,8 +24,8 @@ pub fn test_lines(ctx: *Context) {
     expect(fs.save(disk, "two words/a b", "nil\n\tx x\n012345678901234567890123456789x", false))
     expect(fs.save(disk, "two words/binary", "x\0x", false))
     expect(fs.save(disk, "other", "x", false))
-    expect(!browse.begin(page, ":grep", ""))
-    expect(browse.begin(page, ":grep", "/two words/ -> x"))
+    expect(!browse.start(page, false, true, "", ""))
+    expect(browse.start(page, false, true, "/two words/", "x"))
     expect(browse.scan(disk, page))
     expect_equal(page.count, 2)
     let first = browse.select(page, "1")
@@ -41,11 +41,11 @@ pub fn test_lines(ctx: *Context) {
     expect_equal(last.mark, 27)
     expect_equal(line.text(&last.excerpt), "...678901234567890123456789x")
     expect(browse.select(page, "0") == null && browse.select(page, "3") == null)
-    expect(browse.begin(page, ":find", "binary"))
+    expect(browse.start(page, false, false, "", "binary"))
     expect(browse.scan(disk, page))
     expect_equal(page.count, 1)
     expect_equal(line.text(&page.rows[0].path), "/two words/binary")
-    expect(browse.begin(page, ":ls", "/"))
+    expect(browse.start(page, true, false, "/", ""))
     expect(browse.select(page, "1") == null)
 }
 
@@ -57,7 +57,7 @@ pub fn test_pages(ctx: *Context) {
     for i in 0..19 {
         expect(fs.save(disk, format(ctx.mem, f"two words/n{118 - i}"), "abc", false))
     }
-    expect(browse.begin(page, ":find", "two words -> n"))
+    expect(browse.start(page, false, false, "two words", "n"))
     expect(browse.scan(disk, page) && page.more)
     expect_equal(page.count, 16)
     let first = &page.rows[0]
@@ -68,7 +68,7 @@ pub fn test_pages(ctx: *Context) {
     expect(browse.scan(disk, page) && !page.more)
     expect_equal(page.count, 3)
     expect_equal(line.text(&page.rows[2].path), "two words/n118")
-    expect(browse.begin(page, ":grep", "missing -> abc"))
+    expect(browse.start(page, false, true, "missing", "abc"))
     expect(!browse.scan(disk, page))
     expect_equal(page.count, 0)
 }
@@ -125,7 +125,7 @@ pub fn test_hangul(ctx: *Context) {
     let text = format(ctx.mem, f"{prefix}정답{prefix}{prefix}")
     expect(fs.save(disk, "/한글.txt", text, false))
     expect(fs.save(disk, "/한강.txt", "", false))
-    expect(browse.begin(page, ":grep", "정답") && browse.scan(disk, page))
+    expect(browse.start(page, false, true, "", "정답") && browse.scan(disk, page))
     expect_equal(page.count, 1)
     let hit = &page.rows[0]
     expect_equal(hit.column, prefix.len + 1)
