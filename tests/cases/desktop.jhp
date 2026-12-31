@@ -177,9 +177,17 @@ pub fn test_boot(ctx: *Context) {
 
 const SOURCE: str = "fn main() { println(\"안녕하세요\") }"
 
-fn save(ctx: *Context, vm: *VM) -> bool {
-    step(ctx, vm, "", "jihoox> ") &&
-        step(ctx, vm, "jihoox.launch(\"/bin/jwc\", [\"--trace\", \"--studio\", \"/work/첫 앱.jhp\"])\r",
+fn save(ctx: *Context, vm: *VM, nvme: bool) -> bool {
+    if !step(ctx, vm, "", "jihoox> ") { return false }
+    if nvme {
+        if !contains(vm.log, "[ok] NVMe workspace mounted at /work") ||
+            !step(ctx, vm, "jihoox.copy(\"/inbox\", \"/work/첫 프로젝트\")\r", "Copied.\njihoox> ") ||
+            !step(ctx, vm, "jihoox.check(\"/work/첫 프로젝트\")\r", "Check passed.\njihoox> ") ||
+            !step(ctx, vm, "jihoox.build(\"/work/첫 프로젝트\")\r", "Build complete.\njihoox> ") {
+            return false
+        }
+    }
+    step(ctx, vm, "jihoox.launch(\"/bin/jwc\", [\"--trace\", \"--studio\", \"/work/첫 앱.jhp\"])\r",
             "JWC ready. Ctrl+G opens commands.") &&
         step(ctx, vm, format(ctx.mem, f"{SOURCE}\x13\x07w"), "JWC removed ") &&
         step(ctx, vm, "\x07w", "JWC removed ") && step(ctx, vm, "\x07q", "\n0\njihoox> ") &&
@@ -188,25 +196,44 @@ fn save(ctx: *Context, vm: *VM) -> bool {
         step(ctx, vm, "jihoox.shutdown()\r", "[y/N] ") && send(ctx, vm, "y\r")
 }
 
-fn reopen(ctx: *Context, vm: *VM) -> bool {
-    step(ctx, vm, "", "jihoox> ") &&
-        step(ctx, vm, "jihoox.cat(\"/work/첫 앱.jhp\")\r", format(ctx.mem, f"\n{SOURCE}\njihoox> ")) &&
+fn reopen(ctx: *Context, vm: *VM, nvme: bool) -> bool {
+    if !step(ctx, vm, "", "jihoox> ") ||
+        !step(ctx, vm, "jihoox.disk()\r", "\njihoox> ") ||
+        !contains(vm.log, "/work matches disk   generation 2") { return false }
+    if nvme && !step(ctx, vm, "jihoox.run(\"/work/첫 프로젝트/out/bin/answer\")\r",
+        "The answer is 42\n0\njihoox> ") { return false }
+    step(ctx, vm, "jihoox.cat(\"/work/첫 앱.jhp\")\r", format(ctx.mem, f"\n{SOURCE}\njihoox> ")) &&
         step(ctx, vm, "jihoox.run(\"/work/첫 앱.jhp\")\r", "\n안녕하세요\n0\njihoox> ") &&
         step(ctx, vm, "jihoox.shutdown()\r", "[y/N] ") && send(ctx, vm, "y\r")
 }
 
-// Save a source in a JWC child, sync it, reboot and execute it on a fresh kernel.
-pub fn test_studio(ctx: *Context) {
+// Each test uses a fresh boot volume and an independent disk under ctx.tmp.
+fn persistent(ctx: *Context, nvme: bool) {
     apps.fetch(ctx)
     let esp = format(ctx.mem, f"{ctx.tmp}/Studio")
     let disk = format(ctx.mem, f"{ctx.tmp}/Work, disk.img")
-    media.prepare_volume(ctx, esp, media.Studio, "root/examples/project", true)
-    work.prepare(ctx, disk)
-    let argv = media.studio(ctx, esp, disk, ["-display", "none", "-vga", "std"])
-    run_vm(ctx, argv, "save", 60000, save)
-    work.resume(ctx, esp, disk)
-    run_vm(ctx, argv, "reopen", 60000, reopen)
+    let mode = if nvme { media.Nvme } else { media.Studio }
+    let original = read(ctx, "root/examples/project/main.jhp")
+    media.prepare_volume(ctx, esp, mode, "root/examples/project", true)
+    let extra = ["-display", "none", "-vga", "std"]
+    let argv = if nvme { media.nvme(ctx, esp, disk, extra) } else { media.studio(ctx, esp, disk, extra) }
+    if nvme { work.prepare_nvme(ctx, disk) } else { work.prepare(ctx, disk) }
+    run_vm(ctx, argv, "save", 90000, fn(c, vm) => save(c, vm, nvme))
+    if nvme { work.resume_nvme(ctx, esp, disk) } else { work.resume(ctx, esp, disk) }
+    run_vm(ctx, argv, "reopen", 60000, fn(c, vm) => reopen(c, vm, nvme))
     mkdir(ctx, "out")
-    work.extract(ctx, disk, false)
-    expect_equal(read(ctx, "out/work-2/첫 앱.jhp"), SOURCE)
+    if nvme {
+        work.extract_nvme(ctx, disk, false)
+        expect_equal(read(ctx, "out/nvme-2/첫 프로젝트/main.jhp"), original)
+        expect_equal(read(ctx, "out/nvme-2/첫 앱.jhp"), SOURCE)
+    } else {
+        work.extract(ctx, disk, false)
+        expect_equal(read(ctx, "out/work-2/첫 앱.jhp"), SOURCE)
+    }
 }
+
+// Save a source in a JWC client, sync it, reboot and execute it on a fresh kernel.
+pub fn test_studio(ctx: *Context) { persistent(ctx, false) }
+
+// Preserve executable output from an imported project alongside the edited source.
+pub fn test_nvme(ctx: *Context) { persistent(ctx, true) }
