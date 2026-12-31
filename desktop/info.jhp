@@ -1,0 +1,3 @@
+import gui.examples.jihoox_info as app
+
+fn main(args: []str) -> i64 { app.run(args) }

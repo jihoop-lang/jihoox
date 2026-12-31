@@ -10,6 +10,7 @@ import std.text { replace }
 import std.testing { expect_image }
 pub import "pack.jhp" { Mode, Interactive, Verify, Hardware, Studio, Nvme }
 import "pack.jhp" as pack
+import "desktop.jhp" as desktop
 import "compiler.jhp" as compiler
 import "../project.jhp" as config
 import "../src/fs/snapshot.jhp" as snap
@@ -77,6 +78,10 @@ fn greeting(parent: *Context, inputs: str, root: str, lib: str) {
 }
 
 pub fn prepare_from(ctx: *Context, esp: str, mode: Mode, inbox: str) {
+    prepare_volume(ctx, esp, mode, inbox, false)
+}
+
+pub fn prepare_volume(ctx: *Context, esp: str, mode: Mode, inbox: str, graphical: bool) {
     // Host edits during a build must not pair an EFI image with newer
     // source. Both the firmware compiler and the packer read these copies.
     let inputs = format(ctx.mem, f"{esp}.inputs")
@@ -107,6 +112,7 @@ pub fn prepare_from(ctx: *Context, esp: str, mode: Mode, inbox: str) {
     expect_image(file, "x86_64-uefi")
     expect_image(client, "x86_64-jihoox")
     expect_image(shell, "x86_64-jihoox")
+    if graphical { desktop.install(ctx, inputs, guest_lib, root) }
     pack.image(ctx, format(ctx.mem, f"{dir}/JIHOOX.FS"), pack.Inputs {
             compiler: guest, checker, client, shell, lib: guest_lib, root, source, efi: file, mode, inbox
         })

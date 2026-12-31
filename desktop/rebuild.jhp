@@ -1,0 +1,33 @@
+// Rebuild the installed applications inside Jihoox, using the SDK and
+// compiler that arrived on the boot volume. Never replace a running app.
+import std.task as task
+import std.arena { release }
+import libjihoop.platform { os_unlink }
+import libjihoop.jihoox as jx
+import std.string { to_c }
+
+fn compare(ctx: *task.Context, name: str, opt: str, grant: str) -> bool {
+    let pid = syscall(jx.NR_GETPID)
+    let file = format(ctx.mem, f"/tmp/rebuilt-{name}-{pid}")
+    let src = format(ctx.mem, f"/examples/desktop/{name}.jhp")
+    let installed = format(ctx.mem, f"/bin/{name}")
+    task.run(ctx, ["/bin/jihoop", "build", "--offline", "--static-safety", opt,
+        "--target", "jihoox", "--services", grant, src, "-o", file])
+    defer os_unlink(to_c(ctx.mem, file))
+    let bytes = task.read(ctx, file)
+    if bytes != task.read(ctx, installed) { println("Image differs", name); return false }
+    println("Identical desktop program", name, bytes.len)
+    true
+}
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let ctx = task.context(argc, argv)
+    defer release(ctx.mem)
+    let opt = task.read(ctx, "/boot/opt")
+    if opt != "-O0" && opt != "-O3" { return 1 }
+    if !compare(ctx, "compass", opt, "console,clock,tasks") ||
+       !compare(ctx, "info", opt, "console,files,clock,tasks") ||
+       !compare(ctx, "jem", opt, "all") || !compare(ctx, "jwc", opt, "all") { return 2 }
+    println("Desktop rebuild complete")
+    0
+}

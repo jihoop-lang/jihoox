@@ -1,0 +1,18 @@
+// Optional native applications. The base firmware, SDK and compiler
+// images do not fetch this project or any of its dependencies.
+import std.package *
+
+pub fn project() = Package {
+    name: "jihoox-desktop",
+    version: "0.1.0",
+    entry: "jwc.jhp",
+}
+
+pub fn dependencies() = [
+    git("canvas", "https://github.com/jihoop-lang/canvas.git", rev("0c36ca7689a2726157cfaa2e6231ad464c59e201")),
+    git("tui", "https://github.com/jihoop-lang/tui.git", rev("48e23489dd9a3e60da7b64f094022eaafd3adab9")),
+    git("gui", "https://github.com/jihoop-lang/gui.git", rev("0cdeb253fe315f50076643aa1941451ddd3bba43")),
+    git("jway", "https://github.com/jihoop-lang/jway.git", rev("16d928dd5a688d680f04f787549a8df0ff7808e4")),
+    git("jem", "https://github.com/jihoop-lang/jem.git", rev("44e5cfbbc00c5adcc5dcded9d9d6c777ee6adc3d")),
+    git("jwc", "https://github.com/jihoop-lang/jwc.git", rev("01e2fc2075375462199974e425be6f5115964152")),
+]
