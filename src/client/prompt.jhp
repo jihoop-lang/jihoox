@@ -5,6 +5,8 @@ import libjihoop.platform { os_file_info, OS_REGULAR }
 import "../ui/invocation.jhp" as invocation
 import std.arena { Arena, alloc_one, alloc_slice, arena, reset_arena, release }
 import std.repl as repl
+import std.input { parse_int }
+import std.result { Ok, Err }
 import std.string { to_c }
 import std.terminal as terminal
 import "../api/shell.jhp" as api
@@ -233,6 +235,12 @@ pub fn run() -> i64 {
     w.temp = temp
     var mode = zeroed(terminal.RawMode)
     if terminal.raw(0, &mode) != 0 { return 1 }
+    if jihoox.has_desktop() {
+        console.styled("jihoox.gui()", console.RUN)
+        note("   JWC with Jem and System info     ")
+        console.styled("jihoox.gui_ko()", console.RUN)
+        note("  한글 데스크톱\n\n")
+    }
     while true {
         reset_arena(temp)
         let ch = read_input(w)

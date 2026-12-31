@@ -54,10 +54,6 @@ fn executable(k: *Kernel, path: str) -> bool {
 // The command parser lives in the shell. An SDK launch reaches this
 // function with its original argument boundaries, including empty words.
 fn run_args(k: *Kernel, path: str, args: []str) -> i64 {
-    if (path == "/bin/jwc" || path == "/bin/jem" || path == "/bin/info") && !fs.regular(k.disk, path) {
-        problem(&k.log, "Desktop application unavailable. Boot the desktop image.\n")
-        return -2
-    }
     var full = zeroed(line.Line)
     if !program_path(k, &full, path) { return -2 }
     let name = line.text(&full)
@@ -208,31 +204,29 @@ fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
     if !checked { problem(log, "Startup check failed. See :log for details.\n") }
     if !usb && !ps2 { problem(log, "No local keyboard detected. Use COM1 for input.\n") }
     styled(log, "Jihoop is ready.   Jihoox / JX64\n", fb.RUN)
-    styled(log, "  kernel.inspect(\"/hello\").entry", fb.VALUE)
-    note(log, "    See how a program starts\n")
+    styled(log, "  jihoox.fetch()", fb.VALUE)
+    note(log, "                    See system information\n")
     styled(log, "  let build = kernel.rebuild()", fb.VALUE)
     note(log, "      Rebuild Jihoox in the background\n")
     styled(log, "  build.wait()", fb.VALUE)
     note(log, "                      Compare it with this kernel\n\n")
-    write(log, "Type ")
-    styled(log, "p", fb.VALUE)
-    write(log, " then press Tab for ")
-    styled(log, "print", fb.VALUE)
-    write(log, ". Try Tab after ")
+    write(log, "Try Tab after ")
+    styled(log, "jihoox.", fb.VALUE)
+    write(log, ", ")
     styled(log, "kernel.", fb.VALUE)
     write(log, " or ")
     styled(log, "build.", fb.VALUE)
     write(log, " to explore.\n")
-    styled(log, if mounted { ":edit /work/main.jhp" } else { ":edit main.jhp" }, fb.RUN)
-    note(log, if mounted { "   Open a file     " } else { "         Open a file     " })
+    styled(log, if mounted { "jihoox.edit(\"/work/main.jhp\")" } else { "jihoox.edit(\"main.jhp\")" }, fb.RUN)
+    note(log, if mounted { "   Open a file   " } else { "         Open a file   " })
     styled(log, ":help", fb.RUN)
-    note(log, "   Examples and commands\n")
-    styled(log, ":find greet", fb.RUN)
-    note(log, "            Search files    ")
-    styled(log, ":open 1", fb.RUN)
-    note(log, "   Edit the first match\n")
+    note(log, "  Examples and shortcuts\n")
+    styled(log, "jihoox.find(\"/\", \"greet\")", fb.RUN)
+    note(log, "      Search files   ")
+    styled(log, "jihoox.open_result(1)", fb.RUN)
+    note(log, "  Edit a match\n")
     styled(log, "Ctrl+O", fb.RUN)
-    note(log, "                 Korean input    ")
+    note(log, "                         Korean input   ")
     styled(log, ":help ko", fb.RUN)
     note(log, "  한글 사용법\n\n")
     if mounted && fs.item(k.disk, "/inbox").directory {
@@ -243,7 +237,7 @@ fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
         if k.storage.state.recovered || (k.storage.mount != null && k.storage.mount.recovered) {
             styled(log, "Recovered a valid workspace snapshot.\n", fb.VALUE)
         }
-        styled(log, ":sync", fb.RUN)
+        styled(log, "jihoox.sync()", fb.RUN)
         note(log, " saves /work to disk. Other files stay in RAM. ")
     } else {
         if k.storage.mode != RamOnly { problem(log, "Workspace disk unavailable. Continuing in RAM.\n") }
@@ -251,7 +245,7 @@ fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
     }
     if acpi.available(&k.power) {
         note(log, "Use ")
-        styled(log, ":shutdown", fb.RUN)
+        styled(log, "jihoox.shutdown()", fb.RUN)
         note(log, " to power off.\n\n")
     } else { note(log, "ACPI power off unavailable.\n\n") }
     k.workspace = w

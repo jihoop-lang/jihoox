@@ -128,8 +128,17 @@ pub fn path_text(path: str) -> bool {
 
 pub struct Path { start: i64, directory: bool }
 
-pub fn path_context(code: str) -> Path {
+pub fn path_context(code: str) -> Path { paths(code, true, true) }
+
+fn sdk_path(name: str) -> bool {
+    name == "jem" || name == "edit" || name == "cat" || name == "list" || name == "find" ||
+        name == "grep" || name == "stat" || name == "check" || name == "copy" || name == "move" ||
+        name == "describe" || name == "debug" || name == "prove" || name == "background" || name == "remove"
+}
+
+pub fn paths(code: str, kernel: bool, sdk: bool) -> Path {
     var s = zeroed(Scan)
+    var native = false
     var progress = 0
     var dot = false
     var directory = false
@@ -139,10 +148,10 @@ pub fn path_context(code: str) -> Path {
         if progress == 4 && s.at == code.len && t[0] == 34 && path_text(t[1..]) {
             return Path { start: code.len - t.len + 1, directory }
         }
-        if t == "kernel" && !dot { progress = 1 }
+        if !dot && ((kernel && t == "kernel") || (sdk && t == "jihoox")) { native = t == "jihoox"; progress = 1 }
         else if progress == 1 && t == "." { progress = 2 }
-        else if progress == 2 && (takes_path(t) || t == "inspect") {
-            directory = t == "build" || t == "test"
+        else if progress == 2 && (takes_path(t) || t == "inspect" || (native && sdk_path(t))) {
+            directory = t == "build" || t == "test" || t == "list" || t == "find" || t == "grep"
             progress = 3
         }
         else if progress == 3 && t == "(" { progress = 4 }

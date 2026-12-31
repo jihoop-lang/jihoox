@@ -72,7 +72,7 @@ fn argument_choices(m: *Matches, cmd: Command) -> bool {
         return true
     }
     if cmd.name == ":help" {
-        choices(m, arg, ["code", "editor", "files", "jobs", "ko", "projects"])
+        choices(m, arg, ["api", "code", "editor", "files", "jobs", "ko", "projects"])
         return true
     }
     if pid_command(cmd.name) {
@@ -272,14 +272,14 @@ pub fn complete_with(mem: *Arena, library: str, s: *session.Session, l: *line.Li
     }
     let source = session.preview(s, part, &scope)
     let cursor = source.len - input.len + l.cursor
-    complete_source(files, mem, l, m, source, cursor, scope.kernel, list)
+    complete_source(files, mem, l, m, source, cursor, scope.kernel, scope.jihoox, list)
 }
 
 fn complete_source(files: *completion.Lookup, mem: *Arena, l: *line.Line, m: *Matches,
-    source: str, cursor: i64, kernel: bool, comptime list: fn(str, str, i64, [var]Entry) -> i64) {
+    source: str, cursor: i64, kernel: bool, sdk: bool, comptime list: fn(str, str, i64, [var]Entry) -> i64) {
     if cursor < 0 || cursor > source.len { return }
-    if kernel && (cursor == source.len || source[cursor] == 34) {
-        let path = bindings.path_context(source[..cursor])
+    if (kernel || sdk) && (cursor == source.len || source[cursor] == 34) {
+        let path = bindings.paths(source[..cursor], kernel, sdk)
         let at = path.start
         if at >= 0 && at <= cursor {
             extend(l, m, paths(mem, m, source[at..cursor], true, path.directory, list))

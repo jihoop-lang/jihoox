@@ -46,6 +46,13 @@ fn paired(name: str, arg: str) {
     else { jihoox.move(pair.source, pair.dest) }
 }
 
+fn identifier(arg: str) -> i64 {
+    match parse_int(str, arg) {
+        Ok(value) => value
+        Err(message) => -1
+    }
+}
+
 fn alias(w: *Workspace, name: str, arg: str) {
     if name == ":run" || name == ":bg" { invoke(w, arg, name == ":bg") }
     else if name == ":gui" && arg == "" { report_exit(jihoox.gui()) }
@@ -68,14 +75,14 @@ fn alias(w: *Workspace, name: str, arg: str) {
     else if name == ":edit" { jihoox.edit(arg) }
     else if name == ":mkdir" { jihoox.mkdir(arg) }
     else if name == ":rm" { jihoox.remove(arg) }
-    else if name == ":open" { jihoox.open_result(arg) }
+    else if name == ":open" { jihoox.open_result(identifier(arg)) }
     else if name == ":check" { jihoox.check(arg) }
     else if name == ":build" { jihoox.build(arg) }
     else if name == ":test" { jihoox.test(arg) }
-    else if name == ":fg" { jihoox.foreground(arg) }
-    else if name == ":kill" { jihoox.cancel(arg) }
-    else if name == ":wait" { jihoox.wait(arg) }
-    else if name == ":output" { jihoox.output(arg) }
+    else if name == ":fg" { jihoox.foreground(identifier(arg)) }
+    else if name == ":kill" { jihoox.cancel(identifier(arg)) }
+    else if name == ":wait" { jihoox.wait(identifier(arg)) }
+    else if name == ":output" { jihoox.output(identifier(arg)) }
     else if name == ":jobs" && arg != "" { problem("Use :jobs without arguments.\n") }
     else if arg != "" { problem("Unexpected argument. Try :help.\n") }
     else if name == ":jobs" { jihoox.jobs() }

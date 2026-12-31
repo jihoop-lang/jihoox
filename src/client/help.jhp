@@ -13,6 +13,7 @@ fn help(topic: str) {
   :help jobs       :bg     :jobs   :fg     :output :wait   :kill
 
   :help ko         한글 사용법     Ctrl+O Korean input
+  :help api        jihoox.fetch()    jihoox.info()    jihoox.gui()
   :fetch           System summary with logo. :fetch plain for text only
   :system   System details    :log   Boot messages    :clear   Clear screen
   :link            Read Ethernet status. Use :link up to negotiate.
@@ -44,7 +45,8 @@ fn help(topic: str) {
   :debug a.jhp -> app           디버그 정보와 함께 빌드    :where app -- main
   :prove a.jihoop -> proof      독립 검사기로 증명 확인
   :checked ko                   증명과 효과 검사    :quit   돌아오기
-  :fetch                        시스템 정보 요약  :fetch plain   글자만 보기
+  jihoox.fetch()                시스템 정보 요약     jihoox.info()  값 읽기
+  jihoox.gui_ko()               한글 데스크톱        jihoox.jem("a.jhp")  편집
   :link                         이더넷 상태 확인  :link up   자동 협상
   :gpu                          그래픽 장치와 가속 상태 확인
   :gpu on / :gpu off            스크롤과 화면 채우기 가속 켜기 / 끄기
@@ -56,6 +58,26 @@ fn help(topic: str) {
         note(`  nvme와 studio 모드에서는 :sync로 /work를 디스크에 저장하세요.
   :shutdown을 확인하면 작업이 중단되고 RAM에만 있던 파일은 사라집니다.
 `)
+    } else if topic == "api" {
+        console.styled("Jihoox API   /   Try these expressions\n\n", console.RUN)
+        print(`  jihoox.info().online            Read the active CPU count
+  jihoox.fetch()                  Show system information
+  jihoox.inspect("/hello").entry  Inspect a program without running it
+  jihoox.launch("/hello", ["Ada Lovelace"])
+  jihoox.run("/examples/system.jhp")
+  jihoox.list("/examples")
+  jihoox.grep("/examples", "println")
+  jihoox.open_result(1)           Open a match in the text editor
+  jihoox.disk()   jihoox.sync()   Check and save /work on a mounted volume
+  jihoox.gpu()    jihoox.network()
+  jihoox.shutdown()               Confirm before powering off
+
+  jihoox.has_desktop()            Check for the optional desktop
+  jihoox.gui()    jihoox.gui_ko() Start JWC with Jem and System info
+  jihoox.jem("/examples/greet.jhp")
+
+`)
+        note("  Use import jihoox in a file. Workspace control belongs to the prompt.\n")
     } else if topic == "code" {
         console.styled("Jihoop declarations and expressions\n\n", console.RUN)
         print("  let x = 6\n  fn twice(n) = n + n\n  twice(x)\n  :type twice(x)\n\n")

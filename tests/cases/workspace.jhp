@@ -528,7 +528,10 @@ pub fn test_job_completion(ctx: *Context) {
     var s = zeroed(session.Session)
     var m = zeroed(cmd.Matches)
     m.live[0] = "build"
-    for example in [["ker", "kernel"], ["kernel.ins", "kernel.inspect"], ["bui", "build"],
+    for example in [["jihoox.jem(\"/tw", "jihoox.jem(\"/two words.jhp"],
+        ["jihoox.edit(\"/li", "jihoox.edit(\"/lib"],
+        ["jihoox.grep(\"/li", "jihoox.grep(\"/lib/"],
+        ["ker", "kernel"], ["kernel.ins", "kernel.inspect"], ["bui", "build"],
         ["kernel.bu", "kernel.build"], ["kernel.te", "kernel.test"], ["kernel.la", "kernel.launch"],
         ["let app = kernel.build(\"/tw", "let app = kernel.build(\"/tw"],
         ["let app = kernel.build(\"/li", "let app = kernel.build(\"/lib/"],
