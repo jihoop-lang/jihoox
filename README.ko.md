@@ -17,6 +17,9 @@ Jihoox는 [모듈형 모놀리식 커널](docs/ko/kernel.md)을 사용합니다.
 최대 8개의 논리 CPU에서 사용자 스레드를 병렬로 실행할 수 있습니다.
 x86-64 인라인 어셈블리를 포함한 전체 시스템을 Jihoop으로 빌드합니다.
 
+[Jihoop 0.30.0 전환 안내](docs/ko/jihoop-0.30.md)에서 증명 검사,
+소스 위치 찾기, 반복 빌드와 측정 결과를 확인하세요.
+
 ## 워크스페이스에서 부팅하기
 
 x86-64 Linux 호스트에서 `jihoop`과 `jihoox` 저장소를 같은 디렉터리에
@@ -99,6 +102,7 @@ build.wait().code
 | --- | --- |
 | `:fetch` | Jihoox 로고 옆에 [시스템 정보](docs/ko/workspace.md#시스템-정보-보기)가 표시됩니다. 글자만 복사하려면 `:fetch plain`을 쓰세요. |
 | `:checked ko` | Jihoop 증명 세션을 따로 시작합니다. `:quit`으로 돌아오면 기존 선언이 그대로 남아 있습니다. |
+| `:prove /examples/jxinfo/tests/main.jihoop -> grant` | 게스트 안에서 [독립 검사기](docs/ko/workspace.md#증명-다시-검사하기)로 증명과 목표를 대조합니다. |
 | `:debug /examples/arguments.jhp -> app` | 빌드 후 `:where app -- main`으로 [소스 위치](docs/ko/jx.md#소스-위치-찾기)를 찾습니다. |
 | `:test /examples/jxinfo` | [JX64 서비스 상속](root/examples/jxinfo/tests/main.jihoop)에 관한 증명 두 개를 검사합니다. |
 | `:run /examples/parallel.jhp` | 작업 스레드 8개가 512바이트를 갱신합니다. CPU 마스크로 어느 CPU에서 실행했는지 확인합니다. |
@@ -142,6 +146,7 @@ jihoop test --offline -O3 pci/nvme nvme disk media/nvme interactive/nvme
 jihoop test --offline -O3 guest/compiler guest/smp
 jihoop test --offline -O0 guest/headless
 jihoop test --offline -O3 interactive/isolation interactive/shell
+jihoop test --offline -O3 interactive/checked interactive/frame_proof interactive/debug
 jihoop test --offline -O3 interactive/jobs interactive/project interactive/disk interactive/usb interactive/usb_serial
 ```
 

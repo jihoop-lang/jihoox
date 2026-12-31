@@ -17,6 +17,9 @@ your programs run as separate ring 3 processes. User threads can run on up
 to eight logical CPUs. Jihoop builds the entire system, including its
 inline x86-64 assembly.
 
+See the [Jihoop 0.30.0 upgrade notes](docs/jihoop-0.30.md) for guest proof
+checking, source positions, incremental builds and measurements.
+
 ## Boot from the workspace
 
 Use an x86-64 Linux host with adjacent `jihoop` and `jihoox` checkouts.
@@ -99,6 +102,7 @@ prints the comparison and returns `0` for a matching kernel. The
 | --- | --- |
 | `:fetch` | See the [system summary](docs/workspace.md#system-summary) beside the Jihoox logo. Use `:fetch plain` for a text-only copy. |
 | `:checked` | Start a separate Jihoop proof session. Use `:quit` to return with your original declarations intact. |
+| `:prove /examples/jxinfo/tests/main.jihoop -> grant` | [Replay both theorems](docs/workspace.md#replay-a-proof) with the standalone checker inside Jihoox. |
 | `:debug /examples/arguments.jhp -> app` | Build with [source positions](docs/jx.md#find-a-source-position), then try `:where app -- main`. |
 | `:test /examples/jxinfo` | Check two proofs about [JX64 service inheritance](root/examples/jxinfo/tests/main.jihoop). |
 | `:run /examples/parallel.jhp` | Eight workers update 512 bytes. The CPU mask shows where they ran. |
@@ -142,6 +146,7 @@ jihoop test --offline -O3 pci/nvme nvme disk media/nvme interactive/nvme
 jihoop test --offline -O3 guest/compiler guest/smp
 jihoop test --offline -O0 guest/headless
 jihoop test --offline -O3 interactive/isolation interactive/shell
+jihoop test --offline -O3 interactive/checked interactive/frame_proof interactive/debug
 jihoop test --offline -O3 interactive/jobs interactive/project interactive/disk interactive/usb interactive/usb_serial
 ```
 
