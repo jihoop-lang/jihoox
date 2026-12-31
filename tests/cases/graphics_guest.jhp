@@ -86,7 +86,8 @@ fn session(ctx: *Context, vm: *VM, headless: bool) -> bool {
                 "Click and scroll\njihoox> ") ||
             !step(ctx, vm, ":run /probe -- fault\r", "Exit status 134\njihoox> ") ||
             !pixels(ctx, vm, "fault.ppm", sample, false) ||
-            !step(ctx, vm, ":run /probe -- replace\r", "Hello from New program") ||
+            !step(ctx, vm, ":run /probe -- replace\r", "Exit status 42\njihoox> ") ||
+            !contains(vm.log, "Hello from New program") ||
             !pixels(ctx, vm, "replace.ppm", sample, false) ||
             !step(ctx, vm, ":run /src/examples/graphics.jhp\r", "Color picker ") ||
             !step(ctx, vm, "\x1b[C\x13", " RGB ") ||
