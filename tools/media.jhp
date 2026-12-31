@@ -8,6 +8,7 @@ import std.text { replace }
 import std.testing { expect_image }
 pub import "pack.jhp" { Mode, Interactive, Verify, Hardware, Studio, Nvme }
 import "pack.jhp" as pack
+import "compiler.jhp" as compiler
 import "../project.jhp" as config
 import "../src/fs/snapshot.jhp" as snap
 import "../src/fs/disk.jhp" as diskfs
@@ -26,13 +27,12 @@ pub fn toolchain_lib(ctx: *Context) -> str {
 // Keep the guest compiler next to the private staging directory so it
 // cannot accidentally become a third file on the boot volume. Installed
 // toolchains without source can supply a matching cross-build explicitly.
-fn compiler_image(ctx: *Context, esp: str) -> str {
+fn compiler_image(ctx: *Context, esp: str, inputs: str) -> str {
     let supplied = getenv(ctx, "JIHOOX_COMPILER")
     if supplied != "" { return supplied }
     let checkout = path.dir(ctx.mem, to_c(ctx.mem, toolchain_lib(ctx)))
-    let entry = str(from_c(path.join(ctx.mem, checkout, "compiler/main.jhp")))
-    let file = format(ctx.mem, f"{esp}.jihoop")
-    run(ctx, [ctx.compiler, "build", "--offline", "-O3", "--target", "jihoox", entry, "-o", file])
+    let file = format(ctx.mem, f"{esp}.jx")
+    compiler.build(ctx, str(from_c(checkout)), inputs, file);
     file
 }
 
@@ -41,8 +41,6 @@ pub fn prepare(ctx: *Context, esp: str, mode: Mode) {
 }
 
 pub fn prepare_from(ctx: *Context, esp: str, mode: Mode, inbox: str) {
-    let compiler = compiler_image(ctx, esp)
-    expect_image(compiler, "x86_64-jihoox")
     // Host edits during a build must not pair an EFI image with newer
     // source. Both the firmware compiler and the packer read these copies.
     let inputs = format(ctx.mem, f"{esp}.inputs")
@@ -50,6 +48,8 @@ pub fn prepare_from(ctx: *Context, esp: str, mode: Mode, inbox: str) {
     let lib = format(ctx.mem, f"{inputs}/lib")
     pack.snapshot(ctx, "src", source)
     pack.snapshot(ctx, toolchain_lib(ctx), lib)
+    let compiler = compiler_image(ctx, esp, inputs)
+    expect_image(compiler, "x86_64-jihoox")
     let dir = format(ctx.mem, f"{esp}/EFI/BOOT")
     let file = format(ctx.mem, f"{dir}/BOOTX64.EFI")
     let entry = config.project().entry

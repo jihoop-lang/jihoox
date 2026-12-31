@@ -10,6 +10,7 @@ import std.vec as vec
 import "../../src/fs/archive.jhp" as archive
 import "../../src/fs/disk.jhp" as disk
 import "../../tools/media.jhp" as media
+import "../../tools/compiler.jhp" as compiler
 import "../../tools/pack.jhp" as pack
 import "../../project.jhp" as config
 
@@ -22,6 +23,85 @@ fn fixture(ctx: *Context) {
     let guest = format(ctx.mem, f"{project}/test-guest")
     jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "-e", "fn main() {}", "-o", guest])
     set_env(ctx, "JIHOOX_COMPILER", guest)
+}
+
+// Small compiler fixture with one dependency in each snapshotted tree.
+fn cache_fixture(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "out")
+    for dir in ["compiler", "proof", "lib"] { mkdir(ctx, dir) }
+    write(ctx, "compiler/main.jhp", `import "../proof/check.jhp" { value }
+fn main() -> i64 = value()`)
+    write(ctx, "proof/check.jhp", `import "../lib/value.jhp" { answer }
+pub fn value() -> i64 = answer()`)
+    write(ctx, "lib/value.jhp", "pub fn answer() -> i64 = 41")
+    set_env(ctx, "JIHOOX_NO_CACHE", "")
+}
+
+fn build_cached(ctx: *Context, dest: str, hit: bool) -> str {
+    let dir = format(ctx.mem, f"out/{dest}")
+    let file = format(ctx.mem, f"{dir}/guest")
+    pack.snapshot(ctx, "lib", format(ctx.mem, f"{dir}/lib"))
+    expect_equal(compiler.build(ctx, ".", dir, file), hit)
+    expect_image(file, "jihoox")
+    read(ctx, file)
+}
+
+// The key ignores staging names and mtimes. Content changes in the
+// compiler, proof checker, target library and host binary invalidate it.
+pub fn test_cache(ctx: *Context) {
+    cache_fixture(ctx)
+    let first = build_cached(ctx, "dir 1", false)
+    replace_file(ctx, "lib/value.jhp", "pub fn answer() -> i64 = 41")
+    expect_equal(build_cached(ctx, "dir 2", true), first)
+    replace_file(ctx, "lib/value.jhp", "pub fn answer() -> i64 = 42")
+    let changed = build_cached(ctx, "dir 3", false)
+    expect(changed != first)
+    write(ctx, "proof/extra.jhp", "pub fn other() = 99")
+    expect_equal(build_cached(ctx, "dir 4", false), changed)
+    replace_file(ctx, "compiler/main.jhp", "fn main() -> i64 = 43")
+    let next = build_cached(ctx, "dir 5", false)
+    expect(next != changed)
+    write(ctx, "driver.jhp", `import std.task { context, jihoop }
+import std.arena { release }
+fn main(argc: i64, argv: **u8) {
+    let ctx = context(argc, argv)
+    defer release(ctx.mem)
+    jihoop(ctx, ctx.args)
+}`)
+    jihoop(ctx, ["build", "--offline", "driver.jhp", "-o", "driver"])
+    var delegate = *ctx
+    delegate.compiler = "./driver"
+    set_env(&delegate, "JIHOOP", ctx.compiler)
+    expect_equal(build_cached(&delegate, "dir 6", false), next)
+    expect_equal(build_cached(&delegate, "dir 7", true), next)
+}
+
+// A cache is optional. Detect damaged image bytes even with a valid
+// header, bypass a stale entry on request and never write through a link.
+pub fn test_cache_recovery(ctx: *Context) {
+    cache_fixture(ctx)
+    let path = "out/.guest-compiler"
+    write(ctx, path, "short")
+    let first = build_cached(ctx, "a", false)
+    let entry = read(ctx, path)
+    let bad = clone(u8, ctx.mem, entry)
+    if bad.len <= 104 { return expect(false) }
+    bad[bad.len - 1] = bad[bad.len - 1] ^ 1
+    replace_file(ctx, path, str(bad))
+    set_env(ctx, "JIHOOX_NO_CACHE", "1")
+    expect_equal(build_cached(ctx, "b", false), first)
+    expect_equal(read(ctx, path), str(bad))
+    set_env(ctx, "JIHOOX_NO_CACHE", "")
+    expect_equal(build_cached(ctx, "c", false), first)
+    expect_equal(read(ctx, path), entry)
+    expect_equal(build_cached(ctx, "d", true), first)
+    expect_equal(os_rename_new("out/.guest-compiler", "out/other"), 0)
+    expect_equal(os_symlink("other", "out/.guest-compiler"), 0)
+    expect_equal(build_cached(ctx, "e", false), first)
+    replace_file(ctx, "out/other", "keep")
+    expect_equal(build_cached(ctx, "f", false), first)
+    expect_equal(read(ctx, path), "keep")
 }
 
 // The host compiler is an ELF. A supplied guest must be a native JX64 image.

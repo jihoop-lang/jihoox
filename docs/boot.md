@@ -29,6 +29,32 @@ set `JIHOOX_COMPILER` to a compiler built for Jihoox. Use `JIHOOX_LIB`
 to override the guest library. Keep both toolchains at the same revision
 for a byte-identical kernel rebuild.
 
+## Rebuild after an edit
+
+The [builder](../tools/compiler.jhp) keeps one optimized guest compiler in
+`out/.guest-compiler`. Editing `src/` or `root/` leaves this compiler reusable.
+Every build still assembles the firmware, editor, shell and archive.
+The build stages the compiler, proof checker and library together.
+A SHA-256 key covers the host executable, cross-build options and sorted
+relative paths and contents in all three trees. Reuse requires both an
+intact image digest and a valid JX64 layout.
+
+The cache is a private local build output. Keep it in a trusted workspace.
+A missing, damaged or unwritable cache cannot block a fresh build. The
+builder ignores symbolic links at the cache filename and uses a single
+atomic rename to publish an update. `JIHOOX_COMPILER` bypasses the cache.
+
+To compile from source without reading or updating the cache, run
+
+```sh
+JIHOOX_NO_CACHE=1 jihoop build --offline -O3
+```
+
+To force a fresh cache on the next build, remove only `out/.guest-compiler`.
+Other files under `out/` can contain your saved workspace.
+`jihoop test --offline -O3 media/cache media/cache_recovery` checks
+invalidation, recovery and the bypass on a small compiler fixture.
+
 ## Try a boot
 
 Run from this checkout with a matching Jihoop compiler and library on the

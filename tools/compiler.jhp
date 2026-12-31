@@ -1,0 +1,93 @@
+// Host-only cache for the optimized JX64 compiler. Kernel and editor
+// sources are deliberately outside the key. They are rebuilt every time.
+import std.build { Context, files, getenv, run, set_env, try_replace_file, write }
+import std.arena { alloc_slice, arena, buffer, release }
+import std.file as file
+import std.sha256 { digest }
+import std.string { append, to_c, view }
+import libjihoop.jx as jx
+import libjihoop.platform { os_file_info, OS_REGULAR }
+import "pack.jhp" as pack
+
+const CACHE: str = "out/.guest-compiler"
+const LIMIT = 16777216
+const HASH = 32
+
+fn checksum(ctx: *Context, data: *u8, size: i64) -> str {
+    let sum = alloc_slice(u8, ctx.mem, HASH)
+    digest(sum.data, data, size)
+    str(sum)
+}
+
+fn fingerprint(ctx: *Context, path: str) -> str {
+    let data = file.read(ctx.mem, to_c(ctx.mem, path), LIMIT)
+    if data == null { return "" }
+    checksum(ctx, data.data, data.len)
+}
+
+// Length-independent framing uses a NUL after each relative filename
+// and a fixed-size digest. Private staging paths and mtimes never enter.
+fn key(ctx: *Context, inputs: str, host: str) -> str {
+    let manifest = buffer(ctx.mem)
+    append(manifest, "Jihoox guest compiler v1\0--offline -O3 --target jihoox compiler/main.jhp\0")
+    append(manifest, host)
+    let start = inputs.len + 1
+    for tree in ["compiler", "proof", "lib"] {
+        for path in files(ctx, format(ctx.mem, f"{inputs}/{tree}")) {
+            if start < 0 || start >= path.len { return "" }
+            let hash = fingerprint(ctx, path)
+            if hash.len != HASH { return "" }
+            append(manifest, path[start..])
+            append(manifest, "\0")
+            append(manifest, hash)
+        }
+    }
+    checksum(ctx, manifest.data, manifest.len)
+}
+
+// A single private file contains the key, the image digest and the image.
+// Validate a single read and give the packer its own copy in the stage.
+fn restore(ctx: *Context, id: str, output: str) -> bool {
+    let path = to_c(ctx.mem, CACHE)
+    let info = os_file_info(path, false)
+    if info.status != 0 || info.kind != OS_REGULAR { return false }
+    let cached = file.read(ctx.mem, path, LIMIT)
+    if cached == null { return false }
+    let bytes = str(view(cached))
+    if bytes.len <= HASH * 2 || bytes[..HASH] != id { return false }
+    let image = bytes[HASH * 2..]
+    if jx.inspect(image).entry == 0 ||
+        checksum(ctx, cached.data + HASH * 2, image.len) != bytes[HASH..HASH * 2] { return false }
+    write(ctx, output, image)
+    true
+}
+
+fn store(ctx: *Context, id: str, output: str) {
+    let image = file.read(ctx.mem, to_c(ctx.mem, output), LIMIT - HASH * 2)
+    if image == null || jx.inspect(view(image)).entry == 0 { return }
+    let entry = buffer(ctx.mem)
+    append(entry, id)
+    append(entry, checksum(ctx, image.data, image.len))
+    append(entry, view(image))
+    // A read-only or busy cache must never prevent a fresh build.
+    try_replace_file(ctx, CACHE, str(view(entry)));
+}
+
+// Use the very library snapshot packed into the guest. A caller-supplied
+// compiler bypasses this path entirely. Return true only for a cache hit.
+pub fn build(parent: *Context, checkout: str, inputs: str, output: str) -> bool {
+    var ctx = *parent
+    ctx.mem = arena()
+    defer release(ctx.mem)
+    for tree in ["compiler", "proof"] {
+        pack.snapshot(&ctx, format(ctx.mem, f"{checkout}/{tree}"), format(ctx.mem, f"{inputs}/{tree}"))
+    }
+    let host = if getenv(&ctx, "JIHOOX_NO_CACHE") == "" { fingerprint(&ctx, ctx.compiler) } else { "" }
+    let id = if host.len == HASH { key(&ctx, inputs, host) } else { "" }
+    if id.len == HASH && restore(&ctx, id, output) { return true }
+    set_env(&ctx, "JIHOOP_LIB", format(ctx.mem, f"{inputs}/lib"))
+    let entry = format(ctx.mem, f"{inputs}/compiler/main.jhp")
+    run(&ctx, [ctx.compiler, "build", "--offline", "-O3", "--target", "jihoox", entry, "-o", output])
+    if id.len == HASH && host == fingerprint(&ctx, ctx.compiler) { store(&ctx, id, output) }
+    false
+}
