@@ -64,6 +64,13 @@ fn workspace(ctx: *Context, vm: *VM) -> bool {
 fn session(ctx: *Context, vm: *VM, headless: bool) -> bool {
     if !step(ctx, vm, "", "jihoox> ") ||
         !step(ctx, vm, "jihoox.has_desktop()\r", "\ntrue\njihoox> ") { return false }
+    // One TUI session drives both the foreground cell screen and COM1.
+    // Switch from precomposed Hangul to Jamo and walk to the next glyph.
+    if !step(ctx, vm, "jihoox.run(\"/bin/gallery\")\r", "D55C") ||
+        !step(ctx, vm, "\t", "1112") ||
+        !step(ctx, vm, "\x1b[C", "AE00") ||
+        !step(ctx, vm, "l", "예문") ||
+        !step(ctx, vm, "q", "0\njihoox> ") { return false }
     if headless {
         if !step(ctx, vm, "jihoox.gui()\r", "JWC needs a foreground graphics display. -19\n3\njihoox> ") {
             return false

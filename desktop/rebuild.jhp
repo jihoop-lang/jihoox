@@ -25,7 +25,8 @@ fn main(argc: i64, argv: **u8) -> i64 {
     defer release(ctx.mem)
     let opt = task.read(ctx, "/boot/opt")
     if opt != "-O0" && opt != "-O3" { return 1 }
-    if !compare(ctx, "compass", opt, "console,clock,tasks") ||
+    if !compare(ctx, "gallery", opt, "console,clock") ||
+       !compare(ctx, "compass", opt, "console,clock,tasks") ||
        !compare(ctx, "info", opt, "console,files,clock,tasks") ||
        !compare(ctx, "jem", opt, "all") || !compare(ctx, "jwc", opt, "all") { return 2 }
     println("Desktop rebuild complete")

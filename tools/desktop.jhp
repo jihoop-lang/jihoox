@@ -48,8 +48,10 @@ pub fn library(ctx: *Context, lib: str) {
 
     let tui = checkout(ctx, "tui")
     let terminal = module_dir(ctx, lib, "tui")
-    selected(ctx, tui, terminal, ["LICENSE", "mod.jhp", "tui.jhp", "label.jihoop"])
-    pack.snapshot(ctx, format(a, f"{tui}/src"), format(a, f"{terminal}/src"))
+    selected(ctx, tui, terminal, ["LICENSE", "mod.jhp", "tui.jhp", "label.jihoop", "jihoox.jhp",
+        "src/cells.jhp", "src/console.jhp", "src/format.jhp", "src/input.jhp", "src/mark_data.jhp",
+        "src/events.jihoox.jhp", "src/screen.jhp", "src/session.jhp", "src/unicode.jhp",
+        "examples/jihoox.jhp", "examples/glyphs.jhp", "examples/glyph-view.jhp"])
 
     let gui = checkout(ctx, "gui")
     selected(ctx, gui, module_dir(ctx, lib, "gui"), ["cpu.jhp", "jihoox.jhp", "src/cpu-text.jhp",
@@ -91,12 +93,13 @@ pub fn install(parent: *Context, inputs: str, lib: str, root: str) {
         ["OFL.txt", "JihoopGori-Regular.ttf", "JihoopGori-Bold.ttf",
          "JihoopGoriMono-Regular.ttf", "JihoopGoriMono-Bold.ttf"])
     selected(&ctx, "desktop", format(ctx.mem, f"{root}/examples/desktop"),
-        ["jwc.jhp", "jem.jhp", "info.jhp", "compass.jhp", "rebuild.jhp"])
+        ["jwc.jhp", "jem.jhp", "info.jhp", "compass.jhp", "gallery.jhp", "rebuild.jhp"])
     mkdir(&ctx, format(ctx.mem, f"{root}/bin"))
     // JWC starts Jem, which can start the guest compiler. Child grants
     // must always be a subset of the parent's grants.
     program(&ctx, inputs, root, "jwc", "all", abi.SERVICES)
     program(&ctx, inputs, root, "jem", "all", abi.SERVICES)
+    program(&ctx, inputs, root, "gallery", "console,clock", abi.CONSOLE | abi.CLOCK)
     let panel = abi.CONSOLE | abi.CLOCK | abi.TASKS
     program(&ctx, inputs, root, "info", "console,files,clock,tasks", panel | abi.FILES)
     program(&ctx, inputs, root, "compass", "console,clock,tasks", panel)
