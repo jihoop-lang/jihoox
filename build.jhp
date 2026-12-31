@@ -11,6 +11,13 @@ pub fn build(ctx: *Context) {
     println("Ready in out/esp/EFI/BOOT")
 }
 
+// Cross-compile applications without preparing a kernel, compiler or disk.
+pub fn sdk(ctx: *Context) {
+    if ctx.args.len != 0 { fatal("use jihoop build sdk --offline") }
+    publish(ctx, "out", ["sdk"], [ctx.compiler, "tools/stage.jhp", "sdk", ctx.opt])
+    println("Ready in out/sdk/lib")
+}
+
 // Publish the project website separately from the boot media.
 pub fn site(ctx: *Context) {
     publish(ctx, "out", ["site"], [ctx.compiler, "site/build.jhp"])

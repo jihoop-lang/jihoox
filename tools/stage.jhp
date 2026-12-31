@@ -3,7 +3,7 @@
 import std.build { context, fresh_directory }
 import std.arena { release }
 import std.io { fatal }
-import "media.jhp" { prepare_from, disk, Hardware, Interactive, Studio, Nvme }
+import "media.jhp" { prepare_from, sdk, disk, Hardware, Interactive, Studio, Nvme }
 
 fn main(argc: i64, argv: **u8) {
     let ctx = context(argc, argv)
@@ -16,11 +16,12 @@ fn main(argc: i64, argv: **u8) {
     let inbox = if args.len == 4 { args[2] } else { "" }
     let workspace = target == "studio" || target == "nvme"
     if args.len == 4 && (!workspace || inbox == "") { fatal("expected a workspace inbox directory") }
-    if (target != "esp" && target != "image" && target != "hardware" && !workspace) ||
+    if (target != "esp" && target != "image" && target != "hardware" && target != "sdk" && !workspace) ||
         (opt != "-O0" && opt != "-O3") || !fresh_directory(ctx, "out", stage) {
-        fatal("expected esp, image, studio, nvme or hardware, an optimization level and a fresh output directory")
+        fatal("expected esp, image, sdk, studio, nvme or hardware, an optimization level and a fresh output directory")
     }
     ctx.opt = opt
+    if target == "sdk" { sdk(ctx, format(ctx.mem, f"{stage}/sdk/lib")); return }
     let volume = if target == "image" { "esp" } else { target }
     let esp = format(ctx.mem, f"{stage}/{volume}")
     let mode = if target == "hardware" { Hardware }

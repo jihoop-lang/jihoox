@@ -26,6 +26,13 @@ pub fn toolchain_lib(ctx: *Context) -> str {
     option(ctx, "JIHOOP_LIB", str(from_c(path.join(ctx.mem, base, "lib"))))
 }
 
+// A self-contained library root for JIHOOP_LIB on a development host.
+// Do not modify the installed compiler's library or require its sources.
+pub fn sdk(ctx: *Context, lib: str) {
+    pack.snapshot(ctx, option(ctx, "JIHOOX_LIB", toolchain_lib(ctx)), lib)
+    if !pack.install_sdk(ctx, "src", lib) { fatal("missing Jihoox SDK sources in src/sdk") }
+}
+
 // Keep the guest compiler next to the private staging directory so it
 // cannot accidentally become a third file on the boot volume. Installed
 // toolchains without source can supply a matching cross-build explicitly.
@@ -79,11 +86,18 @@ pub fn prepare_from(ctx: *Context, esp: str, mode: Mode, inbox: str) {
     pack.snapshot(ctx, "root", root)
     pack.snapshot(ctx, "src", source)
     pack.snapshot(ctx, toolchain_lib(ctx), lib)
-    let guest_lib = option(ctx, "JIHOOX_LIB", lib)
+    let override = getenv(ctx, "JIHOOX_LIB")
+    let guest_lib = if override == "" { lib } else { format(ctx.mem, f"{inputs}/guest-lib") }
+    if override != "" { pack.snapshot(ctx, override, guest_lib) }
     greeting(ctx, inputs, root, guest_lib)
     let guest = compiler_image(ctx, esp, inputs)
     expect_image(guest, "x86_64-jihoox")
     let checker = checker_image(ctx, esp, inputs)
+    // Neither the Jihoop compiler nor jproof imports the OS SDK. Install
+    // it after their cache lookups, using the same bytes as /src/sdk.
+    // Minimal kernel fixtures can omit the SDK directory.
+    pack.install_sdk(ctx, source, lib);
+    if guest_lib != lib { pack.install_sdk(ctx, source, guest_lib); }
     let dir = format(ctx.mem, f"{esp}/EFI/BOOT")
     let file = format(ctx.mem, f"{dir}/BOOTX64.EFI")
     let client = format(ctx.mem, f"{esp}.edit")
