@@ -53,7 +53,7 @@ jihoop build boot --offline -O3
 QEMU uses two virtual CPUs, 512 MiB and TCG by default. For a four-CPU
 serial session, run `jihoop build boot --offline -O3 -- -smp 4 -display none`.
 Add `-vga none` to boot without a framebuffer.
-To create a standalone 32 MiB FAT disk with mtools, run
+To build a standalone 32 MiB FAT16 disk entirely in Jihoop, run
 `jihoop build image --offline -O3`. This publishes `out/jihoox.img`.
 
 ## Save work between boots
@@ -154,7 +154,7 @@ jihoop test --offline -O3 interactive/jobs interactive/project interactive/disk 
 The guest tests require QEMU and OVMF. They exercise page reuse, timer
 preemption, threads, child processes, ring 3 fault recovery and the kernel
 rebuild. They cover one CPU with 256 MiB, two CPUs with graphics and four
-CPUs with the PIT disabled. The FAT disk tests also use mtools. For independent
+CPUs with the PIT disabled. For independent
 proof replay, build `jproof` with `jihoop -C ../jihoop build jproof --offline`
 and run `jihoop ci proofs --offline`. See the [proof scope](docs/memory.md)
 and the [job list](ci.jhp).

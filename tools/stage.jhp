@@ -1,5 +1,4 @@
-// Prepare both boot files before replacing any previous output. mformat
-// only sees a new image in a private directory on the host filesystem.
+// Build in a fresh private directory and publish only complete boot media.
 import std.build { context, fresh_directory }
 import std.arena { release }
 import std.io { fatal }

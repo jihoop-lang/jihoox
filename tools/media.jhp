@@ -4,6 +4,7 @@ import std.build { Context, arguments, getenv, mkdir, read, run, set_env, write 
 import libjihoop.jx as jx
 import libjihoop.jihoox as abi
 import std.io { fatal }
+import std.sha256
 import std.path as path
 import std.string { from_c, to_c }
 import std.text { replace }
@@ -11,6 +12,7 @@ import std.testing { expect_image }
 pub import "pack.jhp" { Mode, Interactive, Verify, Hardware, Studio, Nvme }
 import "pack.jhp" as pack
 import "desktop.jhp" as desktop
+import "fat.jhp" as fat
 import "compiler.jhp" as compiler
 import "../project.jhp" as config
 import "../src/fs/snapshot.jhp" as snap
@@ -123,11 +125,16 @@ fn drive(ctx: *Context, value: str) -> str { replace(ctx.mem, value, ",", ",,") 
 // Format a 32 MiB FAT volume. Its two files are the same ones exposed
 // by QEMU's directory-backed FAT device in the everyday boot target.
 pub fn disk(ctx: *Context, esp: str, dest: str) {
-    run(ctx, ["mformat", "-i", dest, "-C", "-T", "65536", "-h", "64", "-s", "32", "-v", "JIHOOX", "::"])
-    run(ctx, ["mmd", "-i", dest, "::/EFI", "::/EFI/BOOT"])
     let dir = format(ctx.mem, f"{esp}/EFI/BOOT")
-    run(ctx, ["mcopy", "-i", dest, format(ctx.mem, f"{dir}/BOOTX64.EFI"),
-            format(ctx.mem, f"{dir}/JIHOOX.FS"), "::/EFI/BOOT/"])
+    let efi = read(ctx, format(ctx.mem, f"{dir}/BOOTX64.EFI"))
+    let fs = read(ctx, format(ctx.mem, f"{dir}/JIHOOX.FS"))
+    let data = fat.volume(ctx.mem, efi, fs)
+    var bytes = zeroed([65]u8)
+    if !sha256.hex(&bytes, data.data, data.len) { fatal("invalid image size") }
+    let hash = str(bytes[..64])
+    let name = str(from_c(path.base(to_c(ctx.mem, dest))))
+    write(ctx, dest, str(data))
+    write(ctx, format(ctx.mem, f"{dest}.sha256"), format(ctx.mem, f"{hash}  {name}\n"))
 }
 
 pub type Devices = Ps2 | UsbKeyboard | UsbSerial

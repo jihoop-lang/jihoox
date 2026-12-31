@@ -115,7 +115,7 @@ jihoop test --offline -O3 pci hid xhci
 jihoop test --offline -O3 interactive/usb interactive/usb_serial
 ```
 
-두 번째 명령에는 QEMU, OVMF와 mtools가 필요합니다. 두 테스트 모두 i8042와
+두 번째 명령에는 QEMU와 OVMF가 필요합니다. 두 테스트 모두 i8042와
 PIT를 끄고 읽기 전용 USB 디스크에서 부팅합니다. 첫 테스트는 링의 끝에서
 처음으로 돌아온 뒤에도 키 입력을 확인합니다. 두 번째는 USB 마우스와 저장
 장치만 연결한 상태에서 COM1으로 입력합니다.

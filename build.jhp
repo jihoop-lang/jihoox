@@ -36,7 +36,7 @@ pub fn desktop(ctx: *Context) {
 // Build a standalone FAT image with the native desktop.
 pub fn desktop_image(ctx: *Context) {
     apps.fetch(ctx)
-    publish(ctx, "out", ["desktop", "jihoox-desktop.img"],
+    publish(ctx, "out", ["desktop", "jihoox-desktop.img", "jihoox-desktop.img.sha256"],
         [ctx.compiler, "tools/stage.jhp", "desktop_image", ctx.opt])
     println("Ready in out/jihoox-desktop.img")
 }
@@ -77,9 +77,9 @@ pub fn gpu(ctx: *Context) {
     run(ctx, cmd)
 }
 
-// Publish a standalone FAT disk only after mtools has copied both files.
+// Publish a reproducible FAT16 image with the same two boot files.
 pub fn image(ctx: *Context) {
-    publish(ctx, "out", ["esp", "jihoox.img"], [ctx.compiler, "tools/stage.jhp", "image", ctx.opt])
+    publish(ctx, "out", ["esp", "jihoox.img", "jihoox.img.sha256"], [ctx.compiler, "tools/stage.jhp", "image", ctx.opt])
     println("Ready in out/jihoox.img")
 }
 

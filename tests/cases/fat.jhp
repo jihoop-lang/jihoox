@@ -1,0 +1,74 @@
+// Decode the published geometry without using the writer's offsets.
+import std.arena { arena, release }
+import std.testing { expect, expect_equal }
+import "../../tools/fat.jhp" as fat
+import "../../src/fs/encoding.jhp" { get }
+
+fn short(image: str, pos: i64) -> i64 {
+    if pos < 0 || pos >= image.len || pos + 1 >= image.len { return -1 }
+    image[pos] as i64 | ((image[pos+1] as i64) << 8)
+}
+
+// Follow both directory entries, both FAT copies and a file that crosses
+// a cluster boundary. Padding never becomes part of a file's length.
+pub fn test_layout() {
+    let a = arena()
+    defer release(a)
+    var efi = zeroed([513]u8)
+    var fs = zeroed([512]u8)
+    efi[0] = 0x4d
+    efi[512] = 0xff
+    fs[511] = 0xab
+    let disk = str(fat.volume(a, str(efi[..]), str(fs[..])))
+    expect_equal(disk.len, 33554432)
+    expect_equal(short(disk, 510), 0xaa55)
+    let sector = short(disk, 11)
+    expect_equal(sector, 512)
+    expect_equal(get(disk, 32) * sector, disk.len)
+    expect_equal(short(disk, 14), 1)
+    let first = sector
+    let bytes = short(disk, 22) * sector
+    let second = first + bytes
+    let root = second + bytes
+    let data = root + short(disk, 17) * 32
+    if disk.len < 512 { return expect(false) }
+    expect_equal(disk[13], 1u8)
+    expect_equal(disk[16], 2u8)
+    if first < 0 || first >= second || second > disk.len || second < 0 || second >= root ||
+        root > disk.len { return expect(false) }
+    expect(disk[first..second] == disk[second..root])
+    expect_equal(get(disk, first), 0xfffffff8)
+    for id in [2, 3, 5, 6] { expect_equal(short(disk, first + id * 2), 65535) }
+    expect_equal(short(disk, first + 8), 5)
+    expect_equal(short(disk, first + 14), 0)
+    expect_equal(short(disk, root + 32 + 26), 2)
+    expect_equal(short(disk, data + 32 + 26), 0)
+    expect_equal(short(disk, data + 64 + 26), 3)
+    let boot = data + 512
+    expect_equal(short(disk, boot + 32 + 26), 2)
+    expect_equal(short(disk, boot + 64 + 26), 4)
+    expect_equal(get(disk, boot + 64 + 28), efi.len)
+    expect_equal(short(disk, boot + 96 + 26), 6)
+    expect_equal(get(disk, boot + 96 + 28), fs.len)
+    if data < 0 || data > disk.len - 2560 { return expect(false) }
+    let payload = disk[data..]
+    if payload.len < 2560 { return expect(false) }
+    expect_equal(str(payload[576..587]), "BOOTX64 EFI")
+    expect_equal(str(payload[608..619]), "JIHOOX  FS ")
+    expect(payload[1024..1537] == efi[..])
+    expect(payload[2048..2560] == fs[..])
+    expect_equal(payload[1537], 0u8)
+    expect(disk == str(fat.volume(a, str(efi[..]), str(fs[..]))))
+}
+
+// Each file rounds up independently, including a single trailing byte.
+pub fn test_capacity() {
+    let space = 64993 * 512
+    expect(fat.fits(space - 512, 512))
+    expect(!fat.fits(space - 511, 511))
+    expect(fat.fits(1, space - 512))
+    expect(!fat.fits(0, 1))
+    expect(!fat.fits(1, -1))
+    expect(!fat.fits(0x7fffffffffffffff, 1))
+    expect(!fat.fits(space, 1))
+}

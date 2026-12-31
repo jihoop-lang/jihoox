@@ -52,8 +52,8 @@ jihoop build boot --offline -O3
 
 기본 구성은 가상 CPU 2개, 메모리 512MiB, TCG입니다. CPU 4개로
 터미널에서 실행하려면 `jihoop build boot --offline -O3 -- -smp 4 -display none`을
-사용하세요. `-vga none`까지 추가하면 프레임버퍼 없이 부팅합니다. mtools가 있다면
-`jihoop build image --offline -O3`로 32MiB FAT 디스크 이미지
+사용하세요. `-vga none`까지 추가하면 프레임버퍼 없이 부팅합니다.
+`jihoop build image --offline -O3`로 Jihoop만 사용해 32MiB FAT16 디스크 이미지
 `out/jihoox.img`를 만들 수 있습니다.
 
 ## 다시 부팅해도 파일 유지하기
@@ -153,8 +153,8 @@ jihoop test --offline -O3 interactive/jobs interactive/project interactive/disk 
 
 게스트 테스트는 QEMU와 OVMF에서 페이지 재사용, 타이머 선점, 스레드,
 자식 프로세스, 링 3 예외 복구와 커널 재빌드를 검사합니다. 단일 CPU와 256MiB,
-CPU 2개와 그래픽 장치, PIT를 끈 CPU 4개 구성을 확인합니다. FAT 디스크
-테스트에는 mtools도 필요합니다. 증명을 독립적으로 확인하려면
+CPU 2개와 그래픽 장치, PIT를 끈 CPU 4개 구성을 확인합니다.
+증명을 독립적으로 확인하려면
 `jihoop -C ../jihoop build jproof --offline`으로 `jproof`를 빌드하고
 `jihoop ci proofs --offline`을 실행합니다. [증명 범위](docs/ko/memory.md)와
 [CI 작업 목록](ci.jhp)도 참고하세요.

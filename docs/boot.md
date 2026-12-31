@@ -19,7 +19,12 @@ the EFI image. By default the [packer](../tools/pack.jhp) reads those
 same copies, so an edit after compilation cannot change the source
 used by `:kernel`. The build replaces `out/esp` only after both boot files are ready.
 Put guest additions in `root/` so they survive a rebuild. The image
-target also prepares a 32 MiB FAT disk there before publication.
+target uses the [Jihoop FAT16 writer](../tools/fat.jhp) to create a 32 MiB
+UEFI disk and a SHA-256 checksum in the same staging directory. Fixed
+timestamps and allocation order make identical boot files produce the
+same disk on every rebuild. This step needs no external formatting tools.
+Run `(cd out && sha256sum -c jihoox.img.sha256)` to verify the result.
+The [desktop image](desktop.md) uses the same layout and kernel.
 
 By default the [build tools](../tools/media.jhp) cross-compile
 `compiler/main.jhp` and `proof/main.jhp` for `x86_64-jihoox` with `-O3`.

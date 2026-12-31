@@ -115,7 +115,7 @@ jihoop test --offline -O3 pci hid xhci
 jihoop test --offline -O3 interactive/usb interactive/usb_serial
 ```
 
-The second command requires QEMU, OVMF and mtools. Both tests boot a
+The second command requires QEMU and OVMF. Both tests boot a
 read-only USB disk without i8042 or PIT. The first drives the keyboard
 through a ring wrap. The second uses COM1 with only a USB mouse and
 storage device connected.

@@ -61,7 +61,7 @@ selection with `jihoop test --offline -O3 GROUP/CASE`. For example,
 
 For boot or syscall changes, run `jihoop test --offline -O3 guest/compiler`
 to check the guest rebuild. Guest and interactive cases need QEMU and OVMF.
-FAT disk cases also need mtools. Shut down interactive guests through the
+The host builds FAT16 disks with Jihoop. Shut down interactive guests through the
 confirmed `:shutdown` command. For user buffer proofs, run
 `jihoop test --offline memory_proof/user` with jproof.
 

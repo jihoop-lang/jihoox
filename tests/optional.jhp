@@ -3,7 +3,6 @@ pub import "cases/memory_proof.jhp" as memory_proof
 pub import "cases/guest.jhp" as guest
 pub import "cases/graphics_guest.jhp" as graphics_guest
 pub import "cases/session_guest.jhp" as session_guest
-// The standalone disk also needs mtools.
 pub import "cases/interactive.jhp" as interactive
 // Requires the optional locked native apps (jihoop -C desktop fetch --locked).
 pub import "cases/desktop.jhp" as desktop

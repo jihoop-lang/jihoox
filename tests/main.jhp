@@ -1,5 +1,6 @@
 // Host tests share the kernel's parsers and algorithms.
 pub import "cases/boot.jhp" as boot
+pub import "cases/fat.jhp" as fat
 pub import "cases/acpi.jhp" as acpi
 pub import "cases/smbios.jhp" as smbios
 pub import "cases/smp.jhp" as smp
