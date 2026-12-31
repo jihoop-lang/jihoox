@@ -28,6 +28,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     if !compare(ctx, "gallery", opt, "console,clock") ||
        !compare(ctx, "compass", opt, "console,clock,tasks") ||
        !compare(ctx, "info", opt, "console,files,clock,tasks") ||
+       !compare(ctx, "jsh", opt, "all") || !compare(ctx, "jterm", opt, "all") ||
        !compare(ctx, "jem", opt, "all") || !compare(ctx, "jwc", opt, "all") { return 2 }
     println("Desktop rebuild complete")
     0

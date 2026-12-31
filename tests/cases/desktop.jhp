@@ -28,7 +28,13 @@ fn paint(pixels: str, rgb: str, minimum: i64) -> bool {
 
 fn editor(pixels: str) -> bool { paint(pixels, "\x11\x18\x21", 20000) }
 fn both(pixels: str) -> bool { editor(pixels) && paint(pixels, "\x1a\x27\x32", 10000) }
-fn terminal(pixels: str) -> bool { !editor(pixels) && !paint(pixels, "\x1a\x27\x32", 10000) }
+fn jterm(pixels: str) -> bool {
+    paint(pixels, "\x19\x19\x18", 15000) && paint(pixels, "\x10\x11\x10", 2400) &&
+        paint(pixels, "\xf1\xef\xe8", 140)
+}
+fn text_screen(pixels: str) -> bool {
+    !editor(pixels) && !paint(pixels, "\x1a\x27\x32", 10000) && !jterm(pixels)
+}
 
 fn workspace(ctx: *Context, vm: *VM) -> bool {
     // The prompt has no raw command channel. Spaces stay inside one argument.
@@ -57,19 +63,40 @@ fn workspace(ctx: *Context, vm: *VM) -> bool {
         !step(ctx, vm, "\x07w", "JWC removed ") ||
         !step(ctx, vm, "\x07q", "\n0\njihoox> ") ||
         contains(vm.log, "JWC protocol error") ||
-        !observe(ctx, vm, "return to the text workspace", terminal) ||
+        !observe(ctx, vm, "return to the text workspace", text_screen) ||
         !step(ctx, vm, "jihoox.cat(\"/tmp/한 글.jhp\")\r", saved) { return false }
 
     // The same editor also owns the display directly without a parent.
     send(ctx, vm, "jihoox.jem_ko(\"/tmp/한 글.jhp\")\r") &&
         observe(ctx, vm, "foreground editor", editor) &&
         step(ctx, vm, "\x11", "\n0\njihoox> ") &&
-        observe(ctx, vm, "foreground editor released its pixels", terminal)
+        observe(ctx, vm, "foreground editor released its pixels", text_screen)
+}
+
+// The nested REPL saves an observable result before quitting. Its console
+// is private, so the presence of a process or a frame alone is insufficient.
+fn shells(ctx: *Context, vm: *VM) -> bool {
+    if !step(ctx, vm, "jihoox.gui_ko()\r", "JWC ready. Ctrl+G opens commands.") ||
+        !observe(ctx, vm, "Korean desktop", both) || !send(ctx, vm, "\x07\r") ||
+        !observe(ctx, vm, "Jterm under JWC", fn(p) => both(p) && jterm(p)) ||
+        !send(ctx, vm, "import jihoox.file as fs\rfs.save(\"/tmp/터미널\", false, \"\", \"Jihoop 42\")\r:quit\r") ||
+        !observe(ctx, vm, "nested REPL exited", fn(p) => both(p) && !jterm(p)) ||
+        !step(ctx, vm, "\x07qq", "\n0\njihoox> ") ||
+        !observe(ctx, vm, "desktop closed", text_screen) ||
+        !step(ctx, vm, "jihoox.cat(\"/tmp/터미널\")\r", "\nJihoop 42\njihoox> ") { return false }
+
+    // In direct display mode a custom child owns a separate console too.
+    send(ctx, vm, "jihoox.launch(\"/bin/jterm\", [\"--ko\", \"--no-hold\", \"--\", \"/bin/jsh\", \"--ko\"])\r") &&
+        observe(ctx, vm, "Jsh in direct Jterm", jterm) &&
+        step(ctx, vm, "n=6\rexit $((n * 7))\r", "\n42\njihoox> ") &&
+        observe(ctx, vm, "Jterm released display", text_screen)
 }
 
 fn session(ctx: *Context, vm: *VM, headless: bool) -> bool {
     if !step(ctx, vm, "", "jihoox> ") ||
         !step(ctx, vm, "jihoox.has_desktop()\r", "\ntrue\njihoox> ") { return false }
+    if !step(ctx, vm, "jihoox.launch(\"/bin/jsh\", [\"-c\", \"n=6; echo $((n * 7))\"])\r",
+            "\n42\n0\njihoox> ") { return false }
     // One TUI session drives both the foreground cell screen and COM1.
     // Switch from precomposed Hangul to Jamo and walk to the next glyph.
     if !step(ctx, vm, "jihoox.run(\"/bin/gallery\")\r", "D55C") ||
@@ -83,10 +110,7 @@ fn session(ctx: *Context, vm: *VM, headless: bool) -> bool {
         }
     } else {
         if !step(ctx, vm, "jihoox.run(\"/examples/desktop/rebuild.jhp\")\r", "Desktop rebuild complete\n0\njihoox> ") ||
-            !step(ctx, vm, "jihoox.gui_ko()\r", "JWC ready. Ctrl+G opens commands.") ||
-            !observe(ctx, vm, "Korean desktop", both) ||
-            !step(ctx, vm, "\x07qq", "\n0\njihoox> ") ||
-            !observe(ctx, vm, "desktop closed", terminal) ||
+            !shells(ctx, vm) ||
             !workspace(ctx, vm) ||
             !send(ctx, vm, "jihoox.run(\"/bin/compass\")\r") ||
             !observe(ctx, vm, "Canvas direct display", fn(p) => starts_with(p, "\x10\x1e\x2a")) ||

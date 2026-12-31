@@ -1,0 +1,3 @@
+import jterm.src.jihoox.main as app
+
+fn main(args: []str) -> i64 { app.run(args) }

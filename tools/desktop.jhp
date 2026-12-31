@@ -46,6 +46,16 @@ pub fn library(ctx: *Context, lib: str) {
     selected(ctx, canvas, module_dir(ctx, lib, "canvas"), ["LICENSE", "cpu.jhp", "jihoox.jhp",
         "pixels.jihoop", "src/coords.jhp", "src/region.jhp", "examples/jihoox.jhp"])
 
+    let compress = checkout(ctx, "compress")
+    let compression = module_dir(ctx, lib, "compress")
+    selected(ctx, compress, compression, ["mod.jhp", "prefix.jhp", "checksum.jihoop"])
+    pack.snapshot(ctx, format(a, f"{compress}/src"), format(a, f"{compression}/src"))
+
+    let image = checkout(ctx, "image")
+    let decoder = module_dir(ctx, lib, "image")
+    selected(ctx, image, decoder, ["mod.jhp", "qoi.jihoop"])
+    pack.snapshot(ctx, format(a, f"{image}/src"), format(a, f"{decoder}/src"))
+
     let tui = checkout(ctx, "tui")
     let terminal = module_dir(ctx, lib, "tui")
     selected(ctx, tui, terminal, ["LICENSE", "mod.jhp", "tui.jhp", "label.jihoop", "jihoox.jhp",
@@ -54,12 +64,25 @@ pub fn library(ctx: *Context, lib: str) {
         "examples/jihoox.jhp", "examples/glyphs.jhp", "examples/glyph-view.jhp"])
 
     let gui = checkout(ctx, "gui")
-    selected(ctx, gui, module_dir(ctx, lib, "gui"), ["cpu.jhp", "jihoox.jhp", "src/cpu-text.jhp",
+    selected(ctx, gui, module_dir(ctx, lib, "gui"), ["cpu.jhp", "jihoox.jhp", "design.jhp", "src/cpu-text.jhp",
         "font/mod.jhp", "font/atlas.jhp", "font/ligatures.jhp", "font/tables.jhp",
         "font/outline.jhp", "font/raster.jhp", "examples/jihoox_info.jhp", "examples/info-panel.jhp"])
 
     let jway = checkout(ctx, "jway")
     selected(ctx, jway, module_dir(ctx, lib, "jway"), ["LICENSE", "jihoox.jhp", "limits.jhp", "server/jihoox.jhp"])
+
+    let jsh = checkout(ctx, "jsh")
+    selected(ctx, jsh, module_dir(ctx, lib, "jsh"), ["LICENSE", "jihoox.jhp", "src/common.jhp",
+        "src/syntax.jhp", "src/env.jhp", "src/arithmetic.jhp", "src/foreground.jhp",
+        "src/prompt.jhp", "src/integer.jihoop"])
+
+    let jterm = checkout(ctx, "jterm")
+    let emulator = module_dir(ctx, lib, "jterm")
+    selected(ctx, jterm, emulator, ["LICENSE", "input.jihoop", "pixels.jihoop", "src/base64.jhp",
+        "src/grid.jhp", "src/grid_limits.jihoox.jhp", "src/display.jihoox.jhp", "src/keys.jhp",
+        "src/pictures.jhp", "src/reflow.jhp", "src/image_grid.jhp", "src/selection.jhp",
+        "src/transfer.jhp", "src/vt.jhp"])
+    pack.snapshot(ctx, format(a, f"{jterm}/src/jihoox"), format(a, f"{emulator}/src/jihoox"))
 
     let jem = checkout(ctx, "jem")
     let editor = module_dir(ctx, lib, "jem")
@@ -93,12 +116,15 @@ pub fn install(parent: *Context, inputs: str, lib: str, root: str) {
         ["OFL.txt", "JihoopGori-Regular.ttf", "JihoopGori-Bold.ttf",
          "JihoopGoriMono-Regular.ttf", "JihoopGoriMono-Bold.ttf"])
     selected(&ctx, "desktop", format(ctx.mem, f"{root}/examples/desktop"),
-        ["jwc.jhp", "jem.jhp", "info.jhp", "compass.jhp", "gallery.jhp", "rebuild.jhp"])
+        ["jwc.jhp", "jem.jhp", "jterm.jhp", "jsh.jhp",
+         "info.jhp", "compass.jhp", "gallery.jhp", "rebuild.jhp"])
     mkdir(&ctx, format(ctx.mem, f"{root}/bin"))
-    // JWC starts Jem, which can start the guest compiler. Child grants
-    // must always be a subset of the parent's grants.
+    // Jem, Jterm and Jsh can launch the guest compiler. Each child's
+    // grants must always be a subset of its parent's grants.
     program(&ctx, inputs, root, "jwc", "all", abi.SERVICES)
     program(&ctx, inputs, root, "jem", "all", abi.SERVICES)
+    program(&ctx, inputs, root, "jterm", "all", abi.SERVICES)
+    program(&ctx, inputs, root, "jsh", "all", abi.SERVICES)
     program(&ctx, inputs, root, "gallery", "console,clock", abi.CONSOLE | abi.CLOCK)
     let panel = abi.CONSOLE | abi.CLOCK | abi.TASKS
     program(&ctx, inputs, root, "info", "console,files,clock,tasks", panel | abi.FILES)
