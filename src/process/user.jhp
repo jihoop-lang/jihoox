@@ -15,6 +15,7 @@ import "../kernel/tty.jhp" as tty
 import "../drivers/framebuffer.jhp" as fb
 import "../drivers/keys.jhp" as keys
 import "loader.jhp" as loader
+import "link.jhp" as link
 import "request.jhp" as request
 
 pub struct Process {
@@ -23,6 +24,7 @@ pub struct Process {
     services: i64
     workspace: bool
     parent: i64
+    parent_link: link.Pair
     group: i64
     threads: i64
     last_cpu: i64

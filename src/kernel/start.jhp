@@ -6,6 +6,8 @@ import libjihoop.jihoox as jx
 import libjihoop.jx as image
 import "../process/inspect.jhp" { describe }
 import "../process/compat.jhp" as compat
+import "../process/link.jhp" as links
+import "../sdk/link_abi.jhp" as link_api
 import "../process/services.jhp" as services
 import "../process/request.jhp" as request
 import "../api/screen.jhp" as screen_api

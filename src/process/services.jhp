@@ -2,6 +2,7 @@ import libjihoop.jihoox as jx
 import "../api/shell.jhp" as shell
 import "../sdk/inventory.jhp" as machine
 import "../api/replace.jhp" as replace
+import "../sdk/link_abi.jhp" as link
 import "../api/catalog.jhp" as catalog
 import "../api/screen.jhp" as screen
 import "../api/console.jhp" as transcript
@@ -28,7 +29,7 @@ pub fn required(nr: i64, console: bool, timeout: i64) -> i64 {
         return if timeout > 0 { jx.THREADS | jx.CLOCK } else { jx.THREADS }
     }
     if nr == jx.NR_SPAWN || nr == jx.NR_REPLACE { return jx.FILES | jx.TASKS }
-    if nr == jx.NR_CANCEL { return jx.TASKS }
+    if nr == jx.NR_CANCEL || nr == link.NR_LINK { return jx.TASKS }
     if nr == jx.NR_WAIT {
         return if timeout > 0 { jx.TASKS | jx.CLOCK } else { jx.TASKS }
     }

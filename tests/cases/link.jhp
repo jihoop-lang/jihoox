@@ -1,0 +1,177 @@
+import std.testing { expect, expect_equal }
+import libjihoop.jihoox as jx
+import libjihoop.platform { os_map, os_unmap }
+import libjihoop.uefi as efi
+import "../../src/boot/info.jhp" { BootInfo }
+import "../../src/memory/physical.jhp" as phys
+import "../../src/process/link.jhp" as link
+import "../../src/process/request.jhp" { Memory }
+import "../../src/process/services.jhp" as services
+import "../../src/sdk/link_abi.jhp" as abi
+
+// The descriptor is readable, while its payload can end at a hole or
+// cross from writable to read-only memory.
+struct Caller {
+    view: abi.View
+    writable: i64
+    bytes: [abi.LIMIT]u8
+}
+
+fn access(context: *u8, address: i64, n: i64, writing: bool) -> bool {
+    let c = context as *Caller
+    if address == &c.view as i64 { return !writing && n == size_of(abi.View) }
+    let first = &c.bytes[0] as i64
+    let limit = if writing { c.writable } else { c.bytes.len }
+    address >= first && n > 0 && address <= first + limit - n
+}
+
+struct Session {
+    caller: Caller
+    pair: link.Pair
+    pages: phys.Allocator
+}
+
+fn init(s: *Session, memory: i64, pages: i64) {
+    var region = zeroed(efi.MemoryDescriptor)
+    region.kind = efi.CONVENTIONAL_MEMORY
+    region.physical_start = memory as u64
+    region.pages = pages as u64
+    var info = zeroed(BootInfo)
+    info.map = &region as *u8
+    info.stride = size_of(efi.MemoryDescriptor) as u64
+    info.bytes = info.stride
+    info.version = 1
+    expect(phys.init_range(&s.pages, &info, memory, memory + pages * phys.PAGE_SIZE))
+    s.caller.view.address = &s.caller.bytes[0] as i64
+    s.caller.writable = abi.LIMIT
+}
+
+fn call(s: *Session, parent: bool, stopped: bool, op: i64, address: i64) -> i64 {
+    let mem = Memory { context: &s.caller as *u8, access: access }
+    link.call(&s.pages, &s.pair, mem, parent, stopped, op, address)
+}
+
+fn packet(s: *Session, parent: bool, op: i64, n: i64) -> i64 {
+    s.caller.view.len = n
+    call(s, parent, false, op, &s.caller.view as i64)
+}
+
+// Require an invitation, bound each direction independently and preserve the caller's bytes.
+pub fn test_duplex() {
+    expect_equal(services.required(abi.NR_LINK, false, 0), jx.TASKS)
+    let memory = os_map(40 * phys.PAGE_SIZE)
+    expect(memory > 0)
+    defer os_unmap(memory as *u8, 40 * phys.PAGE_SIZE)
+    var s = zeroed(Session)
+    init(&s, memory, 40)
+    expect_equal(call(&s, false, false, abi.PENDING, 0), abi.AGAIN)
+    expect_equal(packet(&s, false, abi.RECEIVE, 1), abi.AGAIN)
+    expect_equal(packet(&s, false, abi.SEND, 1), abi.DENIED)
+    expect_equal(s.pages.available, s.pages.total)
+    s.caller.bytes[0] = 27
+    expect_equal(packet(&s, true, abi.SEND, 1), 1)
+    expect_equal(s.pages.available, s.pages.total - 1)
+    s.caller.bytes[0] = 51
+    expect_equal(packet(&s, true, abi.SEND, 1), abi.AGAIN)
+    expect_equal(packet(&s, false, abi.SEND, 2), 2)
+    expect_equal(packet(&s, false, abi.SEND, 2), abi.AGAIN)
+    expect_equal(call(&s, false, false, abi.PENDING, 0), 1)
+    expect_equal(call(&s, true, false, abi.PENDING, 0), 2)
+    expect_equal(packet(&s, false, abi.RECEIVE, 1), 1)
+    expect_equal(s.caller.bytes[0], 27 as u8)
+    expect_equal(packet(&s, true, abi.RECEIVE, 1), abi.SIZE)
+    expect_equal(s.caller.bytes[0], 27 as u8)
+    expect_equal(packet(&s, true, abi.RECEIVE, 2), 2)
+    expect_equal(s.caller.bytes[0], 51 as u8)
+    expect_equal(packet(&s, true, abi.RECEIVE, 2), abi.AGAIN)
+    expect(link.close(&s.pages, &s.pair, false))
+    expect_equal(s.pages.available, s.pages.total)
+}
+
+// Reject inaccessible descriptors, invalid lengths and partly writable targets without a partial copy.
+pub fn test_ranges() {
+    let memory = os_map(40 * phys.PAGE_SIZE)
+    expect(memory > 0)
+    defer os_unmap(memory as *u8, 40 * phys.PAGE_SIZE)
+    var s = zeroed(Session)
+    init(&s, memory, 40)
+    let c = &s.caller
+    let first = c.view.address
+    expect_equal(call(&s, true, false, -1, 0), -22)
+    expect_equal(call(&s, true, false, abi.PENDING, 1), -22)
+    for address in [0, -1, first + 1, first + abi.LIMIT - 8, 0x7ffffffffffffff8] {
+        expect_equal(call(&s, true, false, abi.SEND, address), -14)
+    }
+    for address in [0, -1, first - 1, first + 1, 0x7fffffffffffffff] {
+        c.view.address = address
+        expect_equal(packet(&s, true, abi.SEND, abi.LIMIT), -14)
+    }
+    c.view.address = first
+    for n in [0, -1] { expect_equal(packet(&s, true, abi.SEND, n), -22) }
+    for n in [abi.LIMIT + 1, 0x7fffffffffffffff] {
+        expect_equal(packet(&s, true, abi.SEND, n), abi.SIZE)
+    }
+    expect_equal(packet(&s, false, abi.SEND, 1), abi.DENIED)
+    expect_equal(s.pages.available, s.pages.total)
+    c.bytes[0] = 19
+    c.bytes[abi.LIMIT - 1] = 22
+    expect_equal(packet(&s, true, abi.SEND, abi.LIMIT), abi.LIMIT)
+    c.bytes[0] = 0
+    c.bytes[abi.LIMIT - 1] = 0
+    c.writable -= 1
+    expect_equal(packet(&s, false, abi.RECEIVE, abi.LIMIT), -14)
+    expect_equal(c.bytes[0], 0 as u8)
+    expect_equal(call(&s, false, false, abi.PENDING, 0), abi.LIMIT)
+    c.writable += 1
+    expect_equal(packet(&s, false, abi.RECEIVE, abi.LIMIT), abi.LIMIT)
+    expect_equal(c.bytes[0], 19 as u8)
+    expect_equal(c.bytes[abi.LIMIT - 1], 22 as u8)
+    expect(link.close(&s.pages, &s.pair, false))
+    expect_equal(s.pages.available, s.pages.total)
+}
+
+// An exit keeps a single reply until read or wait. Replacement also revokes the invitation.
+pub fn test_close() {
+    let memory = os_map(40 * phys.PAGE_SIZE)
+    expect(memory > 0)
+    defer os_unmap(memory as *u8, 40 * phys.PAGE_SIZE)
+    var s = zeroed(Session)
+    init(&s, memory, 40)
+    for mode in 0..3 {
+        expect_equal(packet(&s, false, abi.SEND, 1), abi.DENIED)
+        expect_equal(packet(&s, true, abi.SEND, 2), 2)
+        expect_equal(packet(&s, false, abi.SEND, abi.LIMIT), abi.LIMIT)
+        expect(link.close(&s.pages, &s.pair, mode != 0))
+        if mode != 0 {
+            expect_equal(s.pages.available, s.pages.total - abi.LIMIT / phys.PAGE_SIZE)
+            expect_equal(call(&s, true, true, abi.SEND, 0), abi.GONE)
+            expect_equal(call(&s, true, true, abi.PENDING, 0), abi.LIMIT)
+            if mode == 2 {
+                expect_equal(call(&s, true, true, abi.RECEIVE, &s.caller.view as i64), abi.LIMIT)
+                expect_equal(call(&s, true, true, abi.RECEIVE, &s.caller.view as i64), abi.GONE)
+                expect_equal(s.pages.available, s.pages.total)
+            }
+            expect(link.close(&s.pages, &s.pair, false))
+        }
+        expect_equal(call(&s, true, false, abi.PENDING, 0), abi.AGAIN)
+        expect_equal(s.pages.available, s.pages.total)
+    }
+}
+
+// An allocation failure cannot unlock a child, consume a packet or leave a partial send.
+pub fn test_exhaustion() {
+    let memory = os_map(4 * phys.PAGE_SIZE)
+    expect(memory > 0)
+    defer os_unmap(memory as *u8, 4 * phys.PAGE_SIZE)
+    var s = zeroed(Session)
+    init(&s, memory, 4)
+    expect_equal(packet(&s, true, abi.SEND, abi.LIMIT), -12)
+    expect_equal(packet(&s, false, abi.SEND, 1), abi.DENIED)
+    expect_equal(packet(&s, true, abi.SEND, 1), 1)
+    expect_equal(packet(&s, false, abi.SEND, abi.LIMIT), -12)
+    expect_equal(packet(&s, false, abi.RECEIVE, 1), 1)
+    expect_equal(packet(&s, true, abi.SEND, abi.LIMIT), -12)
+    expect_equal(packet(&s, false, abi.SEND, 1), 1)
+    expect(link.close(&s.pages, &s.pair, false))
+    expect_equal(s.pages.available, s.pages.total)
+}
