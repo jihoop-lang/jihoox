@@ -146,12 +146,12 @@ Core가 같은 결과를 내는지 확인합니다.
 네 개를 검사한 뒤 프레임 할당기의 검증 조건과 최적화 전
 UEFI Core를 내보내 대조하세요. 출력 파일은 모두 새 경로에 만드세요.
 
-```text
-:prove /src/fs/words.jihoop -> words
-:prove /src/memory/frames.jhp -> frames
-:run /bin/jihoop -- check --offline --lib --target uefi -O0 --vc-proof /frames.jvc /src/memory/frames.jhp
-:run /bin/jihoop -- check --offline --lib --target uefi -O0 --vc-core /frames.jvir /src/memory/frames.jhp
-:run /bin/jproof -- /frames.jvc /frames.jvir
+```jihoop
+jihoox.prove("/src/fs/words.jihoop", "/words")
+jihoox.prove("/src/memory/frames.jhp", "/frames")
+jihoox.launch("/bin/jihoop", ["check", "--offline", "--lib", "--target", "uefi", "-O0", "--vc-proof", "/frames.jvc", "/src/memory/frames.jhp"])
+jihoox.launch("/bin/jihoop", ["check", "--offline", "--lib", "--target", "uefi", "-O0", "--vc-core", "/frames.jvir", "/src/memory/frames.jhp"])
+jihoox.launch("/bin/jproof", ["/frames.jvc", "/frames.jvir"])
 ```
 
 `matched expected cubical goals`와 `matched expected Core`가 출력되는지

@@ -11,17 +11,17 @@ the same version 1 header and service bits.
 Run the [offline build](../README.md#boot-from-the-workspace), boot Jihoox,
 then enter these commands at `jihoox>`.
 
-```text
-:run /examples/jobs.jihoop
-:test /examples/jxinfo
-:prove /examples/jxinfo/tests/main.jihoop -> grant
-:prove /src/fs/words.jihoop -> words
-:debug /examples/welcome.jihoop -> welcome
-:where welcome
+```jihoop
+jihoox.run("/examples/jobs.jihoop")
+jihoox.test("/examples/jxinfo")
+jihoox.prove("/examples/jxinfo/tests/main.jihoop", "/grant")
+jihoox.prove("/src/fs/words.jihoop", "/words")
+jihoox.debug("/examples/welcome.jihoop", "/welcome")
+jihoox.locate("/welcome", "main").line
 ```
 
 - The builder checks the proof in [the greeting](../root/examples/welcome.jihoop)
-  when preparing the media. Use `:hello` to rebuild it inside Jihoox.
+  when preparing the media. Use `jihoox.hello()` to rebuild it inside Jihoox.
   [The jobs example](../root/examples/jobs.jihoop) reads its actual grant,
   checks a child image, captures its output and exit status, and verifies
   that the monotonic clock advances.
@@ -32,15 +32,16 @@ then enter these commands at `jihoox>`.
 - Use `std.checked.jihoox` to inspect requested and live grants as optional
   values. `canLaunch` requires files and tasks in the parent and checks that
   the child requests a subset. The kernel checks the grant again at launch.
-- `:checked ko` or `:checked` starts a separate proof session. `:quit` returns
-  to your declarations. In `:edit`, use **Tab**, **Ctrl+K** and **Ctrl+R**
+- `jihoox.checked_ko()` or `jihoox.checked()` starts a separate proof session. `:quit` returns
+  to your declarations. In `jihoox.edit`, use **Tab**, **Ctrl+K** and **Ctrl+R**
   to complete, check and run either file type.
-- [`:prove`](workspace.md#replay-a-proof) exports a certificate and goals,
+- [`jihoox.prove`](workspace.md#replay-a-proof) exports a certificate and goals,
   then runs `/bin/jproof` with only console and file access. Review and
   retain independent goals when the expected statement matters. Try
   [the frame allocator](memory.md#replay-inside-jihoox) for a kernel example.
-- [`:where`](jx.md#find-a-source-position) gives a copyable `:edit` command
-  for the original file, line and column. Use a function name or a fault RIP.
+- [`jihoox.locate`](jx.md#find-a-source-position) returns the source path,
+  line and column for a function name or a fault RIP. The last expression
+  above returns `5`. Open that line with `jihoox.edit("/examples/welcome.jihoop:5:5")`.
   Keep the image and source from the same build.
 
 ## Build and runtime measurements

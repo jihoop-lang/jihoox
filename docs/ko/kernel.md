@@ -129,8 +129,8 @@ PCI ID가 `10ec:8125`, 리비전이 `05`인 타입 0 이더넷 장치가 대상�
 [Linux r8169](https://github.com/torvalds/linux/blob/master/drivers/net/ethernet/realtek/r8169_main.c)를
 따릅니다. 백업 주소가 유효하지 않으면 오프셋 0에서 현재 주소를 읽습니다.
 
-부팅 시점과 `jihoox.network()`, `:system`을 실행할 때마다 오프셋 `0x6c`에서
-16비트 PHY 상태를 한 번 읽습니다. `:log`는 장치에 접근하지 않고 부팅 당시
+부팅 시점과 `jihoox.network()`, `jihoox.system()`을 실행할 때마다 오프셋 `0x6c`에서
+16비트 PHY 상태를 한 번 읽습니다. `jihoox.log()`는 장치에 접근하지 않고 부팅 당시
 기록을 보여 줍니다. [레지스터 해석 코드](../../src/drivers/rtl8125/registers.jhp)는
 [OpenBSD rge의 비트 정의](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_rgereg.h)를
 따릅니다. 속도 비트가 남아 있어도 링크 비트가 꺼져 있으면 `link down`으로 표시합니다.
@@ -191,7 +191,7 @@ CR0 쓰기 보호와 실행 금지 비트를 사용합니다.
 호스트에서 `jihoop build --offline --target jihoox program.jhp -o program`으로
 빌드할 수 있습니다. 게스트 컴파일러의 기본 대상은 `x86_64-jihoox`입니다.
 [JX64 문서](jx.md)에 실행 형식과 서비스 목록, 시작 시 전달하는 `Launch`
-레코드가 나옵니다. 프롬프트에서 `:inspect /hello`로 프로그램이 사용하는
+레코드가 나옵니다. 프롬프트에서 `jihoox.describe("/hello")`로 프로그램이 사용하는
 인터페이스를 볼 수 있습니다.
 
 [시스템 호출 처리기](../../src/kernel/syscalls.jhp)는 RAX에서 연산 번호를,
@@ -236,7 +236,8 @@ RDI, RSI, RDX, R10, R8, R9에서 인자를 읽습니다. JX64 연산 번호는
 ## 안전한 종료
 
 셸과 `recovery>`는 같은 [종료 코드](../../src/kernel/shutdown.jhp)를 사용합니다.
-`/work`를 저장하려면 먼저 `:sync`를 실행하세요. 확인 질문이 뜰 때 디스크와
+먼저 `/work`를 저장하세요. 셸에서는 `jihoox.sync()`를, `recovery>`에서는
+`:sync`를 입력합니다. 확인 질문이 뜰 때 디스크와
 일치하던 `/work`를 작업이 그사이에 변경하면 종료를 취소합니다. Enter만
 누르거나 Esc를 누른 경우와 ACPI 준비에 실패한 경우에도 작업은 계속 실행됩니다.
 
@@ -288,8 +289,8 @@ FAT 디스크 테스트는 PS/2와 USB 키보드로 입력 편집, 컴파일 오
 모든 대화형 테스트는 `:shutdown`을 확인한 후 ACPI로 QEMU가
 종료될 때까지 기다립니다.
 
-`:kernel` 결과에는 빌드 중 시스템 호출 횟수, 처음 접근할 때 할당한 누적
+`jihoox.kernel_check()` 결과에는 빌드 중 시스템 호출 횟수, 처음 접근할 때 할당한 누적
 페이지 수, 동시에 사용한 사용자 코드와 데이터의 최대 크기(KiB), 입력
 스레드의 폴링 횟수가 표시됩니다. 해제된 페이지도 누적값에 포함되므로
-최대 동시 사용량보다 클 수 있습니다. 현재 물리 메모리 상태는 `:system`으로
+최대 동시 사용량보다 클 수 있습니다. 현재 물리 메모리 상태는 `jihoox.system()`으로
 확인합니다.

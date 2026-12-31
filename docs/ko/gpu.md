@@ -2,7 +2,7 @@
 
 [English](../gpu.md) · [작업 공간](workspace.md) · [프레임버퍼](framebuffer.md) · [USB 부팅](usb.md)
 
-Jihoox는 CPU로 콘솔을 그리며 부팅합니다. `:gpu`나 `:system`을 실행하면
+Jihoox는 CPU로 콘솔을 그리며 부팅합니다. `jihoox.gpu()`나 `jihoox.system()`을 실행하면
 현재 콘솔 드라이버, PCI 그래픽 장치와 검증에 성공한 횟수가 나옵니다.
 GPU에 보낼 명령, 주소, 크기와 색은 커널이 정합니다.
 
@@ -10,19 +10,19 @@ GPU에 보낼 명령, 주소, 크기와 색은 커널이 정합니다.
 
 [QEMU VirGL](#linux에서-virgl-사용하기) 또는
 [RX 9060 XT 실험용 드라이버](#rx-9060-xt-직접-제어-실험하기)를 사용합니다.
-실기에서는 작업을 먼저 저장하고 `:gpu probe`를 실행해
+실기에서는 작업을 먼저 저장하고 `jihoox.gpu_probe()`를 실행해
 `LSDMA probe ready`가 나오는지 확인하세요.
 
 ```text
-:gpu on
-:clear
+jihoox.gpu_scroll(true)
+jihoox.clear()
 :help ko
 :help
-:gpu
-:gpu off
+jihoox.gpu()
+jihoox.gpu_scroll(false)
 ```
 
-`:gpu on`은 채우기와 복사 검증을 통과해야 가속을 켭니다. 실기에서는 켤
+`jihoox.gpu_scroll(true)`은 채우기와 복사 검증을 통과해야 가속을 켭니다. 실기에서는 켤
 때마다 검사하고 VirGL에서는 통과한 기록이 없을 때 검사합니다.
 `Console   LSDMA 7.0` 또는 `Console   VirGL`이 나오면 GPU가 제목 표시줄의
 배경을 채우고, 본문 화면을 지우고, 출력이 늘어날 때 기존 줄을 위로 옮깁니다.
@@ -32,15 +32,17 @@ GPU에 보낼 명령, 주소, 크기와 색은 커널이 정합니다.
 `GPU fills`는 스크롤로 드러난 영역까지 포함해 GPU가 채우기를 마친 횟수입니다.
 이 중 기존 줄을 복사한 횟수가 `scrolls`입니다. 여러 줄은 한 번에 옮길
 수 있고 화면 전체가 바뀌면 채우기만 합니다. 횟수는 재부팅할 때까지 누적됩니다.
-`:gpu off`를 실행해도 화면과 이전 출력은 유지됩니다. 프레임버퍼가 없으면
+`jihoox.gpu_scroll(false)`를 실행해도 화면과 이전 출력은 유지됩니다. 프레임버퍼가 없으면
 진단만 사용할 수 있습니다. 화면 구성이 맞지 않거나 처음 검사에 실패하면
 가속이 켜지지 않습니다.
 
 ## 채우기와 복사 검증하기
 
-VirGL이나 실험용 직접 제어 드라이버는 `:gpu test`로,
+VirGL이나 실험용 직접 제어 드라이버는 `jihoox.gpu_test()`로,
 [QEMU에서 AMD 명령을 보내는 경로](#qemu에서-rx-9060-xt-사용하기)는
-`:gpu sdma`로 검사합니다.
+`jihoox.gpu_sdma()`로 검사합니다.
+
+아래 측정 기록에는 같은 API를 호출하는 짧은 별칭이 나옵니다.
 
 ```text
 jihoox> :gpu test
@@ -72,8 +74,8 @@ jihoop build gpu --offline -O3 -- virgl
 `jihoop test`는 두 가지 색 조합, 콘솔 스크롤, CPU 전환과 가속 재시작,
 수식 계산, 정상 종료까지 확인합니다. 마지막 명령은 **시리얼 콘솔**로
 부팅합니다. 같은 터미널에서 위의 가속 명령을 실행해 보세요. 마칠 때는
-`:shutdown`을 입력한 뒤 `y`로 확인합니다. 부팅 명령 끝에 `-vga none`을
-붙여도 프레임버퍼 없이 `:gpu test`를 실행할 수 있습니다.
+`jihoox.shutdown()`을 입력한 뒤 `y`로 확인합니다. 부팅 명령 끝에 `-vga none`을
+붙여도 프레임버퍼 없이 `jihoox.gpu_test()`를 실행할 수 있습니다.
 
 Jihoox는 QEMU 기본 BAR4 구성을 쓰는 보조 [VirtIO GPU](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html)를
 `00:0b.0`에서 찾습니다. 자체 검사에서 [렌더러](../../src/drivers/virtio_gpu/virgl.jhp)는
@@ -82,7 +84,7 @@ Jihoox는 QEMU 기본 BAR4 구성을 쓰는 보조 [VirtIO GPU](https://docs.oas
 보냅니다. 완료 신호를 확인하고 한 페이지를 읽어 온 뒤 프롬프트에 돌아오기
 전에 자원을 정리합니다. 명령 전송 중 실패하면 재부팅할 때까지 검사를
 중단합니다. 기본 VGA나 2D 전용 VirtIO 장치만 있으면
-`:gpu test`에서 `No supported GPU command engine.`이 나옵니다.
+`jihoox.gpu_test()`에서 `No supported GPU command engine.`이 나옵니다.
 
 [콘솔](../../src/drivers/virtio_gpu/scanout.jhp)은 별도 컨텍스트와 화면 크기의
 텍스처 두 개를 씁니다. 한 줄 끝에 여백이 없는 BGRA 화면에서 가로와 세로가
@@ -90,7 +92,7 @@ Jihoox는 QEMU 기본 BAR4 구성을 쓰는 보조 [VirtIO GPU](https://docs.oas
 중 복사에 필요한 부분을 올린 뒤 GPU가 임시 화면을 지우고 남길 줄을 복사합니다.
 완료 신호를 받고 픽셀을 검사하면 CPU가 결과를 기존 VGA 화면에 복사합니다.
 이 전송 비용 때문에 짧은 스크롤은 CPU로 그릴 때보다 느릴 수 있습니다.
-`:gpu off`는 텍스처와 컨텍스트를 해제한 뒤 화면 한 장 크기의 RAM을
+`jihoox.gpu_scroll(false)`는 텍스처와 컨텍스트를 해제한 뒤 화면 한 장 크기의 RAM을
 반환합니다. 전송이 실패하면 해당 메모리를 계속 확보해 두고 재부팅할
 때까지 VirGL을 중단합니다. 뒤늦게 도착한 결과도 전용 RAM에만 기록되므로
 그동안 CPU가 화면을 복구할 수 있습니다.
@@ -102,7 +104,7 @@ Jihoox는 QEMU 기본 BAR4 구성을 쓰는 보조 [VirtIO GPU](https://docs.oas
 `-vga none`으로 검사했을 때 `:gpu`를 실행해도 `drm-engine-gfx` 값은
 그대로였고 두 번의 `:gpu test`에서 각각 증가했습니다. 이 실행에서는 호스트의
 Linux 드라이버가 GPU를 관리합니다. VGA를 켠 상태에서는 가속을 끈 경우와
-켠 경우에 각각 `:clear`와 여러 페이지의 출력을 비교하세요. 가속을 켤 때
+켠 경우에 각각 `jihoox.clear()`와 여러 페이지의 출력을 비교하세요. 가속을 켤 때
 실행하는 자체 검사는 측정에서 제외합니다.
 
 ## QEMU에서 RX 9060 XT 사용하기
@@ -130,10 +132,10 @@ jihoop build gpu --offline -O3 -- sdma
 SDMA를 다시 검사합니다.
 [부팅 도구](../../tools/media.jhp)는 기존 대화형 이미지에
 `virtio-gpu-gl-pci,addr=0xb,blob=on,hostmem=64M,drm_native_context=on` 장치를
-연결합니다. 같은 터미널에서 시리얼 프롬프트가 열립니다. `:gpu`에
+연결합니다. 같은 터미널에서 시리얼 프롬프트가 열립니다. `jihoox.gpu()`에
 `AMDGPU DRM   RX 9060 XT   1002:7590 rev c0`가 표시되는지 확인하세요.
-이 줄이 없으면 `:gpu sdma`는 작업을 보내지 않습니다.
-마칠 때는 `:shutdown`을 입력한 뒤 `y`로 확인하면 컨텍스트를 해제하고 종료합니다.
+이 줄이 없으면 `jihoox.gpu_sdma()`는 작업을 보내지 않습니다.
+마칠 때는 `jihoox.shutdown()`을 입력한 뒤 `y`로 확인하면 컨텍스트를 해제하고 종료합니다.
 
 ```text
 jihoox> :gpu sdma
@@ -185,16 +187,16 @@ jihoox> :gpu test
 
 다시 검사하려면 모니터를 Radeon에 연결하고 다음 순서로 진행하세요.
 
-1. `:gpu`를 실행하고 `1002:7590 rev c0`과 `LSDMA 7.0 candidate`를 찾습니다.
+1. `jihoox.gpu()`를 실행하고 `1002:7590 rev c0`과 `LSDMA 7.0 candidate`를 찾습니다.
    부팅과 장치 목록 조회는 AMD 제어 레지스터를 건드리지 않습니다.
-2. `:gpu probe`로 화면 설정을 읽습니다. 화면이 일치할 때만 LSDMA 엔진의
+2. `jihoox.gpu_probe()`로 화면 설정을 읽습니다. 화면이 일치할 때만 LSDMA 엔진의
    상태를 읽으며 GPU 명령은 보내지 않습니다. `skipped`가 나오면 GOP와
    HUBP 줄이 모두 보이도록 결과를 촬영하세요.
-3. `LSDMA probe ready`가 나오면 `:gpu test`로 채우기와 복사를 요청합니다.
+3. `LSDMA probe ready`가 나오면 `jihoox.gpu_test()`로 채우기와 복사를 요청합니다.
    이때 하드웨어 상태를 다시 확인합니다. 성공하면
    `[ok] LSDMA 7.0 fill + copy`와 128픽셀을 검증했다는 문구가 나옵니다.
-4. [콘솔 가속](#콘솔-가속-사용하기)을 시험하려면 `:gpu on`을 실행하세요.
-   다시 진단할 때 프롬프트의 스크롤까지 CPU로 처리하려면 먼저 `:gpu off`로
+4. [콘솔 가속](#콘솔-가속-사용하기)을 시험하려면 `jihoox.gpu_scroll(true)`을 실행하세요.
+   다시 진단할 때 프롬프트의 스크롤까지 CPU로 처리하려면 먼저 `jihoox.gpu_scroll(false)`로
    가속을 끄세요.
 
 아래 모의 검사에서는 펌웨어가 지정한 한 줄의 길이인 2560픽셀과 출력 경로에
@@ -209,7 +211,7 @@ HUBP 줄마다 해당 출력 경로에서 처음으로 맞지 않은 항목이 �
 숫자는 순서대로 BAR5 기준 바이트 위치, 레지스터 원본 값, 검사할 비트의
 마스크, 마스크를 적용한 뒤의 기대값이며 모두 16진수입니다. 레지스터에
 접근할 수 없을 때는 `ffffffff`가 나올 수 있습니다. `status`가 없으면
-엔진 상태를 읽기 전에 멈춘 것입니다. `:gpu test`도 검사를 건너뛸 때
+엔진 상태를 읽기 전에 멈춘 것입니다. `jihoox.gpu_test()`도 검사를 건너뛸 때
 같은 정보를 표시합니다.
 
 - [Navi 44 검사](../../src/drivers/amdgpu/navi44.jhp)는 펌웨어 프레임버퍼

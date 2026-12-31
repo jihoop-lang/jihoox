@@ -8,7 +8,7 @@ from the same volume as the kernel before it exits boot services.
 The [RAM filesystem](../src/fs/ramfs.jhp) then owns the guest's directory
 tree. Files written by one program are visible to later programs in the
 same boot. [NVMe](nvme.md) and [studio](studio.md) restore a saved
-`/work` on reboot. In either mode, run `:sync` to persist changes.
+`/work` on reboot. In either mode, run `jihoox.sync()` to persist changes.
 
 ## Add a file
 
@@ -25,19 +25,20 @@ It keeps the [package version](../project.jhp) from `/boot/version`,
 the mode and the optimization level for [`jihoox.fetch()`](workspace.md#system-summary)
 even if you later edit the files in RAM.
 
-Use `:run path` to pass a guest path as one argument to `jihoop run --offline`.
-For example, `/examples/memory.jhp` tests page reuse across a timer tick.
-The default [greeting](../root/examples/greet.jhp) uses standard input.
+Use `jihoox.run("/examples/memory.jhp")` to pass a source path as a single
+argument to `jihoop run --offline`.
+This example tests page reuse across a timer tick.
+The [greeting](../root/examples/greet.jhp) uses standard input.
 It reads one byte at a time, so the kernel retains the rest of each
 submitted line until the program asks for more.
 
-The [workspace](workspace.md) lists guest paths with `:ls`. `:save`
+The [workspace](workspace.md) lists guest paths with `jihoox.list("/")`. `:save`
 creates a new file containing the current declarations. The editor stages
 a complete replacement in RAM before publishing a save. Open handles
 still refer to the old inode. On failure the existing name is unchanged.
 
-`:kernel` uses `/boot/opt` to match the host optimization level.
-It writes `/rebuilt.efi`. A background rebuild with `:bg :kernel` writes
+`jihoox.kernel_check()` uses `/boot/opt` to match the host optimization level.
+It writes `/rebuilt.efi`. A background rebuild with `jihoox.rebuild()` writes
 `/background.efi`. Each compares its result with the boot-time copy at
 `/boot/original.efi`. The test volume sets `/boot/mode` to `verify`.
 Interactive volumes use `interactive`. The [USB build](usb.md) selects
@@ -54,7 +55,7 @@ fails, reads back the bytes and removes its file. It also checks that an
 ordinary file cannot have children. A successful run prints
 `Jihoox read back 12 bytes`.
 
-Run `:run /examples/directory.jhp` to create, enumerate and remove
+Run `jihoox.run("/examples/directory.jhp")` to create, enumerate and remove
 8,192 small files. The [directory example](../root/examples/directory.jhp)
 checks each name exactly once regardless of listing order. It refuses
 to reuse an existing directory. With no argument it uses
@@ -76,7 +77,7 @@ to reuse an existing directory. With no argument it uses
 
 ## Save only if the file still matches
 
-Run `:run /examples/replace.jhp`. The [example](../root/examples/replace.jhp)
+Run `jihoox.run("/examples/replace.jhp")`. The [example](../root/examples/replace.jhp)
 tries two edits based on the same original text. A successful run prints
 `First save kept, stale edits rejected` and removes its temporary files.
 
@@ -147,7 +148,7 @@ passes input and collects both output streams.
 
 The [terminal](../src/kernel/tty.jhp) keeps settings per process. Use
 `std.terminal.raw` for a one-byte read or normal line input for editing
-and echo. A detached job waits for `:fg` before taking console input.
+and echo. A detached job waits for `jihoox.foreground(pid)` before taking console input.
 The [key example](../root/examples/keys.jhp) prints the bytes of an arrow key.
 
 A process can hold 64 descriptors. File access uses one identity. There is no multi-user permission

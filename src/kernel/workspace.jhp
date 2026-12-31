@@ -170,7 +170,7 @@ fn perform_control(k: *Kernel, w: *Workspace, op: i64, argv: []str) -> i64 {
     else if op == ctrl.HELLO { if !compile(k) || !greeting(k) { problem(log, "Build failed.\n") } }
     else if op == ctrl.FILES { if !files(k) { problem(log, "File example failed.\n") } }
     else if op == ctrl.JOBS { show_jobs(k, false) }
-    else if op == ctrl.REBUILD { start_job(k, KernelBuild, ":kernel", zeroed([]str), true); }
+    else if op == ctrl.REBUILD { start_job(k, KernelBuild, REBUILD_NAME, zeroed([]str), true); }
     else { return -22 }
     0
 }

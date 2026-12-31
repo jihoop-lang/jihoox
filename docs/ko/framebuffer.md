@@ -2,7 +2,7 @@
 
 [English](../framebuffer.md) · [작업 공간](workspace.md) · [부팅](boot.md) · [그래픽 API](graphics.md)
 
-프롬프트에서 `:cat /src/kernel/workspace.jhp`를 실행하고 **Page Up**을
+프롬프트에서 `jihoox.cat("/src/kernel/workspace.jhp")`를 실행하고 **Page Up**을
 누르세요. 제목 표시줄이 있는 화면에서는 아래쪽 여백에 최신 화면에서
 얼마나 위로 올라왔는지와 보관된 줄 수가 표시됩니다. 예를 들어
 `Scrollback  29 / 256`은 저장된 256줄 중 29줄을 거슬러 올라왔다는
@@ -12,7 +12,7 @@
 
 ## 한글 표시
 
-`:run /examples/korean.jhp`를 실행하세요. 이름을 물으면 **Ctrl+O**로
+`jihoox.run("/examples/korean.jhp")`를 실행하세요. 이름을 물으면 **Ctrl+O**로
 한글 입력을 켜고 `gksrmf`를 입력하세요. **Ctrl+O**를 다시 누른 뒤
 **Enter**를 누르세요.
 `안녕하세요, 한글`이 출력됩니다. 한글 조합과 찾아 바꾸기는
@@ -34,7 +34,7 @@
 
 ## JX64 프로그램에서 전체 화면 쓰기
 
-`:run /src/examples/panel.jhp`로 색상표를 열고 **q**로 돌아오세요.
+`jihoox.run("/src/examples/panel.jhp")`로 색상표를 열고 **q**로 돌아오세요.
 [색상표 예제](../../src/examples/panel.jhp)는 포그라운드 프로그램을
 위한 [화면 모듈](../../src/sdk/screen.jhp)을 사용합니다.
 프로세스에는 `CONSOLE` 권한이 필요합니다. 백그라운드 작업이나
@@ -93,7 +93,7 @@ COM1은 바뀐 지점부터 줄 끝까지만 다시 출력하고 화면 칸 수�
 함께 보관합니다. 화면을 한 줄 올리면 원형 버퍼에서 첫 줄의 위치를
 옮기고 새로 드러난 한 줄만 비웁니다. 한 번의 `write`로 여러 줄을
 올릴 때는 마지막 화면을 한 번만 그립니다. 보통은 호출할 때마다 바로
-표시합니다. 커널이 디렉터리 목록, 검색 결과와 `:system`을 출력할 때는
+표시합니다. 커널이 디렉터리 목록, 검색 결과와 `jihoox.system()`을 출력할 때는
 `begin_batch`와 `end_batch`로 한 페이지를 모아 표시합니다.
 
 [CPU 출력 코드](../../src/drivers/display.jhp)는 RAM에서 달라진 칸을 찾아

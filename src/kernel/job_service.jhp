@@ -87,7 +87,7 @@ fn perform_job(k: *Kernel, q: *JobRequest) -> i64 {
     }
     let text = line.text(&q.text)
     if op == jx.NR_JOBS { show_jobs(k, true); return 0 }
-    if op == jx.NR_REBUILD { return start_job(k, KernelBuild, ":kernel", zeroed([]str), false) }
+    if op == jx.NR_REBUILD { return start_job(k, KernelBuild, REBUILD_NAME, zeroed([]str), false) }
     if op == jx.NR_JOB_RUN {
         let argv = q.words.argv
         if argv.len < 1 { return -22 }

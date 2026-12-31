@@ -37,6 +37,9 @@ fn run_job(k: *Kernel, job: *Job, name: str, args: []str) -> *user.Process {
     launch(k, words, "", &job.output)
 }
 
+// The job table uses the same expression as the named job listing.
+const REBUILD_NAME: str = "kernel.rebuild()"
+
 fn start_job(k: *Kernel, kind: Work, path: str, args: []str, announce: bool) -> i64 {
     let log = &k.log
     if path.len <= 0 { note(log, "Use jihoox.background(\"/hello\", [\"Ada\"]) or jihoox.rebuild().\n"); return -22 }
@@ -119,7 +122,7 @@ fn show_jobs(k: *Kernel, named: bool) {
             if label != "" { styled(log, label, fb.VALUE) }
             else { write(log, "kernel.job("); number(log, p.pid); write(log, ")") }
             write(log, " = ")
-            if job.kind == KernelBuild { write(log, "kernel.rebuild()") }
+            if job.kind == KernelBuild { write(log, REBUILD_NAME) }
             else {
                 if job.kind == ProjectBuild { write(log, "build ") }
                 if job.kind == ProjectTests { write(log, "test ") }

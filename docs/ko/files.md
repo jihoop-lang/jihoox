@@ -7,7 +7,7 @@
 종료하기 전에 커널을 불러온 볼륨에서 아카이브를 읽습니다. 그 뒤에는
 [RAM 파일 시스템](../../src/fs/ramfs.jhp)이 게스트의 디렉터리 트리를 관리합니다.
 한 프로그램이 쓴 파일을 같은 부팅 세션에서 실행하는 다음 프로그램이 읽을 수
-있습니다. [NVMe](nvme.md)와 [studio](studio.md) 모드에서는 `:sync`로 저장한
+있습니다. [NVMe](nvme.md)와 [studio](studio.md) 모드에서는 `jihoox.sync()`로 저장한
 `/work`를 다음 부팅에 복원합니다.
 
 ## 파일 추가하기
@@ -26,19 +26,19 @@
 수준을 마운트할 때 저장합니다. RAM에서 파일을 편집해도
 [`jihoox.fetch()`](workspace.md#시스템-정보-보기)는 부팅 당시 값을 보여 줍니다.
 
-`:run 경로`를 입력하면 게스트 파일 경로가 `jihoop run --offline`의 인수 하나로
-전달됩니다. 예를 들어 `/examples/memory.jhp`는 타이머 인터럽트 전후의
-페이지 재사용을 검사합니다. 기본 [인사 예제](../../root/examples/greet.jhp)는
+`jihoox.run("/examples/memory.jhp")`를 입력하면 소스 파일 경로가
+`jihoop run --offline`의 인수 하나로 전달됩니다. 이 예제는 타이머 인터럽트 전후의
+페이지 재사용을 검사합니다. [인사 예제](../../root/examples/greet.jhp)는
 표준 입력을 한 바이트씩 읽습니다. 커널은 입력한 줄에서 읽지 않은 부분을
 다음 읽기 요청까지 보관합니다.
 
-[작업 공간](workspace.md)에서 `:ls`로 파일을 확인하고 `:save`로 현재 선언을
+[작업 공간](workspace.md)에서 `jihoox.list("/")`로 파일을 확인하고 `:save`로 현재 선언을
 새 파일에 담을 수 있습니다. 편집기는 교체할 내용을 RAM에 모두 쓴 뒤 파일
 이름에 연결합니다. 이미 열린 파일은 기존 inode를 계속 사용합니다.
 저장에 실패하면 이전 파일이 그대로 남습니다.
 
-`:kernel`을 입력하면 `/boot/opt`에서 호스트의 최적화 수준을 읽고 커널을
-`/rebuilt.efi`로 빌드합니다. `:bg :kernel`의 백그라운드 빌드는
+`jihoox.kernel_check()`를 호출하면 `/boot/opt`에서 호스트의 최적화 수준을 읽고 커널을
+`/rebuilt.efi`로 빌드합니다. `jihoox.rebuild()`의 백그라운드 빌드는
 `/background.efi`를 사용합니다. 두 명령 모두 결과 파일을 부팅 이미지
 사본인 `/boot/original.efi`와 비교합니다. 테스트용 볼륨은 `/boot/mode`에
 `verify`를, 일반 볼륨은 `interactive`를 넣습니다. [USB 빌드](usb.md)는
@@ -54,7 +54,7 @@
 없는지도 검사한 뒤, 만든 파일을 삭제합니다. 성공하면
 `Jihoox read back 12 bytes`를 출력합니다.
 
-`:run /examples/directory.jhp`를 실행하면 작은 파일 8,192개를 만들고 목록을
+`jihoox.run("/examples/directory.jhp")`를 실행하면 작은 파일 8,192개를 만들고 목록을
 읽은 뒤 삭제합니다. [디렉터리 예제](../../root/examples/directory.jhp)는
 순서와 상관없이 각 이름이 정확히 한 번씩 나타나는지 확인합니다.
 이미 있는 디렉터리는 사용하지 않습니다. 인수를 생략하면
@@ -74,7 +74,7 @@
 
 ## 원본이 그대로일 때만 저장하기
 
-`:run /examples/replace.jhp`를 실행해 보세요.
+`jihoox.run("/examples/replace.jhp")`를 실행해 보세요.
 [예제](../../root/examples/replace.jhp)는 같은 원본에서 시작한 두 편집 결과를
 차례로 저장해 봅니다. 성공하면 임시 파일을 지우고
 `First save kept, stale edits rejected`를 출력합니다.
@@ -147,7 +147,7 @@ init은 프로그램에 콘솔 디스크립터 3개를 전달합니다. `std.pro
 
 [터미널](../../src/kernel/tty.jhp)은 설정을 프로세스마다 따로 보관합니다.
 `std.terminal.raw`로 한 바이트씩 읽거나 일반 줄 입력으로 편집하고 입력을
-화면에 표시할 수 있습니다. 백그라운드 작업은 `:fg`를 실행할 때까지 콘솔
+화면에 표시할 수 있습니다. 백그라운드 작업은 `jihoox.foreground(pid)`를 실행할 때까지 콘솔
 입력을 기다립니다. [키 예제](../../root/examples/keys.jhp)는 방향키의
 입력 바이트를 출력합니다.
 

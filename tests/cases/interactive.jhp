@@ -192,6 +192,7 @@ fn jobs(ctx: *Context, vm: *Session) -> bool {
             ["kernel.jobs()\r", "No background jobs.\njihoox> "],
             ["let build = kernel.reb\t()\r", "Bound build.\njihoox> "],
             ["build\r", "build = kernel.rebuild()"],
+            ["jihoox.jobs()\r", "build = kernel.rebuild()"],
             [":type bui\t.st\t()\r", "\nJobState\njihoox> "],
             ["let build = kernel.rebuild()\r", "Name already in use."],
             ["build.\t", "status  output  wait  foreground  cancel\njihoox> build."],

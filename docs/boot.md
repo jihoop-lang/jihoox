@@ -202,7 +202,7 @@ to 32-bit RGB or BGR pixels. It uses the
 [graphics protocol's scanline stride](https://uefi.org/specs/UEFI/2.10/12_Protocols_Console_Support.html)
 so row padding stays untouched. The [video window](../src/memory/video.jhp)
 maps the scan lines even for a GPU above 4 GiB. Scrolling starts in CPU
-mode and compares text cells in RAM. After boot, use `:gpu on` to
+mode and compares text cells in RAM. After boot, use `jihoox.gpu_scroll(true)` to
 [accelerate scrolling and fills](gpu.md#accelerate-the-console). COM1 remains
 available if graphics are missing or unsupported. The built-in font covers
 printable ASCII, all 11,172 modern Hangul syllables and 51 compatibility
@@ -212,8 +212,8 @@ introduction in Korean. Other glyphs appear as `?` on the framebuffer.
 COM1 preserves the original bytes. See the [display guide](framebuffer.md).
 
 The title shows the active [workspace](workspace.md) or file and the
-input device. Use `:log` to inspect the boot transcript. Page Up and Page Down
-review up to 256 rows without losing the draft. On `:system`, the title
+input device. Use `jihoox.log()` to inspect the boot transcript. Page Up and Page Down
+review up to 256 rows without losing the draft. On `jihoox.system()`, the title
 becomes a firmware map through the last conventional or loader page below
 4 GiB. Mint marks conventional RAM, violet marks loader pages and gray
 marks gaps and reservations. The [allocator](memory.md) also excludes

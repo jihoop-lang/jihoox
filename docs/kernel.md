@@ -131,8 +131,8 @@ The XID mask and the backup MAC at `0x19e0` follow
 [Linux r8169](https://github.com/torvalds/linux/blob/master/drivers/net/ethernet/realtek/r8169_main.c).
 If the backup is invalid, the driver tries the current address at offset zero.
 
-Boot, `jihoox.network()` and `:system` each read the 16-bit PHY status at `0x6c` once.
-`:log` replays the boot reading without accessing the device.
+Boot, `jihoox.network()` and `jihoox.system()` each read the 16-bit PHY status at `0x6c` once.
+`jihoox.log()` replays the boot reading without accessing the device.
 The [decoder](../src/drivers/rtl8125/registers.jhp) uses the
 [OpenBSD rge flags](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_rgereg.h).
 Even if a speed bit remains set, a clear link bit means `link down`.
@@ -192,7 +192,7 @@ contents and hardware permissions are checked at runtime.
 Use `jihoop build --offline --target jihoox program.jhp -o program` on
 the host. The guest compiler defaults to `x86_64-jihoox`. See
 [JX64](jx.md) for the format, allowed services and initial `Launch` record.
-At the prompt, use `:inspect /hello` to see which interface a program uses.
+At the prompt, use `jihoox.describe("/hello")` to see which interface a program uses.
 
 The [dispatcher](../src/kernel/syscalls.jhp) reads the operation from
 RAX and arguments from RDI, RSI, RDX, R10, R8 and R9. Native operations
@@ -237,7 +237,8 @@ fault prints the vector and instruction pointer, then halts.
 ## Safe shutdown
 
 The shell and `recovery>` use the same [shutdown path](../src/kernel/shutdown.jhp).
-Use `:sync` first to save `/work`. If a job changes a previously clean tree
+Save `/work` first with `jihoox.sync()` in the shell or `:sync` at `recovery>`.
+If a job changes a previously clean tree
 while the confirmation prompt is open, Jihoox cancels the request. An
 empty reply, Esc or an ACPI preparation failure also leaves jobs running.
 
@@ -291,7 +292,7 @@ attaches a blocked reader, cancels a wait, checks raw key bytes and
 interrupts a CPU-bound program. Each interactive test confirms `:shutdown` and waits
 for QEMU to exit through ACPI.
 
-The `:kernel` report counts system calls, pages populated on demand, peak
+The `jihoox.kernel_check()` report counts system calls, pages populated on demand, peak
 resident user data and code in KiB, and input polls during the build.
 Demand pages accumulate across unmaps, so their total can exceed peak
-residency. Use `:system` to see the current physical memory counts.
+residency. Use `jihoox.system()` to see the current physical memory counts.

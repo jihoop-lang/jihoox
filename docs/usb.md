@@ -31,7 +31,7 @@ in RAM. Rebooting discards changes made in Jihoox.
 
 ## Check the result
 
-At `jihoox>`, run `:log` to replay startup. COM1 also receives these lines
+At `jihoox>`, run `jihoox.log()` to replay startup. COM1 also receives these lines
 as they happen. Use Page Up on a buffered display for earlier output.
 
 | In the log | What it confirms |
@@ -44,19 +44,19 @@ as they happen. Use Page Up on a buffered display for earlier output.
 
 **Test a keystroke separately.** At the [prompt](workspace.md), type
 `let x = 6`, press Enter, type `x * 7` and press Enter again. Expect
-`42`. Run `:kernel` to repeat the kernel comparison. A mouse or receiver
+`42`. Run `jihoox.kernel_check()` to repeat the kernel comparison. A mouse or receiver
 can also advertise a keyboard interface. Check the device ID if a
 keyboard appears online but keystrokes are missing.
 
 **Check code completion.** On a fresh prompt, type `p` and press Tab.
 Expect `print`. Finish with `(42)` and Enter. If you defined another
 name such as `path`, use `pr` and Tab. If a Tab after `p` adds
-only spaces, run `:version` to check the compiler. Look for `Jihoox / JX64`
+only spaces, run `jihoox.version()` to check the compiler. Look for `Jihoox / JX64`
 on the startup screen and compare **both** boot files with the same build.
 An older kernel may indent every line of code even when `:ru` completes.
 
-**Check parallel execution.** Run `:run /examples/parallel.jhp` and then
-`:system`. Look for `count 512` and the task switch counts for each CPU.
+**Check parallel execution.** Run `jihoox.run("/examples/parallel.jhp")` and then
+`jihoox.system()`. Look for `count 512` and the task switch counts for each CPU.
 The [CPU mask](smp.md) shows which CPUs the workers observed. On a
 single CPU, the same example exercises timer preemption.
 
@@ -67,9 +67,9 @@ last line and any PCI address, `[skip]` or `[panic]` messages.
 
 ## Power off
 
-Type `:shutdown`, press Enter, then type `y` and press Enter again.
+Type `jihoox.shutdown()`, press Enter, then type `y` and press Enter again.
 An empty reply or Esc cancels. Files and definitions live only in RAM.
-Use `:system` to check whether Jihoox recognized a power-off interface.
+Use `jihoox.system()` to check whether Jihoox recognized a power-off interface.
 
 Before switching page tables, the [ACPI reader](../src/drivers/acpi.jhp)
 validates checksums and address ranges, then looks for a static root

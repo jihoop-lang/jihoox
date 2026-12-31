@@ -12,17 +12,17 @@
 [오프라인 빌드](../../README.ko.md#워크스페이스에서-부팅하기)를 마치고
 Jihoox를 부팅한 뒤 `jihoox>`에 다음 명령을 입력합니다.
 
-```text
-:run /examples/jobs.jihoop
-:test /examples/jxinfo
-:prove /examples/jxinfo/tests/main.jihoop -> grant
-:prove /src/fs/words.jihoop -> words
-:debug /examples/welcome.jihoop -> welcome
-:where welcome
+```jihoop
+jihoox.run("/examples/jobs.jihoop")
+jihoox.test("/examples/jxinfo")
+jihoox.prove("/examples/jxinfo/tests/main.jihoop", "/grant")
+jihoox.prove("/src/fs/words.jihoop", "/words")
+jihoox.debug("/examples/welcome.jihoop", "/welcome")
+jihoox.locate("/welcome", "main").line
 ```
 
 - 미디어를 만들 때 [인사 프로그램](../../root/examples/welcome.jihoop)의
-  증명을 검사합니다. 게스트에서 다시 빌드하려면 `:hello`를 입력하세요.
+  증명을 검사합니다. 게스트에서 다시 빌드하려면 `jihoox.hello()`를 입력하세요.
   [작업 예제](../../root/examples/jobs.jihoop)는 실제로
   받은 권한과 자식 이미지의 요청을 읽고 출력, 종료 코드, 시간 경과를 확인합니다.
   부모에게 없는 스레드 서비스를 요구하는 두 번째 자식은 커널이 거부합니다.
@@ -33,16 +33,17 @@ Jihoox를 부팅한 뒤 `jihoox>`에 다음 명령을 입력합니다.
   권한을 `Option`으로 제공합니다. `canLaunch`는 부모에게 파일과 작업 권한이
   있는지, 자식의 요청이 부모 권한의 부분집합인지 확인합니다. 커널은 실행할
   때 권한을 다시 검사합니다.
-- `:checked ko`나 `:checked`로 증명 세션을 열고 `:quit`으로 기존 선언을
-  보관한 작업 공간에 돌아오세요. `:edit`에서는 두 파일 형식 모두 **Tab**으로
+- `jihoox.checked_ko()`나 `jihoox.checked()`로 증명 세션을 열고 `:quit`으로 기존 선언을
+  보관한 작업 공간에 돌아오세요. `jihoox.edit`에서는 두 파일 형식 모두 **Tab**으로
   자동 완성하고 **Ctrl+K**로 검사하고 **Ctrl+R**로 실행할 수 있습니다.
-- [`:prove`](workspace.md#증명-다시-검사하기)는 증명과 목표를 내보낸 뒤
+- [`jihoox.prove`](workspace.md#증명-다시-검사하기)는 증명과 목표를 내보낸 뒤
   콘솔과 파일 권한만 가진 `/bin/jproof`를 실행합니다. 검증할 명제가 정해져
   있다면 목표를 따로 검토해 보관하세요. 커널의
   [프레임 할당기](memory.md#jihoox-안에서-증명-다시-검사하기)도 검사할 수 있습니다.
-- [`:where`](jx.md#소스-위치-찾기)에 함수 이름이나 예외가 발생한 명령 주소를
-  지정하면 원본 파일과 행, 열을 포함한 `:edit` 명령을 얻습니다. 한 번의 빌드에
-  사용한 소스와 결과 이미지를 함께 보관하세요.
+- [`jihoox.locate`](jx.md#소스-위치-찾기)는 함수 이름이나 예외가 발생한
+  명령 주소로 원본 파일과 행, 열을 찾습니다. 위 예제의 마지막 식은 `5`를
+  돌려줍니다. `jihoox.edit("/examples/welcome.jihoop:5:5")`로 그 위치를 여세요.
+  한 번의 빌드에 사용한 소스와 결과 이미지를 함께 보관하세요.
 
 ## 빌드와 실행 시간 측정
 
