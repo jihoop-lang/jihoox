@@ -1,0 +1,9 @@
+import "../src/main.jihoop" as policy
+
+// A child cannot pass a grant to its own child that its parent lacked.
+pub def test_inheritance(parent child next : u32) :
+    Path(Bool, (!(policy.permits(parent, child) && policy.permits(child, next)) ||
+        policy.permits(parent, next)), true) by bv_decide
+
+// A job with console, files, clock and tasks cannot add threads.
+pub def test_threads : Path(Bool, policy.permits(23u32, 31u32), false) by refl

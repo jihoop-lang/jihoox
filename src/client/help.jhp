@@ -8,7 +8,7 @@ fn help(topic: str) {
   :help files      :ls     :cat    :find   :grep   :open   :more
                    :mkdir  :cp     :mv     :rm     :stat   :disk   :sync
   :help editor     :edit   Ctrl+F find   Ctrl+G go to   Ctrl+S save
-  :help projects   :check  :test   :build  :run    :inspect
+  :help projects   :check  :test   :build  :run    :inspect   :checked
   :help jobs       :bg     :jobs   :fg     :output :wait   :kill
 
   :help ko         한글 사용법     Ctrl+O Korean input
@@ -40,6 +40,7 @@ fn help(topic: str) {
   :ls /examples                 파일 목록
   :grep /examples -> 안녕하세요   글 찾기    :open 1   첫 결과 열기
   :test /examples/project       프로젝트 테스트
+  :checked ko                   증명과 효과 검사    :quit   돌아오기
   :fetch                        시스템 정보 요약  :fetch plain   글자만 보기
   :link                         이더넷 상태 확인  :link up   자동 협상
   :gpu                          그래픽 장치와 가속 상태 확인
@@ -57,6 +58,7 @@ fn help(topic: str) {
         print("  let x = 6\n  fn twice(n) = n + n\n  twice(x)\n  :type twice(x)\n\n")
         print("  :begin  :end  :cancel     Group, submit or cancel several lines\n")
         print("  :show   :undo  :reset     View, undo or clear declarations\n")
+        print("  :checked [en|ko]          Check proofs in a new prompt. :quit returns.\n")
         print("  :save vars.jhp            Save declarations to a new RAM file\n")
         print("  :load vars.jhp            Check and add saved declarations\n\n")
         note("  Each expression runs in a fresh process. Use a block for local variables.\n")

@@ -98,6 +98,8 @@ prints the comparison and returns `0` for a matching kernel. The
 | Try at the prompt | What to look for |
 | --- | --- |
 | `:fetch` | See the [system summary](docs/workspace.md#system-summary) beside the Jihoox logo. Use `:fetch plain` for a text-only copy. |
+| `:checked` | Start a separate Jihoop proof session. Use `:quit` to return with your original declarations intact. |
+| `:test /examples/jxinfo` | Check two proofs about [JX64 service inheritance](root/examples/jxinfo/tests/main.jihoop). |
 | `:run /examples/parallel.jhp` | Eight workers update 512 bytes. The CPU mask shows where they ran. |
 | `:run /examples/processes.jhp` | A child receives input, another returns 42 and a timed child is stopped. |
 | `let timer = kernel.run("/examples/counter.jhp")` | Read progress with `timer.output()` and stop it with `timer.cancel()`. |

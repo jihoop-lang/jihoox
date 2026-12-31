@@ -235,6 +235,31 @@ fn jobs(ctx: *Context, vm: *Session) -> bool {
     send(ctx, vm, "y\r")
 }
 
+fn checked_prompt(ctx: *Context, vm: *Session) -> bool {
+    if !await_text(ctx, vm, "jihoox> ") { return false }
+    if !serial(ctx, vm, [
+            ["let score = 21\r", "Defined.\njihoox> "],
+            [":checked bad\r", "Use :checked, :checked en or :checked ko."],
+            [":checke\t\r", "jihoop> "],
+            ["def score : u64 = 6u64 * 7u64\r", "Saved."],
+            ["score\r", "42u64"],
+            ["pub def proof : Path(u64, score, 42u64) by refl\r", "Saved."],
+            [":save score.jihoop\r", "Wrote a new file."],
+            [":quit\r", "jihoox> "],
+            ["score\r", "\n21\njihoox> "],
+            [":check score.jihoop\r", "Check passed."],
+            [":checked k\t\r", "도움말"],
+            [":load score.jihoop\r", "선언을 불러왔어요."],
+            ["score\r", "42u64"],
+            [":quit\r", "jihoox> "],
+            [":test /examples/jxinfo\r", "2 passed, 0 failed"],
+            [":build /examples/jxinfo\r", "Build complete."],
+            [":run /examples/jxinfo/out/jxinfo\r", "JX64 3 -> 31 denied"],
+            [":run /examples/jxinfo/out/jxinfo -- /bin/jihoop /hello\r", "JX64 31 -> 3 allowed"],
+            [":shutdown\r", "[y/N] "]]) { return false }
+    send(ctx, vm, "y\r")
+}
+
 fn project(ctx: *Context, vm: *Session) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
     if !serial(ctx, vm, [
@@ -330,7 +355,7 @@ fn editor(ctx: *Context, vm: *Session) -> bool {
     send(ctx, vm, "y\r")
 }
 
-type Script = Keyboard | Summary | Jobs | Project | Files | Editor | Korean | Isolation | Shell | Save | Restore | Recover |
+type Script = Keyboard | Summary | Jobs | Checked | Project | Files | Editor | Korean | Isolation | Shell | Save | Restore | Recover |
     Offline | Foreign | Virgl | Acceleration | NoVirgl | AmdDrm | Shutdown | RecoveryShutdown
 
 const NVME_MOUNT: str = "[ok] NVMe workspace mounted at /work"
@@ -464,6 +489,7 @@ fn replay(ctx: *Context, devices: media.Devices, script: Script, serial: str, vi
     else if script == Editor { editor(ctx, &vm) }
     else if script == Korean { korean(ctx, &vm) }
     else if script == Files { files(ctx, &vm) }
+    else if script == Checked { checked_prompt(ctx, &vm) }
     else if script == Project { project(ctx, &vm) }
     else if script == Jobs { jobs(ctx, &vm) } else { exercise(ctx, &vm, devices) }
     let start = vm.log.len
@@ -729,6 +755,12 @@ pub fn test_nvme(ctx: *Context) {
     nvme_unchanged(ctx, esp, disk, Foreign, 0, "foreign.log")
     nvme_unchanged(ctx, esp, disk, Recover, volume.BLOCK, "recover.log")
     nvme_unchanged(ctx, esp, disk, Offline, 2 * volume.BLOCK, "offline.log")
+}
+
+// Prove and save a declaration in the guest, return to an intact
+// workspace, then test and build a checked JX64 project.
+pub fn test_checked(ctx: *Context) {
+    boot(ctx, media.Ps2, Checked)
 }
 
 // Edit a running program and plain text with both framebuffer and COM1 active.

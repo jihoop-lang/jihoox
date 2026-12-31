@@ -46,6 +46,30 @@ runs in a fresh process. For local changes use a block such as
 `{ var n = 1; n += 1; n }`. Failed submissions leave earlier definitions
 intact. Press Up to recall a line and correct it.
 
+## Prove a declaration
+
+Start a separate Jihoop session with `:checked` or `:checked ko`. The
+workspace pauses while the guest compiler runs the checked prompt.
+Use `:quit` to return. Existing workspace declarations and jobs survive.
+
+```text
+jihoox> let score = 21
+jihoox> :checked
+jihoop> def score : u64 = 6u64 * 7u64
+jihoop> score
+42u64
+jihoop> pub def proof : Path(u64, score, 42u64) by refl
+jihoop> :save score.jihoop
+jihoop> :quit
+jihoox> score
+21
+jihoox> :check score.jihoop
+```
+
+Open `:edit score.jihoop` to change the expression. **Ctrl+K** checks
+the saved proof against the new value. To continue a proof session
+later, enter `:checked` and then `:load score.jihoop`.
+
 ## Complete code
 
 At a fresh prompt, type `p` and press **Tab** to get `print`. If you
@@ -159,6 +183,23 @@ disk, use `/work/demo` in place of `demo` below and run `:sync` to keep it.
 The test reports `PASS  cleanup/tree` and the program prints
 `The answer is 42`. Use `:check demo` to check the project's entry point.
 All three compiler commands run offline and wait for completion.
+
+The [jxinfo project](../root/examples/jxinfo) compares service masks
+without running either image. Its checked manifest builds the utility
+directly. Its [tests](../root/examples/jxinfo/tests/main.jihoop) prove
+that service inheritance is transitive and that a grant of 23 cannot
+authorize an image requesting 31.
+
+```text
+:test /examples/jxinfo
+:build /examples/jxinfo
+:run /examples/jxinfo/out/jxinfo
+:run /examples/jxinfo/out/jxinfo -- /bin/jihoop /hello
+```
+
+The default comparison reports `JX64 3 -> 31 denied`. Reversing the
+images reports `JX64 31 -> 3 allowed`. This only tests the service
+subset. Jihoox checks the file and resources again at launch.
 
 ```text
 :run /hello -- "Ada Lovelace"
@@ -278,6 +319,7 @@ logo or colors. Both forms work over COM1. On screens narrower than
 | Input | Result |
 | --- | --- |
 | `:help [topic]` | Show a quick reference. Try `code`, `editor`, `files`, `jobs` or `projects`. |
+| `:checked [en or ko]` | Open a Jihoop proof session. Return with `:quit`. |
 | `:type expression` | Inspect the type without running the expression. |
 | `:show` | Print the retained source. |
 | `:undo` | Remove the last accepted declaration or group. |

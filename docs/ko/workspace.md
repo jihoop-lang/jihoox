@@ -47,6 +47,30 @@ i64
 값을 바꾸며 계산하려면 `{ var n = 1; n += 1; n }`처럼 한 블록에 넣으세요.
 입력한 코드에 오류가 있어도 기존 선언은 남습니다. 위쪽 방향키로 불러와 고쳐 보세요.
 
+## 선언 증명하기
+
+`:checked ko`나 `:checked`로 Jihoop 세션을 따로 시작하세요. 게스트
+컴파일러의 증명 프롬프트가 실행되는 동안 작업 공간의 입력은 잠시 멈춥니다.
+`:quit`으로 돌아오면 기존 선언과 작업을 그대로 사용할 수 있습니다.
+
+```text
+jihoox> let score = 21
+jihoox> :checked ko
+jihoop> def score : u64 = 6u64 * 7u64
+jihoop> score
+42u64
+jihoop> pub def proof : Path(u64, score, 42u64) by refl
+jihoop> :save score.jihoop
+jihoop> :quit
+jihoox> score
+21
+jihoox> :check score.jihoop
+```
+
+`:edit score.jihoop`을 열어 식을 바꿔 보세요. **Ctrl+K**를 누르면 새
+값에 대해 증명이 성립하는지 검사합니다. 나중에 증명을 이어 가려면
+`:checked ko`를 실행한 뒤 `:load score.jihoop`을 입력하세요.
+
 ## 코드 자동 완성
 
 처음 프롬프트를 열고 `p`를 입력한 뒤 **Tab**을 누르면 `print`가 완성됩니다.
@@ -158,6 +182,23 @@ fn main() {
 테스트에 성공하면 `PASS  cleanup/tree`가 나오며 프로그램은
 `The answer is 42`를 출력합니다. 프로젝트 진입점은 `:check demo`로
 검사하세요. 세 컴파일러 명령은 모두 오프라인으로 실행되며 완료까지 기다립니다.
+
+[jxinfo 프로젝트](../../root/examples/jxinfo)는 두 이미지를 실행하지 않고
+서비스 마스크를 비교합니다. 프로젝트 선언에서 실행 파일을 직접 빌드하며
+[테스트](../../root/examples/jxinfo/tests/main.jihoop)는 서비스 상속의
+추이성과 권한이 23인 부모가 31을 요청하는 이미지를 실행할 수 없음을
+증명합니다.
+
+```text
+:test /examples/jxinfo
+:build /examples/jxinfo
+:run /examples/jxinfo/out/jxinfo
+:run /examples/jxinfo/out/jxinfo -- /bin/jihoop /hello
+```
+
+기본 비교 결과는 `JX64 3 -> 31 denied`입니다. 이미지 순서를 바꾸면
+`JX64 31 -> 3 allowed`가 나옵니다. 이 도구는 서비스가 부분집합인지
+확인합니다. 실행할 때 Jihoox가 파일과 자원을 다시 확인합니다.
 
 ```text
 :run /hello -- "Ada Lovelace"
@@ -280,6 +321,7 @@ ASCII 식별자로 정하세요. 프롬프트는 식을 실행할 때마다 새 
 | 입력 | 동작 |
 | --- | --- |
 | `:help [주제]` | 명령 요약을 표시합니다. `code`, `editor`, `files`, `jobs`, `projects`를 선택할 수 있습니다. |
+| `:checked [en 또는 ko]` | Jihoop 증명 세션을 엽니다. `:quit`으로 돌아옵니다. |
 | `:type 식` | 실행 없이 식의 타입을 확인합니다. |
 | `:show` | 현재 저장된 선언을 출력합니다. |
 | `:undo` | 마지막에 추가한 선언이나 묶음을 제거합니다. |

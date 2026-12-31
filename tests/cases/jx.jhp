@@ -1,5 +1,5 @@
 import std.bytes { copy_into }
-import std.testing { expect, expect_equal }
+import std.testing { expect, expect_equal, expect_command, exact }
 import std.task { Context, jihoop, read }
 import libjihoop.numbers as linux
 import libjihoop.jihoox as abi
@@ -9,6 +9,7 @@ import "../../src/process/compat.jhp" as compat
 import "../../src/process/inspect.jhp" { describe }
 import "../../src/process/services.jhp" as services
 import "../../src/process/stack.jhp" as stack
+import "../../tools/pack.jhp" as pack
 
 // Inspect the very programs built at boot, including the child launcher.
 // No emulator is needed to detect a widened or missing grant.
@@ -26,6 +27,27 @@ pub fn test_checked(ctx: *Context) {
     let parent = describe(read(ctx, file))
     expect_equal(parent.kind, jx.ARGS)
     expect_equal(parent.services, abi.CONSOLE | abi.FILES | abi.CLOCK | abi.TASKS)
+}
+
+// Prove the service policy in a checked package, then run it against
+// real images on the host and compare its own guest grant.
+pub fn test_policy(ctx: *Context) {
+    let project = format(ctx.mem, f"{ctx.tmp}/grant policy")
+    let exe = format(ctx.mem, f"{project}/out/jxinfo")
+    let wide = format(ctx.mem, f"{ctx.tmp}/wide")
+    let small = format(ctx.mem, f"{ctx.tmp}/small")
+    pack.snapshot(ctx, "root/examples/jxinfo", project)
+    jihoop(ctx, ["-C", project, "test", "--offline", ctx.opt])
+    jihoop(ctx, ["-C", project, "build", "--offline", ctx.opt, "--target", "jihoox"])
+    expect_equal(describe(read(ctx, exe)).services, abi.CONSOLE | abi.FILES)
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "--services", "all",
+            "root/examples/hello.jhp", "-o", wide])
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "--services", "console,files",
+            "root/examples/welcome.jihoop", "-o", small])
+    jihoop(ctx, ["-C", project, "build", "--offline", ctx.opt])
+    expect_command(ctx, [exe, small, wide], 0, exact("JX64 3 -> 31 denied\n"), exact(""))
+    expect_command(ctx, [exe, wide, small], 0, exact("JX64 31 -> 3 allowed\n"), exact(""))
+    expect_command(ctx, [exe, wide, "project.jhp"], 1, exact(""), exact("Expected two readable JX64 images\n"))
 }
 
 // Hand-encode v1 so the test does not depend on the writer or its types.

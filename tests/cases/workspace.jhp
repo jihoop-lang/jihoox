@@ -86,6 +86,19 @@ pub fn test_link(ctx: *Context) {
     }
 }
 
+// The checked prompt accepts a language, never a filename.
+pub fn test_checked(ctx: *Context) {
+    var matches = zeroed(cmd.Matches)
+    var s = zeroed(session.Session)
+    for row in [[":checke", ":checked "], [":checked k", ":checked ko"],
+        [":checked e", ":checked en"], [":checked x", ":checked x"]] {
+        var l = zeroed(line.Line)
+        expect(line.insert(&l, row[0]))
+        cmd.complete(ctx.mem, &s, &l, &matches)
+        expect_equal(line.text(&l), row[1])
+    }
+}
+
 // Complete the summary and its only option without opening a path.
 pub fn test_fetch(ctx: *Context) {
     var matches = zeroed(cmd.Matches)

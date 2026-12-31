@@ -1,0 +1,25 @@
+// Compare two images without starting either program. The loader checks
+// the actual child again at launch.
+pub def permits(parent child : u32) : Bool = (parent & child) == child
+
+def second(words : List(String)) : String =
+    match words {
+        cons(_, cons(child, _)) => child
+        _ => "/bin/jihoop"
+    }
+
+def main() : Unit ! {IO, Files} {
+    let args = getArgs()
+    let parent = valueOr(headList(args), "/hello")
+    let child = second(args)
+    let grant = jxRequiredServices(parent)
+    let need = jxRequiredServices(child)
+    let p = valueOr(grant, 32u32)
+    let c = valueOr(need, 32u32)
+    if p > 31u32 || c > 31u32 {
+        eprintln("Expected two readable JX64 images")
+        exit(1u8)
+    }
+    let decision = if permits(p, c) then "allowed" else "denied"
+    println("JX64 " ++ showUInt(p as u64) ++ " -> " ++ showUInt(c as u64) ++ " " ++ decision)
+}

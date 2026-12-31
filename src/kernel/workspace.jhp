@@ -161,6 +161,18 @@ fn command(k: *Kernel, w: *Workspace, cmd: commands.Command) {
     let name = cmd.name
     if job_command(k, name, cmd.arg) { return }
     if commands.file_arg(name) { file_command(k, w, name, cmd.arg); return }
+    if name == ":checked" {
+        if cmd.arg != "" && cmd.arg != "ko" && cmd.arg != "en" {
+            problem(log, "Use :checked, :checked en or :checked ko.\n")
+            return
+        }
+        // Run the installed prompt in its own process. Its declarations
+        // and proof context cannot alter the suspended workspace session.
+        let language = if cmd.arg == "ko" { "--ko" } else { "--en" }
+        let status = run(k, ["/bin/jihoop", "repl", "--checked", language])
+        if status != 0 { report_exit(k, status) }
+        return
+    }
     if name == ":fetch" {
         if cmd.arg == "" || cmd.arg == "plain" { fetch_info(k, w, cmd.arg == "plain") }
         else { problem(log, "Use :fetch or :fetch plain.\n") }
