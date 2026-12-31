@@ -1,6 +1,7 @@
 // Proof replay needs jproof. End-to-end boots need QEMU and OVMF.
 pub import "cases/memory_proof.jhp" as memory_proof
 pub import "cases/guest.jhp" as guest
+pub import "cases/graphics_guest.jhp" as graphics_guest
 // The standalone disk also needs mtools.
 pub import "cases/interactive.jhp" as interactive
 // Requires a GL-capable QEMU and an explicitly selected DRM render node.

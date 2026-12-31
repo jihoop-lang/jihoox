@@ -1,0 +1,135 @@
+// A Jihoox guest drives the display. HMP reads the actual VGA scanout
+// back into a PPM file, independently of serial output and kernel state.
+import libjihoop.platform { Pipe, os_pipe, os_write_pipe, os_close, os_millis, os_create_mode }
+import std.build { Context, cd, command, jihoop }
+import std.string { to_c, view }
+import std.text { contains, starts_with }
+import std.testing { expect, expect_equal, fail }
+import std.file as file
+import std.process as process
+import "../../tools/media.jhp" as media
+import "../../tools/pack.jhp" as pack
+
+struct VM {
+    child: process.Child
+    input: i64
+    path: *u8
+    log: str
+    waiting: str
+    deadline: i64
+}
+
+fn send(ctx: *Context, vm: *VM, message: str) -> bool {
+    os_write_pipe(vm.input, to_c(ctx.mem, message), message.len) == message.len
+}
+
+fn step(ctx: *Context, vm: *VM, message: str, reply: str) -> bool {
+    vm.waiting = reply
+    let start = vm.log.len
+    if message != "" && !send(ctx, vm, message) { return false }
+    var status = zeroed(process.Exit)
+    while os_millis() < vm.deadline {
+        if process.wait(&vm.child, 50, &status) != 0 { return false }
+        let data = file.read(ctx.mem, vm.path, 262144)
+        if data == null { continue }
+        vm.log = str(view(data))
+        let log = vm.log
+        if contains(log, "[panic]") || contains(log, "[fail]") { return false }
+        if start >= 0 && start <= log.len && contains(log[start..], reply) { return true }
+    }
+    false
+}
+
+fn pixels(ctx: *Context, vm: *VM, path: str, sample: str, matching: bool) -> bool {
+    vm.waiting = format(ctx.mem, f"visible pixels in {path}")
+    if !send(ctx, vm, format(ctx.mem, f"\x01cscreendump {path}\n\x01c")) { return false }
+    var status = zeroed(process.Exit)
+    for i in 0..60 {
+        if process.wait(&vm.child, 50, &status) != 0 { return false }
+        let data = file.read(ctx.mem, to_c(ctx.mem, path), 16777216)
+        if data == null { continue }
+        let ppm = str(view(data))
+        if !starts_with(ppm, "P6\n") { continue }
+        var lines = 0
+        for at, ch in ppm {
+            if ch == 10 { lines += 1 }
+            if lines == 3 {
+                let start = at + 1
+                if start < 0 || start > ppm.len - sample.len { break }
+                return starts_with(ppm[start..], sample) == matching
+            }
+        }
+    }
+    false
+}
+
+fn session(ctx: *Context, vm: *VM, headless: bool) -> bool {
+    if !step(ctx, vm, "", "jihoox> ") { return false }
+    if headless {
+        if !step(ctx, vm, ":run /src/examples/graphics.jhp\r", "No graphical display.\njihoox> ") { return false }
+    } else {
+        let sample = "\x12\x34\x56\x67\x89\xab"
+        if !step(ctx, vm, ":run /denied\r", "Exit status 97\njihoox> ") ||
+            !step(ctx, vm, ":run /console -- untimed\r", "Graphics without clock\njihoox> ") ||
+            !step(ctx, vm, ":run /probe\r", "Graphics ready\n") ||
+            !pixels(ctx, vm, "frame.ppm", sample, true) ||
+            !step(ctx, vm, "\r", "Graphics exit\njihoox> ") ||
+            !pixels(ctx, vm, "exit.ppm", sample, false) ||
+            !step(ctx, vm, ":run /probe -- fault\r", "Exit status 134\njihoox> ") ||
+            !pixels(ctx, vm, "fault.ppm", sample, false) ||
+            !step(ctx, vm, ":run /probe -- replace\r", "Hello from New program") ||
+            !pixels(ctx, vm, "replace.ppm", sample, false) ||
+            !step(ctx, vm, ":run /src/examples/graphics.jhp\r", "Color picker ") ||
+            !step(ctx, vm, "\x1b[C\x13", " RGB ") ||
+            !step(ctx, vm, "\x01csendkey home 20\nsendkey ctrl-s 20\n\x01c", "Pixel 0 0 RGB 255 255 255") ||
+            !step(ctx, vm, "\x1b", "jihoox> ") { return false }
+    }
+    step(ctx, vm, ":shutdown\r", "[y/N] ") && send(ctx, vm, "y\r")
+}
+
+fn boot(ctx: *Context, esp: str, headless: bool) {
+    let display = if headless { "none" } else { "std" }
+    var cmd = command(ctx, media.qemu(ctx, format(ctx.mem, f"fat:{esp}"), "512M", media.Ps2,
+            ["-display", "none", "-no-reboot", "-vga", display, "-serial", "mon:stdio"]))
+    var input = zeroed(Pipe)
+    expect_equal(os_pipe(&input), 0)
+    cmd.stdin = input.read_fd
+    var vm = zeroed(VM)
+    vm.input = input.write_fd
+    vm.path = to_c(ctx.mem, format(ctx.mem, f"{ctx.tmp}/{display}.log"))
+    cmd.stdout = os_create_mode(vm.path, 0o600)
+    expect(cmd.stdout >= 0)
+    cmd.group = true
+    vm.deadline = os_millis() + 60000
+    expect_equal(process.start(ctx.mem, &cmd, &vm.child), 0)
+    os_close(input.read_fd)
+    os_close(cmd.stdout)
+    let passed = session(ctx, &vm, headless)
+    var status = zeroed(process.Exit)
+    let stopped = passed && vm.child.pid > 0 && process.wait(&vm.child, 5000, &status) == 1
+    os_close(input.write_fd)
+    if vm.child.pid > 0 {
+        process.terminate(&vm.child, true)
+        process.wait(&vm.child, -1, &status)
+    }
+    let data = file.read(ctx.mem, vm.path, 262144)
+    if data != null { vm.log = str(view(data)) }
+    if !stopped || status.code != 0 || status.signal != 0 || !contains(vm.log, "Powering off...") {
+        fail(format(ctx.mem, f"Graphics boot failed waiting for '{vm.waiting}'\n{vm.log}"))
+    }
+}
+
+pub fn test_display(ctx: *Context) {
+    let esp = format(ctx.mem, f"{ctx.tmp}/ESP")
+    pack.snapshot(ctx, "root", format(ctx.mem, f"{ctx.tmp}/root"))
+    pack.snapshot(ctx, "src", format(ctx.mem, f"{ctx.tmp}/src"))
+    for pair in [["files", "denied"], ["console", "console"], ["console,files,tasks,clock", "probe"]] {
+        let name = pair[1]
+        jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "--services", pair[0],
+                "tests/fixtures/graphics_probe.jhp", "-o", format(ctx.mem, f"{ctx.tmp}/root/{name}")])
+    }
+    cd(ctx, ctx.tmp)
+    media.prepare(ctx, esp, media.Interactive)
+    boot(ctx, esp, false)
+    boot(ctx, esp, true)
+}
