@@ -680,6 +680,25 @@ pub fn resume(c: *Console) {
     c.suspended = false
 }
 
+// The pixel client owns the whole display. The transcript continues to
+// collect output in RAM while the client draws over the visible grid.
+pub fn begin_pixels(c: *Console) -> bool {
+    if c.blocked || c.screen.base == null || !suspend(c) { return false }
+    box(c, 0, 0, c.screen.width as i64, c.screen.height as i64, 0)
+    true
+}
+
+// All cached cells, the title strip and the margins may have been
+// overwritten. Repaint from the transcript, including previously unchanged
+// glyphs. The caller restores the title after releasing the display.
+pub fn end_pixels(c: *Console) {
+    if !c.suspended { return }
+    box(c, 0, 0, c.screen.width as i64, c.screen.height as i64, PAPER)
+    let cells = c.cells
+    for i in 0..cells.len { cells[i] = zeroed(Cell) }
+    resume(c)
+}
+
 // Paint a clipped field without touching the transcript or its cursor.
 pub fn field(c: *Console, row: i64, col: i64, width: i64, text: str, style: u8) {
     let empty: str = ""

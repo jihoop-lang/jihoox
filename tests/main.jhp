@@ -17,6 +17,7 @@ pub import "cases/heap.jhp" as heap
 pub import "cases/regions.jhp" as regions
 pub import "cases/framebuffer.jhp" as framebuffer
 pub import "cases/screen.jhp" as screen
+pub import "cases/graphics.jhp" as graphics
 pub import "cases/console.jhp" as console
 pub import "cases/jx.jhp" as jx
 pub import "cases/request.jhp" as request

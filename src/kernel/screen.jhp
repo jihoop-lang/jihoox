@@ -1,6 +1,10 @@
 // One owner per physical console. No address from the calling process
 // survives the syscall, so cleanup also works after switching page tables.
 import "../api/screen.jhp" as api
+import "../sdk/gfx_types.jhp" as gfx
+import "../drivers/keys.jhp" as keys
+import "pixels.jhp" as pixels
+import std.utf8 as utf8
 import "../drivers/framebuffer.jhp" as fb
 import "../process/request.jhp" { Memory, mapped, snapshot }
 import "../text.jhp" as cells
@@ -8,6 +12,7 @@ import "../text.jhp" as cells
 pub struct Session {
     owner: i64
     private alternate: bool
+    private graphics: bool
     private packet: api.Packet
 }
 
@@ -23,7 +28,7 @@ pub struct Display {
 pub fn release(s: *Session, d: Display, pid: i64) {
     if pid < 2 || s.owner != pid { return }
     if s.alternate { d.write(d.context, "\x1b[?1049l") }
-    fb.resume(d.console)
+    if s.graphics { fb.end_pixels(d.console) } else { fb.resume(d.console) }
     fb.title(d.console, "Workspace", d.status)
     *s = zeroed(Session)
 }
@@ -67,7 +72,7 @@ fn serial(s: *Session, d: Display, m: Memory, address: i64, size: i64) -> i64 {
 // A shared transcript or an inherited file descriptor is not ownership.
 pub fn call(s: *Session, d: Display, pid: i64, m: Memory, op: i64, a: i64, b: i64) -> i64 {
     if pid < 2 || pid != d.foreground { return -13 }
-    if s.owner != 0 && s.owner != pid { return -16 }
+    if s.graphics || (s.owner != 0 && s.owner != pid) { return -16 }
     let c = d.console
     let rows = fb.height(c)
     let com1 = d.serial || rows == 0
@@ -95,4 +100,64 @@ pub fn call(s: *Session, d: Display, pid: i64, m: Memory, op: i64, a: i64, b: i6
         fb.tail(c, a)
     } else { return -22 }
     0
+}
+
+
+pub fn graphical(s: *Session) -> bool { s.graphics }
+
+// Translate one queued key. Navigation occupies a separate range from
+// Unicode text. C0 bytes for Ctrl+A..Z carry the unmodified letter.
+fn keyboard(q: *keys.Keys, out: *gfx.Event) -> i64 {
+    let ch = keys.pop(q)
+    if ch == 0 { return 0 }
+    var event = zeroed(gfx.Event)
+    event.kind = gfx.KEY
+    if ch == keys.TEXT {
+        event.text = utf8.decode_slice(keys.text(q)).code
+        event.key = event.text
+    } else if ch >= keys.LEFT && ch <= keys.PAGE_DOWN {
+        event.key = gfx.LEFT + (ch as i64 - keys.LEFT as i64)
+    } else if ch == 8 || ch == 127 { event.key = gfx.BACKSPACE }
+    else if ch == 9 { event.key = gfx.TAB }
+    else if ch == 10 || ch == 13 { event.key = gfx.ENTER }
+    else if ch == 27 { event.key = gfx.ESCAPE }
+    else if ch >= 1 && ch <= 26 {
+        event.key = ch as i64 + 96
+        event.mods = gfx.CTRL
+    } else {
+        event.key = ch as i64
+        if ch >= 32 && ch < 127 { event.text = event.key }
+    }
+    *out = event
+    1
+}
+
+// Share the same foreground lease and cleanup paths as the text editor.
+// Validate the event destination before consuming input on every retry.
+pub fn graphics(s: *Session, d: Display, pid: i64, m: Memory, op: i64, address: i64,
+        timeout: i64, q: *keys.Keys) -> i64 {
+    if pid < 2 || pid != d.foreground { return -13 }
+    if timeout < -1 || (op != gfx.NEXT && timeout != 0) { return -22 }
+    let c = d.console
+    if op == gfx.OPEN {
+        if s.owner != 0 { return -16 }
+        let surface = fb.surface(c)
+        if surface.base == null || fb.blocked(c) { return -19 }
+        if !mapped(m, address, size_of(gfx.Display), 8, true) { return -14 }
+        if !fb.begin_pixels(c) { return -16 }
+        s.owner = pid
+        s.graphics = true
+        *(address as *gfx.Display) = gfx.Display { width: surface.width as i64, height: surface.height as i64 }
+        return 0
+    }
+    if !s.graphics || s.owner != pid { return -13 }
+    if op == gfx.CLOSE { release(s, d, pid); return 0 }
+    if op == gfx.NEXT {
+        if !mapped(m, address, size_of(gfx.Event), 8, true) { return -14 }
+        return keyboard(q, address as *gfx.Event)
+    }
+    if op != gfx.BLIT && op != gfx.DAMAGE { return -22 }
+    if fb.blocked(c) { return -19 }
+    var surface = fb.surface(c)
+    pixels.upload(&surface, m, address, op == gfx.DAMAGE)
 }

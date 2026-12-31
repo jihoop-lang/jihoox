@@ -42,8 +42,17 @@ fn keyboard_signals(k: *Kernel, waiting: *user.Process) -> bool {
     true
 }
 
+fn wake_graphics(k: *Kernel) {
+    for i in sched.FIRST..COUNT {
+        let t = &k.queue.tasks[i]
+        if t.state == sched.Polling && t.key == gfx.NR { t.state = sched.Ready }
+    }
+}
+
 fn handle_keys(k: *Kernel) {
     if !keys.pending(&k.input) { return }
+    // Graphics applications receive Esc and control chords directly.
+    if screen.graphical(&k.screen) { wake_graphics(k); return }
     let initial = &k.queue.tasks[sched.INIT]
     if initial.state == sched.Reading { initial.state = sched.Ready; return }
     if k.waiting != 0 {

@@ -215,6 +215,18 @@ fn service(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, core: i
     if nr == jx.NR_GETTID { return t.tid }
     if !p.legacy && nr == machine_api.NR { return machine_info(k, p, f) }
     if !p.legacy && nr == shell.NR_SHELL { return shell_call(k, p, t, f, retry) }
+    if !p.legacy && nr == gfx.NR {
+        if p.pid != k.foreground || !user.attached(p) { return -13 }
+        if k.prompt.owner != 0 { return -16 }
+        let result = screen.graphics(&k.screen, display(k), p.pid, user.memory(p), f.rdi, f.rsi, f.rdx, &k.input)
+        if result != 0 { return result }
+        if f.rdi == gfx.CLOSE { wake_graphics(k) }
+        if f.rdi == gfx.NEXT && f.rdx != 0 {
+            let until = if retry { t.deadline } else { time.after_ms(k.ticks, f.rdx) }
+            if f.rdx < 0 || until > k.ticks { sched.block(t, sched.Polling, gfx.NR, until) }
+        }
+        return 0
+    }
     if !p.legacy && (nr == screen_api.NR_SCREEN || nr == NR_CONSOLE) {
         if p.pid != k.foreground || !user.attached(p) { return -13 }
         if nr == NR_CONSOLE {

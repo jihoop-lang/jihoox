@@ -1,0 +1,159 @@
+import std.testing { expect, expect_equal }
+import std.arena { arena, release, alloc_array }
+import libjihoop.jihoox as jx
+import libjihoop.platform { os_map, os_unmap }
+import "../../src/sdk/gfx_types.jhp" as gfx
+import "../../src/api/screen.jhp" as text
+import "../../src/boot/info.jhp" { Screen }
+import "../../src/drivers/framebuffer.jhp" as fb
+import "../../src/drivers/keys.jhp" as keys
+import "../../src/kernel/pixels.jhp" as pixels
+import "../../src/kernel/screen.jhp" as panel
+import "../../src/process/request.jhp" { Memory }
+import "../../src/process/services.jhp" as services
+import "../../testing/display.jhp" { RAM, PIXELS, pages_at, start, same }
+
+const PID = 42
+struct Request { address: i64, count: i64, area: gfx.Region }
+struct Caller {
+    display: gfx.Display
+    event: gfx.Event
+    upload: Request
+    data: [16]u32
+    readable: i64
+}
+
+fn access(context: *u8, address: i64, n: i64, write: bool) -> bool {
+    let c = context as *Caller
+    if write {
+        return (address == &c.display as i64 && n == size_of(gfx.Display)) ||
+            (address == &c.event as i64 && n == size_of(gfx.Event))
+    }
+    if address == &c.upload as i64 { return n == size_of(Request) }
+    let base = &c.data[0] as i64
+    n > 0 && address >= base && address <= base + c.readable - n
+}
+
+fn memory(c: *Caller) -> Memory { Memory { context: c as *u8, access: access } }
+
+fn copy(s: *Screen, c: *Caller, damage: bool) -> i64 {
+    pixels.upload(s, memory(c), &c.upload as i64, damage)
+}
+
+pub fn test_clipping() {
+    expect_equal(size_of(Request), size_of(gfx.Upload))
+    var c = zeroed(Caller)
+    c.readable = 64
+    for i in 0..16 { c.data[i] = 0xff123400u32 + i as u32 }
+    let src = &c.data[0] as i64
+    var dst = [9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32]
+    var s = Screen { base: &dst[0], width: 3, height: 2, stride: 4, size: 32, bgr: true }
+    c.upload = Request { address: src, count: 16, area: gfx.Region { stride: 4, x: -1, y: -1, width: 4, height: 4 } }
+    expect_equal(copy(&s, &c, false), 0)
+    expect(dst == [0x123405u32, 0x123406u32, 0x123407u32, 9u32, 0x123409u32, 0x12340au32, 0x12340bu32, 9u32])
+    s.bgr = false
+    c.upload.area = gfx.Region { stride: 4, x: 1, y: 1, width: 0x7fffffffffffffff, height: 2 }
+    expect_equal(copy(&s, &c, true), 0)
+    expect(dst == [0x123405u32, 0x123406u32, 0x123407u32, 9u32, 0x123409u32, 0x053412u32, 0x063412u32, 9u32])
+    c.upload.area = gfx.Region { stride: 4, x: -1, y: -1, width: 2, height: 2 }
+    expect_equal(copy(&s, &c, true), 0)
+    expect_equal(dst[0], 0x003412u32)
+    expect_equal(dst[1], 0x123406u32)
+}
+
+// Failure on the final byte cannot leave the first row partially painted.
+pub fn test_unmapped() {
+    var c = zeroed(Caller)
+    let src = &c.data[0] as i64
+    var dst = [1u32, 2u32, 3u32, 4u32]
+    var s = Screen { base: &dst[0], width: 2, height: 2, stride: 2, size: 16, bgr: true }
+    c.upload = Request { address: src, count: 4, area: gfx.Region { stride: 2, x: 0, y: 0, width: 2, height: 2 } }
+    c.readable = 15
+    expect_equal(copy(&s, &c, false), -14)
+    c.readable = 16
+    for bad in [0, src + 1, 0x7ffffffffffffffc] {
+        c.upload.address = bad
+        expect_equal(copy(&s, &c, false), -14)
+    }
+    c.upload.address = src
+    for length in [-1, 3, 0x2000000000000000] {
+        c.upload.count = length
+        expect_equal(copy(&s, &c, false), -22)
+    }
+    c.upload.count = 4
+    for stride in [-1, 0, 1, 3, 0x7fffffffffffffff] {
+        c.upload.area.stride = stride
+        expect_equal(copy(&s, &c, false), -22)
+    }
+    c.upload.area.stride = 2
+    c.upload.area.x = -0x7fffffffffffffff - 1
+    c.upload.area.width = 0x7fffffffffffffff
+    expect_equal(copy(&s, &c, false), 0)
+    c.upload.area.x = -0x7ffffffffffffffe
+    expect_equal(copy(&s, &c, false), -22)
+    expect(dst == [1u32, 2u32, 3u32, 4u32])
+}
+
+struct Fixture {
+    caller: Caller
+    session: panel.Session
+    console: fb.Console
+    input: keys.Keys
+}
+
+fn display(f: *Fixture) -> panel.Display {
+    panel.Display { console: &f.console, foreground: PID, status: "Ready", serial: false, context: null, write: null }
+}
+
+fn call(f: *Fixture, op: i64, address: i64, timeout: i64) -> i64 {
+    panel.graphics(&f.session, display(f), PID, memory(&f.caller), op, address, timeout, &f.input)
+}
+
+pub fn test_foreground() {
+    expect_equal(services.required(gfx.NR, false, 0), jx.CONSOLE)
+    expect_equal(services.required(gfx.NR, true, -1), jx.CONSOLE)
+    expect_equal(services.required(gfx.NR, false, 1), jx.CONSOLE | jx.CLOCK)
+    var f = zeroed(Fixture)
+    let info = &f.caller.display as i64
+    let event = &f.caller.event as i64
+    expect_equal(call(&f, gfx.OPEN, info, 0), -19)
+    expect_equal(call(&f, gfx.NEXT, event, 0), -13)
+    let base = os_map(RAM)
+    defer os_unmap(base as *u8, RAM)
+    var pages = pages_at(base)
+    let mem = arena()
+    defer release(mem)
+    let actual = alloc_array(u32, mem, PIXELS)
+    let reference = alloc_array(u32, mem, PIXELS)
+    var c = zeroed(fb.Console)
+    start(&f.console, actual, &pages)
+    start(&c, reference, &pages)
+    expect_equal(call(&f, gfx.OPEN, info + 1, 0), -14)
+    expect_equal(panel.graphics(&f.session, display(&f), PID + 1, memory(&f.caller), gfx.OPEN, info, 0, &f.input), -13)
+    expect_equal(call(&f, gfx.OPEN, info, 0), 0)
+    expect_equal(f.caller.display.width, 360)
+    expect_equal(f.caller.display.height, 160)
+    expect_equal(call(&f, gfx.OPEN, info, 0), -16)
+    expect_equal(panel.call(&f.session, display(&f), PID, memory(&f.caller), text.CLOSE, 0, 0), -16)
+    expect_equal(call(&f, gfx.NEXT, event, -2), -22)
+    expect_equal(call(&f, gfx.NEXT, event, 0), 0)
+    for byte in "\x1b[C\x13한" { keys.serial(&f.input, byte) }
+    expect_equal(call(&f, gfx.NEXT, info, 0), -14)
+    expect_equal(call(&f, gfx.NEXT, event, 0), 1)
+    expect_equal(f.caller.event.key, gfx.RIGHT)
+    expect_equal(call(&f, gfx.NEXT, event, 0), 1)
+    expect_equal(f.caller.event.key, 115)
+    expect_equal(f.caller.event.mods, gfx.CTRL)
+    expect_equal(call(&f, gfx.NEXT, event, 0), 1)
+    expect_equal(f.caller.event.text, 0xd55c)
+    fb.write(&f.console, "in session\n")
+    fb.write(&c, "in session\n")
+    for i in 0..PIXELS { if actual[i] != 0 { return expect(false) } }
+    panel.release(&f.session, display(&f), PID + 1)
+    expect(panel.graphical(&f.session))
+    panel.release(&f.session, display(&f), PID)
+    same(actual, reference)
+    expect_equal(call(&f, gfx.OPEN, info, 0), 0)
+    expect_equal(call(&f, gfx.CLOSE, 0, 0), 0)
+    same(actual, reference)
+}

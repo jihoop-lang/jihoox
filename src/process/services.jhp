@@ -4,6 +4,7 @@ import "../sdk/inventory.jhp" as machine
 import "../api/replace.jhp" as replace
 import "../sdk/link_abi.jhp" as link
 import "../api/catalog.jhp" as catalog
+import "../sdk/gfx_types.jhp" as gfx
 import "../api/screen.jhp" as screen
 import "../api/console.jhp" as transcript
 
@@ -38,6 +39,7 @@ pub fn required(nr: i64, console: bool, timeout: i64) -> i64 {
     if nr == jx.NR_REDIRECT { return stream(console) }
     if nr == machine.NR { return jx.CONSOLE }
     if nr == shell.NR_SHELL { return jx.CONSOLE | jx.FILES }
+    if nr == gfx.NR { return if timeout > 0 { jx.CONSOLE | jx.CLOCK } else { jx.CONSOLE } }
     if nr == screen.NR_SCREEN || nr == transcript.NR_CONSOLE { return jx.CONSOLE }
     if nr >= jx.NR_JOBS && nr <= jx.NR_JOB_TEST { return jx.SERVICES }
     if nr == jx.NR_READ || nr == jx.NR_WRITE || nr == jx.NR_CLOSE || nr == jx.NR_IOCTL ||

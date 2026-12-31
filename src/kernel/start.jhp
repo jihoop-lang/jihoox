@@ -10,6 +10,7 @@ import "../process/link.jhp" as links
 import "../sdk/link_abi.jhp" as link_api
 import "../process/services.jhp" as services
 import "../process/request.jhp" as request
+import "../sdk/gfx_types.jhp" as gfx
 import "../api/screen.jhp" as screen_api
 import "../api/console.jhp" { NR_CONSOLE, FINISH as FINISH_LINE }
 import "screen.jhp" as screen
