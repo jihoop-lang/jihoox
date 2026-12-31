@@ -13,6 +13,6 @@ pub fn dependencies() = [
     git("tui", "https://github.com/jihoop-lang/tui.git", rev("48e23489dd9a3e60da7b64f094022eaafd3adab9")),
     git("gui", "https://github.com/jihoop-lang/gui.git", rev("0cdeb253fe315f50076643aa1941451ddd3bba43")),
     git("jway", "https://github.com/jihoop-lang/jway.git", rev("16d928dd5a688d680f04f787549a8df0ff7808e4")),
-    git("jem", "https://github.com/jihoop-lang/jem.git", rev("44e5cfbbc00c5adcc5dcded9d9d6c777ee6adc3d")),
-    git("jwc", "https://github.com/jihoop-lang/jwc.git", rev("01e2fc2075375462199974e425be6f5115964152")),
+    git("jem", "https://github.com/jihoop-lang/jem.git", rev("94cd98cf2650cf77711e2a05b2b180a21fbe170c")),
+    git("jwc", "https://github.com/jihoop-lang/jwc.git", rev("33e958b705008d92159b20968a490a867b62b3bf")),
 ]

@@ -1,0 +1,94 @@
+// Exercise the same locked applications and FAT disk as desktop_image.
+// Observe real pixels separately from shell status and compositor tracing.
+import std.build { Context }
+import std.text { contains, starts_with }
+import "../../tools/media.jhp" as media
+import "../../tools/desktop.jhp" as apps
+import "../../testing/monitor.jhp" { VM, boot, step, send, observe }
+
+fn paint(pixels: str, rgb: str, minimum: i64) -> bool {
+    var i = 0
+    var n = 0
+    while i >= 0 && i <= pixels.len - 3 {
+        if i + 3 < i || i + 3 > pixels.len { return false }
+        if pixels[i..i+3] == rgb {
+            n += 1
+            if n >= minimum { return true }
+        }
+        i += 3
+    }
+    false
+}
+
+fn editor(pixels: str) -> bool { paint(pixels, "\x11\x18\x21", 20000) }
+fn both(pixels: str) -> bool { editor(pixels) && paint(pixels, "\x1a\x27\x32", 10000) }
+fn terminal(pixels: str) -> bool { !editor(pixels) && !paint(pixels, "\x1a\x27\x32", 10000) }
+
+fn workspace(ctx: *Context, vm: *VM) -> bool {
+    // The prompt has no raw command channel. Spaces stay inside one argument.
+    if !step(ctx, vm, "jihoox.launch(\"/bin/jwc\", [\"--trace\", \"--studio\", \"/tmp/한 글.jhp\"])\r",
+            "JWC ready. Ctrl+G opens commands.") ||
+        !observe(ctx, vm, "two client frames", both) ||
+        !step(ctx, vm, "\x07\t", "JWC focus ") ||
+        !step(ctx, vm, "\x07t", "JWC layout 1 grid") ||
+        !step(ctx, vm, "\x07\t", "JWC focus ") ||
+        !observe(ctx, vm, "tiled windows", both) { return false }
+
+    // A type error marks the offending expression. Repair the unsaved line
+    // and wait for the new compiler process to produce its success badge.
+    if !send(ctx, vm, "fn answer() -> i64 = z\x02") ||
+        !observe(ctx, vm, "compiler error", fn(p) => paint(p, "\xff\x75\x89", 80)) ||
+        !send(ctx, vm, "\x1b[F\x0842\x02") ||
+        !observe(ctx, vm, "compiler success", fn(p) => paint(p, "\x53\xda\x9d", 80)) { return false }
+
+    // Compose Hangul, append literal UTF-8 and paste more than a full input
+    // queue. A later Ctrl+S and close must never overtake a deferred key.
+    let chunk: str = "abcdefghijklmnopqrstuvwxyz0123456789"
+    let text = format(ctx.mem, f"{chunk}{chunk}{chunk}{chunk}!")
+    let burst = format(ctx.mem, f" // \x0bgksrmf\x0b 세계 {text}\x13\x07w")
+    let saved = format(ctx.mem, f"\nfn answer() -> i64 = 42 // 한글 세계 {text}\njihoox> ")
+    if !step(ctx, vm, burst, "JWC removed ") ||
+        !step(ctx, vm, "\x07w", "JWC removed ") ||
+        !step(ctx, vm, "\x07q", "\n0\njihoox> ") ||
+        contains(vm.log, "JWC protocol error") ||
+        !observe(ctx, vm, "return to the text workspace", terminal) ||
+        !step(ctx, vm, "jihoox.cat(\"/tmp/한 글.jhp\")\r", saved) { return false }
+
+    // The same editor also owns the display directly without a parent.
+    send(ctx, vm, "jihoox.jem_ko(\"/tmp/한 글.jhp\")\r") &&
+        observe(ctx, vm, "foreground editor", editor) &&
+        step(ctx, vm, "\x11", "\n0\njihoox> ") &&
+        observe(ctx, vm, "foreground editor released its pixels", terminal)
+}
+
+fn session(ctx: *Context, vm: *VM, headless: bool) -> bool {
+    if !step(ctx, vm, "", "jihoox> ") ||
+        !step(ctx, vm, "jihoox.has_desktop()\r", "\ntrue\njihoox> ") { return false }
+    if headless {
+        if !step(ctx, vm, "jihoox.gui()\r", "JWC needs a foreground graphics display. -19\n3\njihoox> ") {
+            return false
+        }
+    } else {
+        if !step(ctx, vm, "jihoox.run(\"/examples/desktop/rebuild.jhp\")\r", "Desktop rebuild complete\n0\njihoox> ") ||
+            !step(ctx, vm, "jihoox.gui_ko()\r", "JWC ready. Ctrl+G opens commands.") ||
+            !observe(ctx, vm, "Korean desktop", both) ||
+            !step(ctx, vm, "\x07qq", "\n0\njihoox> ") ||
+            !observe(ctx, vm, "desktop closed", terminal) ||
+            !workspace(ctx, vm) ||
+            !send(ctx, vm, "jihoox.run(\"/bin/compass\")\r") ||
+            !observe(ctx, vm, "Canvas direct display", fn(p) => starts_with(p, "\x10\x1e\x2a")) ||
+            !step(ctx, vm, "\x1b", "\n0\njihoox> ") { return false }
+    }
+    step(ctx, vm, "jihoox.shutdown()\r", "[y/N] ") && send(ctx, vm, "y\r")
+}
+
+// Build and reproduce inside the guest, then edit, save, reopen and quit.
+pub fn test_boot(ctx: *Context) {
+    apps.fetch(ctx)
+    let esp = format(ctx.mem, f"{ctx.tmp}/ESP")
+    let disk = format(ctx.mem, f"{ctx.tmp}/desktop.img")
+    media.prepare_volume(ctx, esp, media.Interactive, "", true)
+    media.disk(ctx, esp, disk)
+    boot(ctx, disk, false, 300000, session)
+    boot(ctx, disk, true, 60000, session)
+}

@@ -99,7 +99,12 @@ pub fn gui() -> i64 { desktop(["--studio"]) }
 pub fn gui_ko() -> i64 { desktop(["--lang", "ko", "--studio"]) }
 pub fn jem(path: str) -> i64 {
     if path == "" { return run("/bin/jem") }
-    launch("/bin/jem", [path])
+    launch("/bin/jem", ["--", path])
+}
+
+pub fn jem_ko(path: str) -> i64 {
+    if path == "" { return launch("/bin/jem", ["--ko"]) }
+    launch("/bin/jem", ["--ko", "--", path])
 }
 
 // Command aliases can also control an unbound job by its printed PID.

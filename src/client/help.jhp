@@ -46,7 +46,7 @@ fn help(topic: str) {
   :prove a.jihoop -> proof      독립 검사기로 증명 확인
   :checked ko                   증명과 효과 검사    :quit   돌아오기
   jihoox.fetch()                시스템 정보 요약     jihoox.info()  값 읽기
-  jihoox.gui_ko()               한글 데스크톱        jihoox.jem("a.jhp")  편집
+  jihoox.gui_ko()               한글 데스크톱        jihoox.jem_ko("a.jhp")  편집
   :link                         이더넷 상태 확인  :link up   자동 협상
   :gpu                          그래픽 장치와 가속 상태 확인
   :gpu on / :gpu off            스크롤과 화면 채우기 가속 켜기 / 끄기
