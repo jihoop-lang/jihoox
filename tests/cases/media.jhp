@@ -1,5 +1,8 @@
 import std.build { Context, capture, cd, entries, files, jihoop, mkdir, read, set_env, write, replace_file }
 import std.slice { clone }
+import std.bytes { copy_into }
+import libjihoop.jihoox as abi
+import libjihoop.jx as jx
 import std.arena { alloc_slice }
 import std.string { to_c }
 import libjihoop.platform { os_file_info, os_symlink, os_rename_new, os_create_private, os_resize_file, os_close }
@@ -102,6 +105,65 @@ pub fn test_cache_recovery(ctx: *Context) {
     replace_file(ctx, "out/other", "keep")
     expect_equal(build_cached(ctx, "f", false), first)
     expect_equal(read(ctx, path), "keep")
+}
+
+fn programs(ctx: *Context, dir: str, hits: i64) -> [3]str {
+    mkdir(ctx, dir)
+    let efi = format(ctx.mem, f"{dir}/app.efi")
+    let editor = format(ctx.mem, f"{dir}/editor")
+    let shell = format(ctx.mem, f"{dir}/shell")
+    expect_equal(compiler.system(ctx, "inputs", "src/main.jhp", efi, editor, shell), hits)
+    expect_image(efi, "uefi")
+    expect_image(editor, "jihoox")
+    expect_image(shell, "jihoox")
+    let output = [read(ctx, efi), read(ctx, editor), read(ctx, shell)]
+    expect_equal(jx.inspect(output[1]).services, abi.SERVICES)
+    expect_equal(jx.inspect(output[2]).services, abi.CONSOLE | abi.FILES)
+    output
+}
+
+// A root-only edit leaves the kernel and both clients reusable. Changes
+// to either staged tree or the requested optimization trigger clean builds.
+pub fn test_system_cache(ctx: *Context) {
+    cd(ctx, ctx.tmp)
+    mkdir(ctx, "out")
+    mkdir(ctx, "inputs/src/client")
+    mkdir(ctx, "inputs/lib")
+    set_env(ctx, "JIHOOX_NO_CACHE", "")
+    set_env(ctx, "JIHOOX_COMPILER", "")
+    write(ctx, "inputs/src/main.jhp", `import "../lib/value.jhp" { status }
+fn efi_main(image: *u8, table: *u8) -> u64 = status()`)
+    write(ctx, "inputs/lib/value.jhp", "pub fn status() -> u64 = 41u64")
+    write(ctx, "inputs/src/client/edit.jhp", "fn main() -> i64 = 1")
+    write(ctx, "inputs/src/client/shell.jhp", "fn main() -> i64 = 2")
+    let first = programs(ctx, "a", 0)
+    mkdir(ctx, "root")
+    write(ctx, "root/hello.jhp", "println(42)")
+    expect(programs(ctx, "b", 3) == first)
+    replace_file(ctx, "inputs/lib/value.jhp", "pub fn status() -> u64 = 42u64")
+    let changed = programs(ctx, "c", 0)
+    expect(first[0] != changed[0] && first[1] == changed[1] && first[2] == changed[2])
+    replace_file(ctx, "inputs/src/client/edit.jhp", "fn main() -> i64 = 3")
+    let edited = programs(ctx, "d", 0)
+    expect(edited[0] == changed[0] && edited[1] != changed[1] && edited[2] == changed[2])
+    ctx.opt = if ctx.opt == "-O0" { "-O3" } else { "-O0" }
+    let next = programs(ctx, "e", 0)
+    expect(programs(ctx, "f", 3) == next)
+    // Pair the shell's 32-byte key with the editor's image and digest.
+    // Reuse must fail because the shell cannot inherit the wider grant.
+    let wide = clone(u8, ctx.mem, read(ctx, "out/.guest-editor"))
+    let shell = read(ctx, "out/.guest-shell")
+    if wide.len < 32 || shell.len < 32 { return expect(false) }
+    expect(copy_into(wide[..32], shell[..32]))
+    replace_file(ctx, "out/.guest-shell", str(wide))
+    expect(programs(ctx, "g", 2) == next)
+    replace_file(ctx, "out/.guest-kernel", "truncated")
+    set_env(ctx, "JIHOOX_NO_CACHE", "1")
+    expect(programs(ctx, "h", 0) == next)
+    expect_equal(read(ctx, "out/.guest-kernel"), "truncated")
+    set_env(ctx, "JIHOOX_NO_CACHE", "")
+    expect(programs(ctx, "i", 2) == next)
+    expect(programs(ctx, "j", 3) == next)
 }
 
 // The host compiler is an ELF. A supplied guest must be a native JX64 image.

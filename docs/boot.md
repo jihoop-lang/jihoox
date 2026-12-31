@@ -31,13 +31,19 @@ for a byte-identical kernel rebuild.
 
 ## Rebuild after an edit
 
-The [builder](../tools/compiler.jhp) keeps one optimized guest compiler in
-`out/.guest-compiler`. Editing `src/` or `root/` leaves this compiler reusable.
-Every build still assembles the firmware, editor, shell and archive.
-The build stages the compiler, proof checker and library together.
-A SHA-256 key covers the host executable, cross-build options and sorted
-relative paths and contents in all three trees. Reuse requires both an
-intact image digest and a valid JX64 layout.
+The [builder](../tools/compiler.jhp) keeps four separate executable
+outputs. Editing examples under `root/`, changing boot modes or choosing a
+different inbox can reuse all four. Each build packs a fresh archive.
+
+| Stored file | Rebuild when these change |
+| --- | --- |
+| `out/.guest-compiler` | Host compiler, `compiler/`, `proof/` or `lib/` |
+| `out/.guest-kernel`, `out/.guest-editor`, `out/.guest-shell` | Host compiler, `src/`, `lib/` or optimization level |
+
+SHA-256 keys cover the host executable, target, entry, build flags and
+the sorted relative names and contents of the staged files. Reuse requires
+a matching key, an intact image digest and a valid image layout. The
+builder checks JX64 grants as well. The shell gets only console and files.
 
 The cache is a private local build output. Keep it in a trusted workspace.
 A missing, damaged or unwritable cache cannot block a fresh build. The
@@ -50,10 +56,10 @@ To compile from source without reading or updating the cache, run
 JIHOOX_NO_CACHE=1 jihoop build --offline -O3
 ```
 
-To force a fresh cache on the next build, remove only `out/.guest-compiler`.
+To refresh a cached artifact, remove just its file from the table.
 Other files under `out/` can contain your saved workspace.
-`jihoop test --offline -O3 media/cache media/cache_recovery` checks
-invalidation, recovery and the bypass on a small compiler fixture.
+`jihoop test --offline -O3 media/cache media/cache_recovery media/system_cache`
+checks source and flag changes, grants, recovery and the bypass.
 
 ## Try a boot
 
