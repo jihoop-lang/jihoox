@@ -156,7 +156,11 @@ fn walk(start: *Node, path: str, parents: *Volume) -> Location {
 fn insert(v: *Volume, path: str, data: *u8, len: i64) -> bool {
     let at = walk(&v.root, path, v)
     if at.error != 0 || at.node != null { return false }
-    let mode = if path.len > 5 && path[..5] == "/bin/" { 0o755 } else { 0o644 }
+    // Version 1 archives omit modes. The reserved /hello image must
+    // match a fresh guest compiler output, including its execute bit.
+    let mode = if path == "/hello" { 0o700 }
+    else if path.len > 5 && path[..5] == "/bin/" { 0o755 }
+    else { 0o644 }
     let n = create(v, at.dir, at.leaf, OS_REGULAR | mode)
     if n == null { return false }
     n.data = data

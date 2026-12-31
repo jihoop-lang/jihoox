@@ -382,7 +382,7 @@ fn files(ctx: *Context, vm: *Session) -> bool {
             [":grep my project -> // println\r", "my project/demo.jhp:10:13"],
             [":rm my project/demo.jhp\r", "[y/N] "], ["y\r", "Removed."],
             [":cp /hello -> my pr\tanswer\r", "Copied."],
-            [":stat my project/answer\r", "mode 7"],
+            [":stat my project/answer\r", "mode 700"],
             [":mv my project -> demo\r", "Moved."],
             [":run demo/answer\r", "Exit status 42"],
             [":cp /hello -> demo/answer\r", "Destination exists."],

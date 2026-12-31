@@ -58,6 +58,25 @@ pub fn test_pack(ctx: *Context) {
     expect_equal(fs.file(v, "/bin/jihoop/").len, 0)
 }
 
+// The greeting has the same private executable mode before and after
+// a guest build. Copies keep that mode without granting it to sources.
+pub fn test_greeting(ctx: *Context) {
+    fixture(ctx);
+    write(ctx, "root/hello", "staged")
+    write(ctx, "root/hello.jihoop", "source")
+    pack.image(ctx, "disk", inputs("kit/lib dir", "root"))
+    let image = clone(u8, ctx.mem, read(ctx, "disk"))
+    let v = fs.mount(image.data, image.len, alloc(ctx.mem, 65536), 65536)
+    expect(v != null)
+    expect_equal(fs.item(v, "/hello").mode, 0o700)
+    expect_equal(fs.item(v, "/hello.jihoop").mode, 0o644)
+    expect_equal(fs.item(v, "/bin/jihoop").mode, 0o755)
+    expect_equal(fs.make_dir(v, "/my project"), 0)
+    expect_equal(fs.transfer(v, "/hello", "/my project/answer", false), 0)
+    expect_equal(fs.item(v, "/my project/answer").mode, 0o700)
+    expect_equal(str(fs.file(v, "/my project/answer")), "staged")
+}
+
 // The guest example round-trips binary data without overwriting a caller's file.
 pub fn test_guest(ctx: *Context) {
     let exe = format(ctx.mem, f"{ctx.tmp}/files")
