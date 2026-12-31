@@ -22,14 +22,14 @@ jihoop build nvme --offline -O3 -- --inbox root/examples/project -display none
 복사하고 빌드합니다. [호스트 프로젝트 가져오기 규칙](studio.md#호스트에서-프로젝트-가져오기)이
 그대로 적용됩니다. 게스트에서 수정해도 호스트 프로젝트는 그대로 남습니다.
 
-```text
-:cp /inbox -> /work/demo
-:test /work/demo
-:build /work/demo
-:run /work/demo/out/bin/answer
-:disk
-:sync
-:shutdown
+```jihoop
+jihoox.copy("/inbox", "/work/demo")
+jihoox.test("/work/demo")
+jihoox.build("/work/demo")
+jihoox.run("/work/demo/out/bin/answer")
+jihoox.disk()
+jihoox.sync()
+jihoox.shutdown()
 ```
 
 프로그램이 `The answer is 42`를 출력합니다. `Saved /work`와 세대 번호가
@@ -40,11 +40,11 @@ jihoop build nvme --offline -O3 -- --inbox root/examples/project -display none
 jihoop build resume --offline -- --nvme -display none
 ```
 
-`:run /work/demo/out/bin/answer`를 다시 실행해 보세요.
-`:edit /work/main.jhp`로 파일을 만들고 **Ctrl+S**를 누르면 RAM에 저장됩니다.
-**Esc**로 나온 뒤 **`:sync`**를 입력하면 `/work` 전체를 디스크에 저장합니다.
-해당 파일에 쓰는 작업이 있다면 끝날 때까지 기다리세요. **`:disk`**로 변경
-여부와 사용량을 확인할 수 있습니다. 정상 상태에서 변경 없이 `:sync`를
+`jihoox.run("/work/demo/out/bin/answer")`를 다시 실행해 보세요.
+`jihoox.edit("/work/main.jhp")`로 파일을 만들고 **Ctrl+S**를 누르면 RAM에 저장됩니다.
+**Esc**로 나온 뒤 **`jihoox.sync()`**를 입력하면 `/work` 전체를 디스크에 저장합니다.
+해당 파일에 쓰는 작업이 있다면 끝날 때까지 기다리세요. **`jihoox.disk()`**로 변경
+여부와 사용량을 확인할 수 있습니다. 정상 상태에서 변경 없이 `jihoox.sync()`를
 반복해도 직전 세대가 유지됩니다. **종료할 때 자동으로 저장하지 않습니다.**
 
 **QEMU를 끈 상태에서 `out/nvme.img`를 `out/` 밖에 백업하세요.**
@@ -73,7 +73,7 @@ jihoop build extract --offline -- --nvme previous
 
 [파일 시스템](../../src/fs/disk.jhp)은 최신 세대부터 검사합니다. 헤더, 목록,
 데이터가 손상되면 온전한 이전 세대를 불러올 수 있습니다. 복구 후에는
-파일을 확인하고 이미지를 백업한 뒤 `:sync`를 실행하면 별도 사본을 만듭니다.
+파일을 확인하고 이미지를 백업한 뒤 `jihoox.sync()`를 실행하면 별도 사본을 만듭니다.
 두 세대가 바뀌지 않은 블록을 공유하므로 공유 블록이 손상되면 두 세대 모두
 영향을 받을 수 있습니다. 체크섬은 손상을 감지합니다. 신뢰하는 이미지를 사용하세요.
 
@@ -92,6 +92,12 @@ jihoop build extract --offline -- --nvme previous
 값입니다. 동기 저장 중에는 커널 잠금을 유지합니다. 프로그램은 기존 파일
 API를 사용합니다. 현재는 파티션 테이블이 없는 전용 네임스페이스를 쓰며
 QEMU에서만 검증했습니다.
+
+QEMU 8.2는 일반 NVM 명령 지원과 관리 전용 모드를 동시에 표시합니다.
+이 조합은 [확인한 PCI ID, NVMe 버전과 장치 기능 레지스터 값](../../src/drivers/nvme/layout.jhp)이
+모두 일치할 때만 허용합니다. 디스크는 위와 같은 검사를 거칩니다.
+파일을 저장하기 전에 부팅 기록에 `[ok] NVMe workspace mounted at /work`가
+나타나는지 확인하세요.
 
 | 4 KiB 블록 번호 | 내용 |
 | --- | --- |

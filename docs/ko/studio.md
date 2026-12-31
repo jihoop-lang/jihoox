@@ -19,21 +19,21 @@ EFI 이미지와 studio 아카이브가 짝인지 확인한 뒤 다시 빌드하
 프롬프트에서 프로그램을 복사하고 선언과 함께 저장해 보세요.
 
 ```text
-:mkdir /work/demo
-:cp /examples/hello.jhp -> /work/demo/main.jhp
+jihoox.mkdir("/work/demo")
+jihoox.copy("/examples/hello.jhp", "/work/demo/main.jhp")
 let scale = 7
 :save /work/demo/vars.jhp
-:disk
-:sync
-:shutdown
+jihoox.disk()
+jihoox.sync()
+jihoox.shutdown()
 ```
 
 `y`와 Enter로 종료를 확인하세요. 같은 빌드 명령으로 다시 부팅한 뒤
 아래 명령을 한 줄씩 입력합니다.
 
 ```text
-:ls /work/demo
-:run /work/demo/main.jhp
+jihoox.list("/work/demo")
+jihoox.run("/work/demo/main.jhp")
 :load /work/demo/vars.jhp
 6 * scale
 ```
@@ -53,17 +53,17 @@ jihoop build studio --offline -O3 -- --inbox root/examples/project -display none
 부팅 이미지 안의 `/inbox`에 파일이 들어갑니다. `/work` 아래에 아직 없는 이름으로
 복사한 다음 프로젝트를 검사하고 실행합니다.
 
-```text
-:cp /inbox -> /work/예제
-:check /work/예제
-:test /work/예제
-:build /work/예제
-:run /work/예제/out/bin/answer
-:sync
+```jihoop
+jihoox.copy("/inbox", "/work/예제")
+jihoox.check("/work/예제")
+jihoox.test("/work/예제")
+jihoox.build("/work/예제")
+jihoox.run("/work/예제/out/bin/answer")
+jihoox.sync()
 ```
 
 `The answer is 42`가 출력됩니다. 종료 후 `resume`으로 다시 부팅한 뒤
-같은 `:run` 명령을 실행해 보세요. [호스트로 파일 꺼내기](#호스트로-파일-꺼내기)를
+같은 `jihoox.run`을 호출해 보세요. [호스트로 파일 꺼내기](#호스트로-파일-꺼내기)를
 따라 하면 소스와 빌드 결과를 가져올 수 있습니다.
 
 일반 파일만 가져옵니다. 이름이 점으로 시작하는 항목, `out` 디렉터리, 심볼릭 링크,
@@ -76,12 +76,12 @@ jihoop build studio --offline -O3 -- --inbox root/examples/project -display none
 ## 저장 범위
 
 - 편집기의 **Ctrl+S**는 RAM에 저장합니다. Esc로 프롬프트에 돌아와
-  **`:sync`**를 실행하면 `/work` 전체를 디스크에 저장합니다. 저장한 세대 번호가
-  표시될 때까지 기다리세요. QEMU 창을 닫거나 `:shutdown`을 확인해도
+  **`jihoox.sync()`**를 실행하면 `/work` 전체를 디스크에 저장합니다. 저장한 세대 번호가
+  표시될 때까지 기다리세요. QEMU 창을 닫거나 `jihoox.shutdown()`을 확인해도
   자동 저장되지는 않습니다.
-- **`:disk`**는 각 경로와 권한, 파일 내용을 메모리에 보관한 저장본과 비교합니다.
-  바뀐 내용 없이 **`:sync`**를 반복해도 직전 세대가 유지됩니다. 손상된 저장본을
-  복구한 뒤에는 `:sync`를 실행하면 복사본을 하나 더 기록합니다.
+- **`jihoox.disk()`**는 각 경로와 권한, 파일 내용을 메모리에 보관한 저장본과 비교합니다.
+  바뀐 내용 없이 **`jihoox.sync()`**를 반복해도 직전 세대가 유지됩니다. 손상된 저장본을
+  복구한 뒤에는 `jihoox.sync()`를 실행하면 복사본을 하나 더 기록합니다.
 - 용량을 넘겨도 경로와 헤더를 포함한 사용량을 표시합니다. 한 번에 최대 4,096개 항목과
   4,190,208바이트를 저장합니다. 빈 디렉터리, 바이너리 파일과 실행 권한도
   유지합니다. 한도를 넘거나 `/work`가 없으면 디스크에 쓰기 전에 중단합니다.

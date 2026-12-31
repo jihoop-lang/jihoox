@@ -177,11 +177,18 @@ pub fn test_boot(ctx: *Context) {
 
 const SOURCE: str = "fn main() { println(\"안녕하세요\") }"
 
-fn save(ctx: *Context, vm: *VM, nvme: bool) -> bool {
+// Report the missing mount explicitly if a kernel boots into its RAM fallback.
+fn mounted(ctx: *Context, vm: *VM, nvme: bool) -> bool {
     if !step(ctx, vm, "", "jihoox> ") { return false }
+    vm.waiting = if nvme { "[ok] NVMe workspace mounted at /work" }
+        else { "[ok] Workspace disk mounted at /work" }
+    contains(vm.log, vm.waiting)
+}
+
+fn save(ctx: *Context, vm: *VM, nvme: bool) -> bool {
+    if !mounted(ctx, vm, nvme) { return false }
     if nvme {
-        if !contains(vm.log, "[ok] NVMe workspace mounted at /work") ||
-            !step(ctx, vm, "jihoox.copy(\"/inbox\", \"/work/첫 프로젝트\")\r", "Copied.\njihoox> ") ||
+        if !step(ctx, vm, "jihoox.copy(\"/inbox\", \"/work/첫 프로젝트\")\r", "Copied.\njihoox> ") ||
             !step(ctx, vm, "jihoox.check(\"/work/첫 프로젝트\")\r", "Check passed.\njihoox> ") ||
             !step(ctx, vm, "jihoox.build(\"/work/첫 프로젝트\")\r", "Build complete.\njihoox> ") {
             return false
@@ -197,7 +204,7 @@ fn save(ctx: *Context, vm: *VM, nvme: bool) -> bool {
 }
 
 fn reopen(ctx: *Context, vm: *VM, nvme: bool) -> bool {
-    if !step(ctx, vm, "", "jihoox> ") ||
+    if !mounted(ctx, vm, nvme) ||
         !step(ctx, vm, "jihoox.disk()\r", "\njihoox> ") ||
         !contains(vm.log, "/work matches disk   generation 2") { return false }
     if nvme && !step(ctx, vm, "jihoox.run(\"/work/첫 프로젝트/out/bin/answer\")\r",

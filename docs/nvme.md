@@ -21,14 +21,14 @@ At `jihoox>`, copy the [example project](../root/examples/project) from
 the boot archive and build it. The [inbox rules](studio.md#bring-a-host-project-into-jihoox)
 also apply here. The original host project stays untouched.
 
-```text
-:cp /inbox -> /work/demo
-:test /work/demo
-:build /work/demo
-:run /work/demo/out/bin/answer
-:disk
-:sync
-:shutdown
+```jihoop
+jihoox.copy("/inbox", "/work/demo")
+jihoox.test("/work/demo")
+jihoox.build("/work/demo")
+jihoox.run("/work/demo/out/bin/answer")
+jihoox.disk()
+jihoox.sync()
+jihoox.shutdown()
 ```
 
 The program prints `The answer is 42`. Wait for `Saved /work` and a
@@ -39,11 +39,11 @@ same kernel and archive again, run
 jihoop build resume --offline -- --nvme -display none
 ```
 
-Try `:run /work/demo/out/bin/answer` again. Use `:edit /work/main.jhp`
+Try `jihoox.run("/work/demo/out/bin/answer")` again. Use `jihoox.edit("/work/main.jhp")`
 to create a file. **Ctrl+S** saves in RAM. Press **Esc**, then enter
-**`:sync`** to commit the entire tree under `/work`. Wait for any jobs
-writing those files to finish first. **`:disk`** checks changes and
-capacity. Repeating `:sync` on an unchanged, healthy tree keeps the
+**`jihoox.sync()`** to commit the entire tree under `/work`. Wait for any jobs
+writing those files to finish first. **`jihoox.disk()`** checks changes and
+capacity. Repeating `jihoox.sync()` on an unchanged, healthy tree keeps the
 previous generation. **Shutdown does not save pending edits.**
 
 **Back up `out/nvme.img` outside `out/` while QEMU is stopped.** Do this
@@ -73,7 +73,7 @@ or move files out of `/work` and retry. The saved tree is unchanged.
 The [filesystem](../src/fs/disk.jhp) checks the newest generation first.
 If its header, catalog or data is damaged, an intact older tree can
 still mount. After recovery, inspect the files and back up the image
-before using `:sync` to create an independent copy. Generations can
+before using `jihoox.sync()` to create an independent copy. Generations can
 share unchanged blocks, so damage to a shared block can affect both.
 The checksums detect corruption. Use trusted images.
 
@@ -92,6 +92,12 @@ buffers, with a transfer limit of 64 KiB or the controller's smaller
 limit. Synchronous saves hold the kernel lock. Applications use the
 regular file API. This configuration is tested on QEMU only and uses a
 dedicated namespace with no partition table.
+
+QEMU 8.2 advertises both NVM and admin-only operation. Jihoox accepts
+that combination only for the [known PCI ID, NVMe version and capability
+registers](../src/drivers/nvme/layout.jhp) of its emulated controller.
+The disk checks above still apply. At boot, look for
+`[ok] NVMe workspace mounted at /work` before editing persistent files.
 
 | 4 KiB blocks | Contents |
 | --- | --- |
