@@ -42,6 +42,36 @@ again in the guest or `:files` to run the file example. Verification
 and hardware boots perform both checks and require the freshly built
 greeting to match the archived one byte for byte.
 
+## Build a Jihoox app on the host
+
+From the Jihoox checkout, use a Jihoop 0.30.0 compiler and its matching
+library. The SDK target needs no kernel image, compiler sources or emulator.
+Keep your program outside `out/sdk` because each successful SDK build
+replaces that directory.
+
+```sh
+jihoop build sdk --offline
+cat > out/sdk-demo.jhp <<'JHP'
+import jihoox.version { ABI }
+
+fn main() { println("Jihoox SDK ABI", ABI) }
+JHP
+JIHOOP_LIB="$PWD/out/sdk/lib" jihoop build --offline --target jihoox \
+    --services console out/sdk-demo.jhp -o out/sdk-demo
+```
+
+`out/sdk-demo` is a [JX64](jx.md) application requesting only console
+access. The command sets `JIHOOP_LIB` for that one build. The host library
+installation stays unchanged. In Jihoox, try `import jihoox.version as sdk`
+at the prompt followed by `sdk.ABI`. Both use the [same module](../src/sdk/version.jhp).
+
+The SDK stages `std`, `libjihoop` and the modules in `src/sdk/` under
+`out/sdk/lib`. The boot builder installs those modules in `/lib/jihoox/`
+from the same source snapshot as `/src/sdk/`. Both targets honor a
+`JIHOOX_LIB` override for the guest library. If that library already
+contains `jihoox/`, the file names and contents must match the SDK exactly.
+A conflict leaves the previous build intact.
+
 ## Rebuild after an edit
 
 The [builder](../tools/compiler.jhp) keeps five separate executable

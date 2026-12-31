@@ -39,6 +39,36 @@ Jihoox에서 커널을 다시 빌드해 바이트 단위로 비교할 수 있도
 검사를 모두 수행하고 새로 빌드한 인사 프로그램이 아카이브에 있는
 파일과 바이트 단위로 일치하는지 확인합니다.
 
+## 호스트에서 Jihoox 앱 빌드하기
+
+Jihoox 저장소에서 Jihoop 0.30.0 컴파일러와 같은 버전의 라이브러리를
+사용하세요. SDK를 만들 때 커널 이미지나 컴파일러 소스, 에뮬레이터는
+필요하지 않습니다. 빌드가 성공할 때마다 `out/sdk` 디렉터리를 교체하므로
+프로그램은 그 밖에 저장하세요.
+
+```sh
+jihoop build sdk --offline
+cat > out/sdk-demo.jhp <<'JHP'
+import jihoox.version { ABI }
+
+fn main() { println("Jihoox SDK ABI", ABI) }
+JHP
+JIHOOP_LIB="$PWD/out/sdk/lib" jihoop build --offline --target jihoox \
+    --services console out/sdk-demo.jhp -o out/sdk-demo
+```
+
+`out/sdk-demo`는 콘솔 권한만 요청하는 [JX64](jx.md) 앱입니다.
+`JIHOOP_LIB`는 이 빌드 한 번에만 적용되며 호스트에 설치한 라이브러리는
+그대로 유지됩니다. Jihoox 프롬프트에서는 `import jihoox.version as sdk`를
+입력한 뒤 `sdk.ABI`를 실행해 보세요. 두 환경에서
+[같은 모듈](../../src/sdk/version.jhp)을 사용합니다.
+
+SDK 빌드는 `std`, `libjihoop`과 `src/sdk/`의 모듈을 `out/sdk/lib` 아래에
+배치합니다. 부팅 파일을 만들 때는 `/src/sdk/`와 같은 시점에 복사한 소스를
+`/lib/jihoox/`에 넣습니다. 두 빌드 모두 `JIHOOX_LIB`로 게스트 라이브러리를
+지정할 수 있습니다. 지정한 라이브러리에 이미 `jihoox/`가 있으면 파일 이름과
+내용이 SDK와 모두 일치해야 합니다. 충돌하면 기존 빌드 결과를 유지합니다.
+
 ## 소스를 편집한 뒤 다시 빌드하기
 
 [빌더](../../tools/compiler.jhp)는 실행 파일 다섯 개를 따로 보관합니다.
