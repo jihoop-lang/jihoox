@@ -230,8 +230,8 @@ fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
     styled(log, ":help ko", fb.RUN)
     note(log, "  한글 사용법\n\n")
     if mounted && fs.item(k.disk, "/inbox").directory {
-        styled(log, ":cp /inbox -> /work/demo", fb.RUN)
-        note(log, "   Copy the imported project before editing\n")
+        styled(log, "jihoox.copy(\"/inbox\", \"/work/demo\")", fb.RUN)
+        note(log, "   Copy the project before editing\n")
     }
     if mounted {
         if k.storage.state.recovered || (k.storage.mount != null && k.storage.mount.recovered) {

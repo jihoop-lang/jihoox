@@ -8,6 +8,7 @@ pub import "version.jhp" { ABI }
 pub import "inventory.jhp" { Info, Text, text }
 pub import "adapter.jhp" { Adapter, model, pci_id }
 pub import "terminal.jhp" { clear }
+pub import "symbols.jhp" { Location, locate, source_path, symbol_name }
 pub import libjihoop.kernel { Program, Services, inspect, services }
 
 // The snapshot owns its strings and adapters. A missing console grant

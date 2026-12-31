@@ -1,39 +1,25 @@
 // Run symbol lookup in the shell's address space. The kernel never
 // needs to parse a DWARF program, hold the scheduler lock or grant tasks.
-import libjihoop.jx as jx
-import libjihoop.jx_debug as debug
+import "../sdk/symbols.jhp" as symbols
 import std.arena { Arena }
-import std.file as file
-import std.string { to_c, view }
 import "../text.jhp" { printable }
 import "../ui/line.jhp" { WIDTH }
 import "../ui/invocation.jhp" as invocation
 
 const USAGE: str = "Use :where file, :where file -- name or :where file -- 0xADDRESS.\n"
 
-// Accept the 16 hexadecimal digits printed by the exception handler.
-// JX64 code occupies a 32-bit address range. Reject high bits before
-// any shift can wrap a malformed input back into that range.
-pub fn address(value: str) -> i64 {
-    if value.len < 3 || value.len > 18 || (value[..2] != "0x" && value[..2] != "0X") { return -1 }
-    var pc = 0
-    for ch in value[2..] {
-        if pc > 0x0fffffff { return -1 }
-        pc = pc << 4
-        if ch >= '0' && ch <= '9' { pc += (ch - '0') as i64 }
-        else if ch >= 'a' && ch <= 'f' { pc += (ch - 'a') as i64 + 10 }
-        else if ch >= 'A' && ch <= 'F' { pc += (ch - 'A') as i64 + 10 }
-        else { return -1 }
-    }
-    pc
-}
-
-fn location(mem: *Arena, site: debug.Location, pc: i64) -> str {
-    if site.start == 0 { return "No matching address or unique function in the debug tables.\n" }
+fn location(mem: *Arena, site: *symbols.Location) -> str {
+    if site.error == -8 { return "Not a valid JX64 executable.\n" }
+    if site.error == -61 { return "No debug data. Use :debug source.jhp -> program.\n" }
+    if site.error == -5 { return "Cannot read this program. The limit is 16 MiB.\n" }
+    if site.error == -22 { return USAGE }
+    if site.error == -36 { return "Cannot display this debug name or path.\n" }
+    if site.error != 0 { return "No matching address or unique function in the debug tables.\n" }
+    let pc = site.pc
     // A file can contain arbitrary bytes. Keep controls, escapes and
     // overlong paths out of the terminal and the copyable edit command.
-    let name = site.name
-    let path = site.path
+    let name = symbols.symbol_name(site)
+    let path = symbols.source_path(site)
     if name.len > WIDTH || path.len > WIDTH || !printable(name) || !printable(path) {
         return "Cannot display this debug name or path.\n"
     }
@@ -51,16 +37,8 @@ fn location(mem: *Arena, site: debug.Location, pc: i64) -> str {
 }
 
 pub fn report(mem: *Arena, bytes: []u8, query: str) -> str {
-    let image = jx.inspect(bytes)
-    if image.entry == 0 { return "Not a valid JX64 executable.\n" }
-    if image.debug.len == 0 { return "No debug data. Use :debug source.jhp -> program.\n" }
-    if query.len >= 2 && (query[..2] == "0x" || query[..2] == "0X") {
-        let pc = address(query)
-        if pc < 0 { return USAGE }
-        return location(mem, debug.lookup(bytes, pc), pc)
-    }
-    let site = debug.function(bytes, query)
-    location(mem, site, site.start)
+    var site = symbols.lookup(bytes, query)
+    location(mem, &site)
 }
 
 pub fn inspect(mem: *Arena, argument: str) -> str {
@@ -71,7 +49,6 @@ pub fn inspect(mem: *Arena, argument: str) -> str {
     let query = if args.len == 1 { args[0] } else { "main" }
     if query == "" { return USAGE }
     let full = if path.len > 0 && path[0] == '/' { path } else { format(mem, f"/{path}") }
-    let data = file.read(mem, to_c(mem, full), 16777216)
-    if data == null { return "Cannot read this program. The limit is 16 MiB.\n" }
-    report(mem, view(data), query)
+    var site = symbols.locate(full, query)
+    location(mem, &site)
 }

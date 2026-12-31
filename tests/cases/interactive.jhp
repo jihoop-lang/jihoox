@@ -243,6 +243,8 @@ fn debug_prompt(ctx: *Context, vm: *Session) -> bool {
     if !serial(ctx, vm, [
             [":where /hello\r", "No debug data."],
             [":debug /examples/welcome.jihoop -> checked app\r", "Debug build complete."],
+            ["jihoox.locate(\"/checked app\", \"main\").line\r", "\n5\njihoox> "],
+            ["jihoox.locate(\"/hello\", \"main\").error\r", "\n-61\njihoox> "],
             [":where checked app\r", "main+0\n:edit /examples/welcome.jihoop:5:5\n"],
             [":edit /examples/welcome.jihoop:5:5\r", "Ln 5:5"],
             ["\x1b", "jihoox> "],

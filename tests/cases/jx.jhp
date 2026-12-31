@@ -2,6 +2,7 @@ import std.bytes { copy_into }
 import std.testing { expect, expect_equal, expect_command, exact }
 import std.text { contains, replace }
 import "../../src/client/debug.jhp" as debug
+import "../../src/sdk/symbols.jhp" as symbols
 import std.task { Context, jihoop, read }
 import libjihoop.numbers as linux
 import libjihoop.jihoox as abi
@@ -16,11 +17,11 @@ import "../../tools/pack.jhp" as pack
 
 // Match RIP values as printed by the kernel, including leading zeros.
 pub fn test_address() {
-    expect_equal(debug.address("0x0000000000401234"), 0x401234)
-    expect_equal(debug.address("0X40aBcD"), 0x40abcd)
-    expect_equal(debug.address("0xFFFFFFFF"), 0xffffffff)
+    expect_equal(symbols.address("0x0000000000401234"), 0x401234)
+    expect_equal(symbols.address("0X40aBcD"), 0x40abcd)
+    expect_equal(symbols.address("0xFFFFFFFF"), 0xffffffff)
     for bad in ["", "12", "0", "0x", "0x42z", "0x 1", "0x100000000", "0x00000000000000000"] {
-        expect_equal(debug.address(bad), -1)
+        expect_equal(symbols.address(bad), -1)
     }
 }
 
@@ -31,9 +32,21 @@ pub fn test_debug(ctx: *Context) {
     let source: str = "root/examples/arguments.jhp"
     jihoop(ctx, ["build", "--offline", "-O0", "-g", "--target", "jihoox", source, "-o", file])
     let bytes = read(ctx, file)
+    var main = symbols.locate(file, "main")
+    expect_equal(main.error, 0)
+    expect_equal(symbols.symbol_name(&main), str("main"))
+    expect_equal(symbols.source_path(&main), source)
+    expect_equal(main.line, 3)
+    expect_equal(main.column, 4)
+    expect_equal(symbols.locate(file, "not_present").error, -2)
+    expect_equal(symbols.locate(file, "0x100000000").error, -22)
+    expect_equal(symbols.locate(format(ctx.mem, f"{file}\0after"), "main").error, -22)
+    expect_equal(symbols.lookup("abc", "main").error, -8)
+    expect_equal(symbols.source_path(null), str(""))
     let report = debug.report(ctx.mem, bytes, "main")
     expect(contains(report, "main+0\n:edit root/examples/arguments.jhp:3:4\n"))
     if report.len < 10 { return expect(false) }
+    expect_equal(symbols.locate(file, report[..10]).start, main.pc)
     expect_equal(debug.report(ctx.mem, bytes, report[..10]), report)
     expect(contains(debug.report(ctx.mem, "abc", "main"), "Not a valid JX64"))
     expect(contains(debug.report(ctx.mem, bytes, "0x00"), "No matching address"))

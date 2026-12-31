@@ -97,6 +97,11 @@ fn desktop(args: []str) -> i64 {
 
 pub fn gui() -> i64 { desktop(["--studio"]) }
 pub fn gui_ko() -> i64 { desktop(["--lang", "ko", "--studio"]) }
+pub fn jsh() -> i64 { run("/bin/jsh") }
+pub fn jsh_ko() -> i64 { launch("/bin/jsh", ["--ko"]) }
+pub fn jterm() -> i64 { run("/bin/jterm") }
+pub fn jterm_ko() -> i64 { launch("/bin/jterm", ["--ko"]) }
+
 pub fn jem(path: str) -> i64 {
     if path == "" { return run("/bin/jem") }
     launch("/bin/jem", ["--", path])
