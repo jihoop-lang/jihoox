@@ -12,7 +12,7 @@ Jihoox에서 커널을 다시 빌드해 바이트 단위로 비교할 수 있도
 컴파일러와 증명 검사기를 [JX64](jx.md) 사용자 프로그램으로 실행합니다. 빌더는 부팅 파일을
 배치하기 전에 각 프로그램의 형식을 확인합니다.
 
-[빌드 준비 단계](../../tools/stage.jhp)에서는 커널 소스와 호스트 라이브러리를
+[빌드 준비 단계](../../tools/stage.jhp)에서는 `root/`, 커널 소스와 호스트 라이브러리를
 별도 디렉터리에 복사한 뒤 EFI 이미지를 컴파일합니다. [패커](../../tools/pack.jhp)도
 기본적으로 같은 복사본을 사용합니다. 컴파일 직후 원본을 편집해도
 `:kernel`에서 읽을 소스가 바뀌지 않습니다. 부팅 파일 두 개가 준비되면
@@ -30,6 +30,14 @@ Jihoox에서 커널을 다시 빌드해 바이트 단위로 비교할 수 있도
 지정한 파일의 권한이 다르면 빌드를 중단합니다. 게스트 라이브러리는 `JIHOOX_LIB`로
 바꿀 수 있습니다. 커널 재빌드 결과가 바이트 단위로 같으려면 호스트와
 게스트의 도구를 같은 리비전으로 맞추세요.
+
+빌드할 때마다 복사한 [인사 프로그램](../../root/examples/welcome.jihoop)의
+증명을 확인하고 `-O3`으로 컴파일합니다. 빌더는 `/hello`를 예약하고 콘솔과
+파일 권한만 요청했는지 검사합니다. 일반 부팅은 이 프로그램을 바로
+실행합니다. 게스트 안에서 다시 컴파일하려면 `:hello`를, 파일 예제를
+실행하려면 `:files`를 입력하세요. 검증용 부팅과 하드웨어 부팅은 두
+검사를 모두 수행하고 새로 빌드한 인사 프로그램이 아카이브에 있는
+파일과 바이트 단위로 일치하는지 확인합니다.
 
 ## 소스를 편집한 뒤 다시 빌드하기
 
@@ -62,7 +70,7 @@ JIHOOX_NO_CACHE=1 jihoop build --offline -O3
 
 캐시를 새로 만들려면 위 표에서 해당 파일만 지우세요.
 `out/`의 다른 파일에는 저장한 작업이 있을 수 있습니다.
-`jihoop test --offline -O3 media/cache media/cache_recovery media/checker_cache media/checker_image media/system_cache`로
+`jihoop test --offline -O3 media/cache media/cache_recovery media/checker_cache media/checker_image media/system_cache media/greeting`로
 소스와 옵션 변경, 권한 확인, 손상된 파일 복구와 우회 경로를 시험합니다.
 
 ## 부팅해 보기

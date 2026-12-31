@@ -20,7 +20,8 @@ then enter these commands at `jihoox>`.
 :where welcome
 ```
 
-- Boot checks a proof before compiling [the greeting](../root/examples/welcome.jihoop).
+- The builder checks the proof in [the greeting](../root/examples/welcome.jihoop)
+  when preparing the media. Use `:hello` to rebuild it inside Jihoox.
   [The jobs example](../root/examples/jobs.jihoop) reads its actual grant,
   checks a child image, captures its output and exit status, and verifies
   that the monotonic clock advances.
@@ -96,7 +97,7 @@ first serial message after `ExitBootServices` to `jihoox>`, then send
 | f8932c1 | 0.30.0 | 0.744 s | 0.868 s |
 | 8456cfd | 0.30.0 | 0.993 s | 0.298 s |
 
-The port checks the greeting at boot, which adds work. Its shell sends a
+This earlier port checked the greeting at boot. Its shell sends a
 single expression directly to `jihoop eval` for checking and execution.
 Only a check-only compiler invocation can add declarations to the session.
 The older shell launches the compiler twice for an expression.

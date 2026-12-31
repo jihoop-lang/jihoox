@@ -102,7 +102,7 @@ JX64 파일을 읽습니다. 조회할 프로그램을 실행하지 않으며 �
 
 ## 실행 전에 자식 프로그램 검사하기
 
-게스트는 부팅할 때 [welcome.jihoop](../../root/examples/welcome.jihoop)을
+미디어 빌더는 [welcome.jihoop](../../root/examples/welcome.jihoop)을
 `/hello`로 컴파일합니다. 산술 결과는 증명으로 확인합니다. `IO` 효과가
 기본으로 요청하는 콘솔 권한에 파일 권한을 더해 출력을 돌릴 수 있게 합니다.
 

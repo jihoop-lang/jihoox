@@ -1,4 +1,4 @@
-// The guest compiler checks this identity before it builds /hello.
+// The compiler checks this identity before it builds /hello.
 def answer : u64 = 6u64 * 6u64 + 6u64
 pub def answerIs42 : Path(u64, answer, 42u64) by refl
 

@@ -24,9 +24,10 @@ checking, source positions, incremental builds and measurements.
 
 Use an x86-64 Linux host with adjacent `jihoop` and `jihoox` checkouts.
 Build the compiler and library together from Jihoop 0.30.0 or newer.
-The kernel uses narrow x86-64 memory operations. The guest compiles
-[welcome.jihoop](root/examples/welcome.jihoop) at boot and checks the
-JX64 service mask before running it.
+The kernel uses narrow x86-64 memory operations. The media builder checks
+and compiles [welcome.jihoop](root/examples/welcome.jihoop). The guest
+checks the JX64 service mask before running it. Use `:hello` to rebuild
+and run it inside Jihoox.
 From the workspace root, run
 
 ```sh

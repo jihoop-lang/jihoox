@@ -313,7 +313,11 @@ fn checked_prompt(ctx: *Context, vm: *Session) -> bool {
 // independent expected files for the theorems and unoptimized UEFI Core.
 fn frame_proof(ctx: *Context, vm: *Session) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
+    if !contains(vm.log, "Process exited with 42") || contains(vm.log, "Compiled inside Jihoox") ||
+        contains(vm.log, "Jihoox read back 12 bytes") { return false }
     if !serial(ctx, vm, [
+            [":hello\r", "[ok] Process exited with 42\njihoox> "],
+            [":files\r", "Jihoox read back 12 bytes\njihoox> "],
             [":prove /src/fs/words.jihoop -> words\r",
                 "checked cubical theorems: 2\nmatched expected cubical goals\njihoox> "],
             [":prove /src/memory/frames.jhp -> frames\r",

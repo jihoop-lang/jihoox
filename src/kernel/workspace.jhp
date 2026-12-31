@@ -209,7 +209,7 @@ fn command(k: *Kernel, w: *Workspace, cmd: commands.Command) {
     else if name == ":log" { write(log, transcript(log)) }
     else if name == ":version" { version(k); }
     else if name == ":kernel" { if !rebuild(k) { problem(log, "Rebuild failed.\n") } }
-    else if name == ":hello" { if !compile(k) { problem(log, "Build failed.\n") } }
+    else if name == ":hello" { if !compile(k) || !greeting(k) { problem(log, "Build failed.\n") } }
     else if name == ":files" { if !files(k) { problem(log, "File example failed.\n") } }
     else { problem(log, "Unknown command. Try :help.\n") }
 }

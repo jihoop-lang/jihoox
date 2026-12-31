@@ -14,7 +14,7 @@ jihoox> kernel.inspect("/hello").entry
 main(args: []str)
 ```
 
-The boot check builds `/hello`. Inspect it without running it. Try
+The boot archive includes `/hello`. Inspect it without running it. Try
 `kernel.inspect("/hello").services` to see which services the program
 requests, or `kernel.services()` to see the current grants. The compiler
 answers `:type` without executing the expression.

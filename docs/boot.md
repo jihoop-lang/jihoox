@@ -14,7 +14,7 @@ shell, editor, compiler and checker as [JX64](jx.md) user programs. The media
 builder checks each format before publishing the boot files.
 
 The [staging step](../tools/stage.jhp) builds in a fresh directory.
-It copies the kernel source and host library there before compiling
+It copies `root/`, the kernel source and host library there before compiling
 the EFI image. By default the [packer](../tools/pack.jhp) reads those
 same copies, so an edit after compilation cannot change the source
 used by `:kernel`. The build replaces `out/esp` only after both boot files are ready.
@@ -33,6 +33,14 @@ set `JIHOOX_COMPILER` to a compiler built for Jihoox. To use
 The builder rejects any other grant. Use `JIHOOX_LIB`
 to override the guest library. Keep both toolchains at the same revision
 for a byte-identical kernel rebuild.
+
+Each build compiles the staged [greeting](../root/examples/welcome.jihoop)
+at `-O3`, checking its proof and requesting only console and files.
+The builder reserves `/hello` and rejects an invalid service mask.
+A normal boot runs the greeting directly. Use `:hello` to compile it
+again in the guest or `:files` to run the file example. Verification
+and hardware boots perform both checks and require the freshly built
+greeting to match the archived one byte for byte.
 
 ## Rebuild after an edit
 
@@ -64,7 +72,7 @@ JIHOOX_NO_CACHE=1 jihoop build --offline -O3
 
 To refresh a cached artifact, remove just its file from the table.
 Other files under `out/` can contain your saved workspace.
-`jihoop test --offline -O3 media/cache media/cache_recovery media/checker_cache media/checker_image media/system_cache`
+`jihoop test --offline -O3 media/cache media/cache_recovery media/checker_cache media/checker_image media/system_cache media/greeting`
 checks source and flag changes, grants, recovery and the bypass.
 
 ## Try a boot

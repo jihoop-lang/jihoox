@@ -291,6 +291,37 @@ pub fn test_checker_image(ctx: *Context) {
     expect(read(ctx, path) == good)
 }
 
+// Check the staged greeting even when overriding the guest compiler.
+// A failed proof or reserved name must leave published media untouched.
+pub fn test_greeting(ctx: *Context) {
+    fixture(ctx)
+    jihoop(ctx, ["build", "--offline", ctx.opt])
+    let archive = "out/esp/EFI/BOOT/JIHOOX.FS"
+    let prior = read(ctx, archive)
+    let efi = read(ctx, "out/esp/EFI/BOOT/BOOTX64.EFI")
+    var seen = false
+    for file in volume(ctx, "out/esp", efi, "interactive") {
+        if file.name == "/hello" {
+            let info = jx.inspect(file.contents)
+            expect(info.entry != 0 && info.kind == jx.ARGS)
+            expect_equal(info.services, abi.CONSOLE | abi.FILES)
+            seen = true
+        }
+    }
+    expect(seen)
+    let source = "root/examples/welcome.jihoop"
+    let original = read(ctx, source)
+    replace_file(ctx, source, replace(ctx.mem, original, "answer, 42u64", "answer, 41u64"))
+    let build = [ctx.compiler, "build", "--offline", ctx.opt]
+    expect_command(ctx, build, 1, AnyOutput, includes("welcome.jihoop"))
+    expect(read(ctx, archive) == prior)
+    replace_file(ctx, source, original)
+    write(ctx, "root/hello", "occupied")
+    expect_command(ctx, build, 1, AnyOutput, includes("cannot create task file"))
+    expect_equal(read(ctx, "root/hello"), "occupied")
+    expect(read(ctx, archive) == prior)
+}
+
 // All five volumes contain identical kernels and differ only in /boot/mode.
 pub fn test_modes(ctx: *Context) {
     fixture(ctx)
@@ -311,6 +342,7 @@ pub fn test_modes(ctx: *Context) {
 pub fn test_snapshot(ctx: *Context) {
     fixture(ctx)
     let original = read(ctx, "src/main.jhp")
+    let welcome = read(ctx, "root/examples/welcome.jihoop")
     write(ctx, "save.jhp", `import std.task { context, jihoop, replace_file }
 import std.arena { release }
 fn main(argc: i64, argv: **u8) {
@@ -318,6 +350,7 @@ fn main(argc: i64, argv: **u8) {
     defer release(ctx.mem)
     jihoop(ctx, ctx.args)
     replace_file(ctx, "src/main.jhp", "edited after compilation")
+    replace_file(ctx, "root/examples/welcome.jihoop", "edited after compilation")
 }`)
     jihoop(ctx, ["build", "--offline", "save.jhp", "-o", "save"])
     var stage = *ctx
@@ -328,10 +361,12 @@ fn main(argc: i64, argv: **u8) {
     expect_equal(read(ctx, "src/main.jhp"), "edited after compilation")
     let efi = read(ctx, "out/check/EFI/BOOT/BOOTX64.EFI")
     var matched = false
+    var greeting = false
     for item in volume(ctx, "out/check", efi, "verify") {
         if item.name == "/src/main.jhp" { matched = item.contents == original }
+        if item.name == "/examples/welcome.jihoop" { greeting = item.contents == welcome }
     }
-    expect(matched)
+    expect(matched && greeting)
 }
 
 // A direct hardware staging request requires a fresh directory immediately below out.

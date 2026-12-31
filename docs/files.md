@@ -16,7 +16,7 @@ Place a regular file under [root](../root/) and run `jihoop build`.
 For example, [root/examples/hello.jhp](../root/examples/hello.jhp)
 appears as `/examples/hello.jhp`. The [packer](../tools/pack.jhp) reserves
 `/bin/jihoop` for the `x86_64-jihoox` compiler, `/bin/shell` for the prompt,
-`/bin/edit` for the editor, `/lib` for the libraries,
+`/bin/edit` for the editor, `/hello` for the checked greeting, `/lib` for the libraries,
 `/src` for the [kernel sources](../src/) and `/boot` for boot metadata.
 It visits regular files in byte order, skips symlinks and omits empty
 directories. Changes to timestamps alone leave the archive unchanged.

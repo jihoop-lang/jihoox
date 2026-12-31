@@ -24,9 +24,10 @@ x86-64 인라인 어셈블리를 포함한 전체 시스템을 Jihoop으로 빌�
 
 x86-64 Linux 호스트에서 `jihoop`과 `jihoox` 저장소를 같은 디렉터리에
 둡니다. Jihoop 0.30.0 이상에서 컴파일러와 라이브러리를 함께 빌드하세요.
-커널은 x86-64의 바이트 단위 메모리 명령을 사용합니다. 게스트는 부팅할 때
-[welcome.jihoop](root/examples/welcome.jihoop)을 컴파일하고 JX64의 서비스
-마스크를 확인한 뒤 실행합니다. 워크스페이스 최상위에서 실행하세요.
+커널은 x86-64의 바이트 단위 메모리 명령을 사용합니다. 미디어 빌더는
+[welcome.jihoop](root/examples/welcome.jihoop)을 검사하고 컴파일합니다.
+게스트는 JX64 서비스 마스크를 확인한 뒤 실행합니다. Jihoox 안에서
+다시 빌드하고 실행하려면 `:hello`를 쓰세요. 워크스페이스 최상위에서 실행하세요.
 
 ```sh
 ./jihoop/bootstrap/stage1

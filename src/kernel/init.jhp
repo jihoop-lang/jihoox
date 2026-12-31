@@ -38,10 +38,15 @@ fn compile(k: *Kernel) -> bool {
     let result = run(k, ["/bin/jihoop", "build", "--offline", "-O3", "--services", "console,files",
             "/examples/welcome.jihoop", "-o", "/hello"])
     if result != 0 { return false }
+    write(log, "[ok] Compiled inside Jihoox\n")
+    true
+}
+
+fn greeting(k: *Kernel) -> bool {
+    let log = &k.log
     let hello = describe(fs.file(k.disk, "/hello"))
     if hello.version != image.VERSION || hello.kind != image.ARGS ||
         hello.services != (jx.CONSOLE | jx.FILES) { return false }
-    write(log, "[ok] Compiled inside Jihoox\n")
     write(log, "[run] /hello Jihoox\n")
     if run(k, ["/hello", "Jihoox"]) != 42 { return false }
     write(log, "[ok] Process exited with 42\n")
@@ -151,10 +156,24 @@ fn identical_report(log: *Log, bytes: i64) {
     write(log, " bytes\n")
 }
 
+// On a normal boot the staged greeting is ready to run. Verification
+// and hardware boots reproduce it in the guest before checking file I/O.
+fn startup(k: *Kernel, verify: bool) -> bool {
+    if !version(k) { return false }
+    if !verify { return greeting(k) }
+    let original = fs.archived(k.disk, "/hello")
+    if original.len == 0 || !compile(k) { return false }
+    // A successful no-op must not compare the original file with itself.
+    if fs.archived(k.disk, "/hello").len != 0 || str(original) != str(fs.file(k.disk, "/hello")) { return false }
+    write(&k.log, "[ok] Identical checked greeting\n")
+    greeting(k) && files(k)
+}
+
 fn init(k: *Kernel, ps2: bool) -> never {
     let log = &k.log
     k.next_pid = 1
-    let ready = version(k) && compile(k) && files(k)
+    let hardware = str(fs.file(k.disk, "/boot/mode")) == "hardware"
+    let ready = startup(k, log.testing || hardware)
     if ready {
         write(log, "[ok] All process pages reclaimed\n")
     } else if log.testing { panic(log, "Guest program failed") }
@@ -189,7 +208,7 @@ fn init(k: *Kernel, ps2: bool) -> never {
         cpu.stop()
     }
     var checked = ready
-    if str(fs.file(k.disk, "/boot/mode")) == "hardware" {
+    if hardware {
         checked = ready && rebuild(k)
         if checked { write(log, "[ok] Hardware boot complete\n") }
         else { write(log, "[fail] Hardware boot check failed\n") }

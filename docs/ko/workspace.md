@@ -14,7 +14,7 @@ jihoox> kernel.inspect("/hello").entry
 main(args: []str)
 ```
 
-부팅 검사 때 빌드한 `/hello`를 실행 전에 살펴보세요.
+부팅 아카이브에 담긴 `/hello`를 실행 전에 살펴보세요.
 `kernel.inspect("/hello").services`는 이 프로그램이 요청한 서비스를,
 `kernel.services()`는 현재 쓸 수 있는 서비스를 보여 줍니다.
 `:type`을 쓰면 컴파일러가 식을 실행하지 않고 타입을 알려 줍니다.

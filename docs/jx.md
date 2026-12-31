@@ -102,7 +102,7 @@ line and column.
 
 ## Check jobs before launch
 
-At boot, the guest compiles [welcome.jihoop](../root/examples/welcome.jihoop)
+The media builder compiles [welcome.jihoop](../root/examples/welcome.jihoop)
 to `/hello`. Its proof checks the arithmetic. Its `IO` effect requests a
 console by default. The build adds files so a job can redirect output.
 

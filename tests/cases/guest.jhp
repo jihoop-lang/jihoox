@@ -21,7 +21,7 @@ fn boot(ctx: *Context, memory: str, extra: []str, graphics: bool, cpus: i64) {
         "GDT, IDT and interrupt return", "Timer and input thread", "Mounted Jihoox RAM disk",
         format(ctx.mem, f"Online CPUs   {cpus}\n"),
         "jihoop --version\njihoop ", "Compiled inside Jihoox", "Hello from Jihoox\n6 * 6 + 6 = 42\n",
-        "Process exited with 42", "Jihoox read back 12 bytes", "All process pages reclaimed",
+        "Process exited with 42", "Identical checked greeting", "Jihoox read back 12 bytes", "All process pages reclaimed",
         "Three Jihoox arguments, including an empty one", "C realpath found /examples/paths.c",
         "Checked child output, clock and service boundary", "Static ELF compatibility",
         "Console only", "Inspected JX64 and kept the same grant",
