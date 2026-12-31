@@ -1,7 +1,11 @@
 import std.testing { expect, expect_equal }
-import "../../src/boot/info.jhp" { Screen }
+import libjihoop.platform { os_map, os_unmap }
+import "../../testing/display.jhp" as display
+import "../../src/boot/info.jhp" { BootInfo, Screen }
 import "../../src/drivers/amdgpu/navi44.jhp" as navi
 import "../../src/drivers/amdgpu/lsdma.jhp" as dma
+import "../../src/drivers/scanlines.jhp" as scan
+import "../../src/drivers/framebuffer.jhp" as fb
 
 // ReBAR above 4 GiB and an intentionally different GPU address. Model
 // a GOP surface with pitch padding 16 MiB into the PCI aperture.
@@ -363,4 +367,202 @@ pub fn test_shutdown() {
     expect(dma.stopped(&e, fn(reg) => { expect(false); 0 }))
     e.disabled = true
     expect(!dma.stopped(&e, fn(reg) => { expect_equal(reg, 0x451e8); 0xffffffff }))
+}
+
+// Execute the actual PIO writes against a RAM copy of the USB display.
+// Check addresses in GPU space independently of the kernel mapping.
+struct Console {
+    pixels: *u32
+    src: i64, dst: i64, color: u32
+    commands: i64, writes: i64, reads: i64
+    fault: i64, now: i64
+}
+
+fn console_write(d: *Console, reg: i64, value: i64) {
+    d.writes += 1
+    if reg == 0x451c0 { d.src = value }
+    else if reg == 0x451c4 || reg == 0x451cc { expect_equal(value, 0x80) }
+    else if reg == 0x451c8 { d.dst = value }
+    else if reg == 0x451d4 { d.color = value as u32 }
+    else if reg == 0x451d8 { expect_equal(value, 0) }
+    else if reg == 0x451d0 {
+        d.commands += 1
+        let n = value & 0x3ffffff
+        let fill = (value & 0x80000000) != 0
+        if n <= 0 || (n & 3) != 0 || (value & 0x7c000000) != 0 ||
+            d.dst < 0 || d.dst > 14745600 - n || (d.dst & 3) != 0 ||
+            (!fill && (d.src < 0 || d.src > 14745600 - n || (d.src & 3) != 0 ||
+                (d.src < d.dst + n && d.dst < d.src + n))) {
+            return expect(false)
+        }
+        if (fill && d.fault == 1) || (!fill && d.fault == 5) { return }
+        for i in 0..n / 4 {
+            d.pixels[d.dst / 4 + i] = if fill { d.color } else { d.pixels[d.src / 4 + i] }
+        }
+    } else { expect(false) }
+}
+
+fn console_read(d: *Console, offset: i64) -> i64 {
+    d.reads += 1
+    if d.fault == 2 && offset == 0x451e8 && d.commands >= 2 { return 0x10000000 }
+    if d.fault == 3 && offset == 0xeb4c { return 0x100 }
+    usb_registers(offset)
+}
+
+fn draw(e: *dma.Engine, d: *Console, a: *navi.Aperture, s: *Screen, b: scan.Band) -> scan.Result {
+    dma.paint(e, a, s, b, 100000,
+        fn(reg) => console_read(d, reg), fn(reg, value) => console_write(d, reg, value),
+        fn() => {
+            if d.fault == 4 { d.now += 25000 }
+            d.now
+        })
+}
+
+struct Monitor {
+    device: Console
+    aperture: navi.Aperture
+    engine: dma.Engine
+}
+
+fn paint(context: *u8, s: *Screen, b: scan.Band) -> scan.Result {
+    let m = context as *Monitor
+    draw(&m.engine, &m.device, &m.aperture, s, b)
+}
+
+// Start with the USB diagnostic and compare a live 2560 x 1440 console to the CPU.
+pub fn test_workspace() {
+    var info = zeroed(BootInfo)
+    info.screen = usb_screen()
+    var m = zeroed(Monitor)
+    m.aperture = navi.probe(0x300, &info.screen, config)
+    let bytes = info.screen.size as i64
+    let size = 2 * (display.RAM + bytes)
+    let base = os_map(size)
+    expect(base > 0)
+    if base <= 0 { return }
+    defer os_unmap(base as *u8, size)
+    var c = zeroed(fb.Console)
+    var ref = zeroed(fb.Console)
+    var ram = display.pages_at(base)
+    var other = display.pages_at(base + display.RAM)
+    let actual = (base + 2 * display.RAM) as *u32
+    let expected = (base + 2 * display.RAM + bytes) as *u32
+    info.screen.base = actual
+    fb.start(&c, &info, &ram)
+    info.screen.base = expected
+    fb.start(&ref, &info, &other)
+    expect(fb.width(&c) == 100 && fb.height(&c) == 26 && fb.can_accelerate(&ref))
+    let d = &m.device
+    d.pixels = actual
+    expect(dma.exercise(&m.engine, &m.aperture, actual, 100000, fn(reg) => console_read(d, reg),
+            fn(reg, value) => console_write(d, reg, value), fn() => 0))
+    expect(d.commands == 3 && m.engine.passes == 1)
+    var painter = scan.Painter { context: &m as *u8, draw: paint, damage: null }
+    expect(fb.attach(&c, &painter))
+    for w in [&c, &ref] {
+        fb.title(w, "Workspace", "Ready")
+        fb.clear(w)
+        for i in 0..25 { fb.styled(w, "0123 한글\n", if i % 2 == 0 { fb.MATCH } else { fb.VALUE }) }
+        fb.draft(w, "한글", 3)
+        fb.finish(w, "한글")
+    }
+    expect(d.commands == 3 + 2 + 26 && fb.accelerated(&c))
+    for i in 0..bytes / 4 { if actual[i] != expected[i] { return expect_equal(actual[i], expected[i]) } }
+    for w in [&c, &ref] {
+        fb.begin_batch(w)
+        fb.styled(w, "하나\n", fb.OKAY)
+        fb.write(w, "둘\n")
+        fb.styled(w, "셋\n", fb.RUN)
+        fb.end_batch(w)
+        fb.draft(w, "gpu", 3)
+    }
+    expect(d.commands == 3 + 2 + 26 + 9 && fb.accelerated(&c))
+    for i in 0..bytes / 4 { if actual[i] != expected[i] { return expect_equal(actual[i], expected[i]) } }
+}
+
+// Scroll the USB console by one and three lines, including the short last copy.
+pub fn test_console() {
+    var s = usb_screen()
+    var a = navi.probe(0x300, &s, config)
+    let base = os_map(14745600)
+    expect(base > 0)
+    if base <= 0 { return }
+    defer os_unmap(base as *u8, 14745600)
+    s.base = base as *u32
+    var e = zeroed(dma.Engine)
+    e.passes = 1
+    for shift in [44, 132, 1144] {
+        var d = zeroed(Console)
+        d.pixels = s.base
+        for i in 0..2560 * 1440 { d.pixels[i] = i as u32 }
+        let b = scan.Band { top: 220, height: 1144, shift, color: 0x0a121f }
+        expect(draw(&e, &d, &a, &s, b) == scan.Drawn)
+        expect_equal(d.commands, if shift == 44 { 26 } else if shift == 132 { 9 } else { 1 })
+        expect_equal(d.writes, d.commands * 6 - 1)
+        expect_equal(e.submitted, d.commands)
+        expect(!e.disabled && e.passes == 1)
+        for i in 0..2560 * 1440 {
+            let y = i / 2560
+            let want = if y < 220 || y >= 1364 { i as u32 }
+            else if y >= 1364 - shift { b.color } else { (i + shift * 2560) as u32 }
+            if d.pixels[i] != want { return expect_equal(d.pixels[i], want) }
+        }
+    }
+}
+
+// No MMIO for unverified, padded, empty, overflowing or excessive requests.
+pub fn test_limits() {
+    var s = usb_screen()
+    var a = navi.probe(0x300, &s, config)
+    var e = zeroed(dma.Engine)
+    var d = zeroed(Console)
+    let full = scan.Band { top: 0, height: 1440, shift: 1440, color: 0 }
+    expect(draw(&e, &d, &a, &s, full) == scan.Retry)
+    e.passes = 1
+    for row in [[-1, 100, 100], [1, 1440, 1440], [0, 0, 0], [0, 2, -1], [0, 1, 2],
+        [0, 129, 1], [0x7fffffffffffffff, 1, 1], [1, 0x7fffffffffffffff, 1]] {
+        let b = scan.Band { top: row[0], height: row[1], shift: row[2], color: 0 }
+        expect(draw(&e, &d, &a, &s, b) == scan.Retry)
+    }
+    s.width -= 1
+    expect(draw(&e, &d, &a, &s, full) == scan.Retry)
+    var padded = navi.probe(0x300, &s, config)
+    expect(draw(&e, &d, &padded, &s, full) == scan.Retry)
+    s.width += 1
+    s.size -= 1
+    expect(draw(&e, &d, &a, &s, full) == scan.Retry)
+    expect(d.writes == 0 && d.reads == 0)
+    s.size += 1
+    d.fault = 3
+    expect(draw(&e, &d, &a, &s, full) == scan.Retry)
+    expect(d.writes == 0 && d.reads > 0 && !e.disabled)
+}
+
+// Distinguish a drained failure from a live writer. Never retry a failed job.
+pub fn test_recovery() {
+    var s = usb_screen()
+    var a = navi.probe(0x300, &s, config)
+    let base = os_map(s.size as i64)
+    expect(base > 0)
+    if base <= 0 { return }
+    defer os_unmap(base as *u8, s.size as i64)
+    s.base = base as *u32
+    let b = scan.Band { top: 0, height: 4, shift: 1, color: 0x101f31 }
+    for fault in [1, 2, 4, 5] {
+        for i in 0..2560 * 4 { s.base[i] = i as u32 }
+        var e = zeroed(dma.Engine)
+        e.passes = 1
+        var d = zeroed(Console)
+        d.pixels = s.base
+        d.fault = fault
+        let result = draw(&e, &d, &a, &s, b)
+        expect(result == if fault == 2 { scan.Busy } else { scan.Retry })
+        expect(e.disabled && e.reason != "")
+        expect_equal(d.commands, if fault == 1 || fault == 5 { 4 } else { 2 })
+        if fault == 5 { expect_equal(e.reason, "console copy mismatch") }
+        let writes = d.writes
+        d.fault = 0
+        expect(draw(&e, &d, &a, &s, b) == scan.Retry)
+        expect_equal(d.writes, writes)
+    }
 }

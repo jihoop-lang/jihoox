@@ -1,13 +1,44 @@
-# A first GPU command
+# GPU console acceleration and diagnostics
 
 [한국어](ko/gpu.md) · [Workspace](workspace.md) · [Framebuffer](framebuffer.md) · [USB boot](usb.md)
 
-At the Jihoox prompt, run `:gpu` to list PCI display adapters and the
-number of verified passes. `:system` includes the same information.
+Jihoox boots with a CPU console. Run `:gpu` or `:system` to see the
+current driver, PCI display adapters and verified test passes. The
+kernel chooses all GPU commands, addresses, dimensions and colors.
+
+## Accelerate the console
+
+Use [QEMU with VirGL](#virgl-on-a-linux-host) or the experimental
+[native RX 9060 XT driver](#try-the-experimental-rx-9060-xt-driver).
+On physical hardware, start with `:gpu probe` and check for
+`LSDMA probe ready`. Save your work before trying the driver.
+
+```text
+:gpu on
+:clear
+:help ko
+:help
+:gpu
+:gpu off
+```
+
+`:gpu on` requires a verified fill and copy. It runs the check on each
+native activation and the first time VirGL needs it. Look for
+`Console   LSDMA 7.0` or `Console   VirGL`. The GPU fills the title
+background, clears the text area and scrolls live output. The CPU still
+draws glyphs, the caret and editor fields. Page Up keeps its own view.
+
+`GPU fills` counts completed fills, including the newly exposed part of
+each scroll. `scrolls` counts operations that also copied existing rows.
+Multiple lines can move together. A whole page of new output only needs
+a fill. Counts accumulate until reboot. `:gpu off` keeps the current
+screen and scrollback. With no framebuffer, only the tests are available.
+An unsupported layout or failed initial check leaves acceleration off.
+
+## Verify a fill and copy
+
 Run `:gpu test` for VirGL or the experimental standalone driver. Use
-`:gpu sdma` for [AMD commands in QEMU](#rx-9060-xt-in-qemu). The kernel
-chooses the commands, addresses, dimensions and colors. Normal console
-drawing still runs on the CPU.
+`:gpu sdma` for [AMD commands in QEMU](#rx-9060-xt-in-qemu).
 
 ```text
 jihoox> :gpu test
@@ -32,24 +63,36 @@ Replace the PCI address below with your GPU's address.
 
 ```sh
 export JIHOOX_RENDER_NODE=/dev/dri/by-path/pci-0000:03:00.0-render
-jihoop test --offline -O3 virgl/fill_copy
+jihoop test --offline -O3 virgl/fill_copy virgl/console
 jihoop build gpu --offline -O3 -- virgl
 ```
 
-The first command after the export checks both patterns, an expression
-and a clean shutdown. The last starts an interactive **serial** session.
-Type `:gpu`, then `:gpu test`. Finish with `:shutdown` and confirm with
-`y`. Append `-vga none` to the boot command to leave the guest without
-a framebuffer. The fill and copy still work.
+The tests check both patterns, console scrolling, switching back to the
+CPU, reactivation, expression evaluation and a clean shutdown. The build
+command starts an interactive **serial** session. Try the commands above,
+then type `:shutdown` and confirm with `y`. Append `-vga none` to the boot
+command to run `:gpu test` without a framebuffer.
 
 Jihoox uses a secondary, modern [VirtIO GPU](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html)
-at `00:0b.0` with QEMU's default BAR4 layout. The [renderer](../src/drivers/virtio_gpu/virgl.jhp)
-creates two 64 × 16 BGRA8 textures and submits
+at `00:0b.0` with QEMU's default BAR4 layout. For the self-test, the
+[renderer](../src/drivers/virtio_gpu/virgl.jhp) creates two 64 × 16 BGRA8 textures and submits
 [VirGL commands](https://android.googlesource.com/platform/external/virglrenderer/+/e2d45bd07834e5a4a8e93cedb863f8eb4cf7c39c/src/virgl_protocol.h).
 It checks the completion fences, reads back one page and retires the
 resources before returning to the prompt. A failed submission disables
 the test for the rest of the boot. The default VGA device and a 2D-only
-VirtIO device both report `No supported GPU command engine.`
+VirtIO device both report `No supported GPU command engine.` on `:gpu test`.
+
+The [console](../src/drivers/virtio_gpu/scanout.jhp) uses its own context
+and two screen-sized textures. It accepts packed BGRA with each dimension
+at most 4096 pixels and a total of at most 32 MiB. It uploads changed
+source rows, clears a temporary texture and copies the retained rows.
+After a fenced readback and pixel checks, the CPU copies the result to
+the original VGA display. This transfer can make small scrolls slower
+than CPU drawing. `:gpu off` retires the textures and context before
+returning the screen-sized RAM buffer to the allocator. After a failed
+transfer, Jihoox keeps the buffer pinned and disables VirGL until reboot.
+A late device write can only reach dedicated RAM, so the CPU can repaint
+the console.
 
 The guest can verify the pixels even with a software renderer. To identify
 the physical GPU, compare the QEMU process's [DRM client statistics](https://docs.kernel.org/gpu/drm-usage-stats.html)
@@ -57,7 +100,9 @@ in `/proc/<pid>/fdinfo/` before and after each command. Match `drm-pdev`
 and `drm-client-id` and count each client once. On an RX 9060 XT with
 `-vga none`, `drm-engine-gfx` stayed flat across `:gpu` and advanced on
 each of two `:gpu test` commands. The host's Linux driver owns the GPU
-throughout this run.
+throughout this run. With VGA enabled, compare `:clear` and several
+pages of output with acceleration off and on. Do not include the
+activation check in the measurement.
 
 ## RX 9060 XT in QEMU
 
@@ -79,7 +124,8 @@ jihoop test --offline -O3 drm/sdma
 jihoop build gpu --offline -O3 -- sdma
 ```
 
-The test runs SDMA, VirGL and SDMA in order. The [boot target](../tools/media.jhp)
+The test runs SDMA, verifies VirGL, then runs SDMA again with the
+VirGL console active. The [boot target](../tools/media.jhp)
 attaches `virtio-gpu-gl-pci,addr=0xb,blob=on,hostmem=64M,drm_native_context=on`
 to the same interactive image and opens a serial prompt. Check `:gpu`
 for `AMDGPU DRM   RX 9060 XT   1002:7590 rev c0`.
@@ -107,7 +153,8 @@ jihoox> :gpu sdma
   and checks that the other 896 words in the pixel page and all 32 command
   words are unchanged. A failed job leaves its resources pinned and
   disables further SDMA jobs until reboot.
-- Compare the DRM client counters described above. On the RX 9060 XT,
+- Compare the DRM client counters described above. With console
+  acceleration off on the RX 9060 XT,
   only `drm-engine-dma` advanced on `:gpu sdma`, only `drm-engine-gfx`
   advanced on `:gpu test` and neither advanced on `:gpu`. The two
   engines use separate DRM clients. SDMA also works with `-vga none`.
@@ -131,7 +178,9 @@ jihoox> :gpu test
 `commands 0` belongs to the read-only probe. The test then sent two fills
 and one copy, verified the result and restored the saved pixels. The blue
 and mint strip shows an enlarged preview of the result.
-This run covers one card and one display configuration.
+This physical run covers the diagnostic on one card and one display
+configuration. The console path has been tested against a model of
+that 2560 × 1440 display.
 
 To repeat the test, connect the monitor to the Radeon.
 
@@ -143,6 +192,9 @@ To repeat the test, connect the monitor to the Radeon.
 3. After `LSDMA probe ready`, run `:gpu test` to request a fill and copy.
    It checks the hardware again. A successful run prints
    `[ok] LSDMA 7.0 fill + copy` and verifies 128 pixels.
+4. To try [console acceleration](#accelerate-the-console), use `:gpu on`.
+   To repeat the read-only checks without even the prompt scrolling on
+   the GPU, run `:gpu off` first.
 
 For example, this simulated pipe has a pitch of 2048 pixels while the
 firmware framebuffer needs 2560. The pitch register stores pixels minus one.
@@ -174,7 +226,14 @@ never sampled. The same details appear on a skipped test.
   pixels. A stalled device can leave that strip changed. A failure after
   submission disables further tests until reboot. Record the command
   count and status from the prompt.
+- The console requires the original surface with no row padding. It
+  checks the display again before each operation. Upward copies run
+  from top to bottom in non-overlapping chunks. Each operation covers
+  at most 32 MiB and 128 commands, with a bounded wait for completion.
+  A failed operation detaches the driver. The CPU can restore a partial
+  scroll from the transcript once the engine is idle. If a write might
+  still be pending, Jihoox stops writing pixels and keeps COM1 available.
 
 For host checks without a GPU, run
-`jihoop test --offline -O3 amdgpu sdma renderer pci framebuffer/swatch workspace/gpu`.
+`jihoop test --offline -O3 amdgpu sdma renderer pci framebuffer workspace/gpu`.
 Use `jihoop test --offline -O3 interactive/gpu` for the 2D-only QEMU case.

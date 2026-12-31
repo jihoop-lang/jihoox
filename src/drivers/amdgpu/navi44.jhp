@@ -16,6 +16,7 @@ pub struct Aperture {
     private offset: i64
     private span: i64
     private pitch: i64
+    private width: i64
     bgr: bool
 }
 
@@ -39,7 +40,14 @@ pub fn probe(bdf: i64, screen: *Screen, comptime read: fn(i64, i64) -> i64) -> A
     let pitch = screen.stride as i64
     let span = pitch * screen.height as i64 * 4
     if offset < 0 || (offset & 255) != 0 || offset > APERTURE - span { return none }
-    Aperture { registers, offset, span, pitch, bgr: screen.bgr }
+    Aperture { registers, offset, span, pitch, width: screen.width as i64, bgr: screen.bgr }
+}
+
+// PIO counts bytes, with no stride field. Only coalesce whole rows
+// when the mapping still describes the original, unpadded GOP surface.
+pub fn packed(a: *Aperture, s: *Screen) -> bool {
+    a.registers != 0 && a.width == a.pitch && a.width == s.width as i64 &&
+        a.pitch == s.stride as i64 && a.span == a.pitch * s.height as i64 * 4 && a.bgr == s.bgr
 }
 
 // Keep the first rejected register per pipe. Reporting a skip must never

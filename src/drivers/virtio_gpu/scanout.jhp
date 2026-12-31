@@ -1,0 +1,99 @@
+// Use the secondary adapter for rendering. The primary VGA display
+// remains the console. IDs 1 and 2 belong to the diagnostic and 3
+// through 5 to the AMD DRM resources.
+const TRANSFER_TO_HOST_3D = 0x205
+const DISPLAY: u32 = 3
+const FRONT: u32 = 6
+const SCRATCH: u32 = 7
+
+fn transfer(r: *Renderer, op: i64, y: i64, height: i64,
+    comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    let s = &r.output.original
+    if y < 0 || height <= 0 || height > s.height as i64 || y > s.height as i64 - height {
+        r.channel.reason = "invalid scanout transfer"
+        return false
+    }
+    let pitch = s.width * 4
+    mmio.fence()
+    if !send(r, op, DISPLAY, [0u32, y as u32, 0, s.width, height as u32, 1,
+            y as u32 * pitch, 0, FRONT, 0, pitch, pitch * height as u32], submit) { return false }
+    mmio.fence()
+    true
+}
+
+// Only the source rows of a scroll need CPU edits. A fill consumes
+// no input. Transfers use the pinned RAM buffer, never a PCI address.
+fn upload(r: *Renderer, b: scan.Band, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    let o = &r.output
+    let s = &o.original
+    let d = o.dirty
+    if d.end == 0 { return true }
+    if d.first < 0 || d.end > s.height as i64 || d.first >= d.end {
+        r.channel.reason = "invalid dirty rows"
+        return false
+    }
+    let start = if d.first > b.top + b.shift { d.first } else { b.top + b.shift }
+    let end = if d.end < b.top + b.height { d.end } else { b.top + b.height }
+    if start < end {
+        let first = start * s.width as i64
+        mmio.fence()
+        copy_bytes((o.pixels + first) as *u8, (s.base + first) as *u8, (end - start) * s.width as i64 * 4)
+        if !transfer(r, TRANSFER_TO_HOST_3D, start, end - start, submit) { return false }
+    }
+    // The whole band is about to be replaced with the GPU result.
+    // Keep edits outside it, conservatively retaining a split interval.
+    if d.first >= b.top && d.end <= b.top + b.height { o.dirty = zeroed(scan.Damage) }
+    else if d.first >= b.top && d.first < b.top + b.height { o.dirty.first = b.top + b.height }
+    else if d.end > b.top && d.end <= b.top + b.height { o.dirty.end = b.top }
+    true
+}
+
+fn display() -> Textures {
+    Textures { context: DISPLAY, local: SCRATCH, shared: FRONT }
+}
+
+fn region(dst: u32, y: u32, src: u32, from: u32, width: u32, height: u32) -> [14]u32 {
+    [COPY_REGION, dst, 0, 0, y, 0, src, 0, 0, from, 0, width, height, 1]
+}
+
+// Clear the scratch target, copy the retained rows to it, then copy
+// back the entire band. No in-place texture copy or overlapping blit.
+fn render_band(r: *Renderer, b: scan.Band, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    let o = &r.output
+    let width = o.original.width
+    if !upload(r, b, submit) { return false }
+    var list = zeroed([43]u32)
+    for i, word in clear(SCRATCH, b.color) { list[i + 2] = word }
+    var at = 15
+    let keep = b.height - b.shift
+    if keep > 0 {
+        let copy = region(SCRATCH, 0, FRONT, (b.top + b.shift) as u32, width, keep as u32)
+        for i, word in copy { list[i + 15] = word }
+        at = 29
+    }
+    for i, word in region(FRONT, b.top as u32, SCRATCH, 0, width, b.height as u32) {
+        let pos = at + i
+        if pos < 0 || pos >= list.len { return false }
+        list[pos] = word
+    }
+    let end = at + 14
+    if end < 0 || end > list.len { return false }
+    list[0] = ((end - 2) * 4) as u32
+    if !send(r, SUBMIT_3D, DISPLAY, list[..end], submit) { return false }
+    // Publish only a fenced readback. A stale result or late DMA cannot
+    // overwrite a software repaint on the primary framebuffer.
+    let start = b.top * width as i64
+    let sample = start + keep * width as i64 / 2
+    let expected = if keep > 0 { o.pixels[sample + b.shift * width as i64] } else { b.color }
+    let first = (b.top + keep) * width as i64
+    let last = (b.top + b.height) * width as i64 - 1
+    o.pixels[sample] = ~expected
+    o.pixels[last] = ~b.color
+    if !transfer(r, TRANSFER_FROM_HOST_3D, b.top, b.height, submit) { return false }
+    if o.pixels[sample] != expected || o.pixels[first] != b.color || o.pixels[last] != b.color {
+        r.channel.reason = "scanout pixel mismatch"
+        return false
+    }
+    copy_bytes((o.original.base + start) as *u8, (o.pixels + start) as *u8, b.height * width as i64 * 4)
+    true
+}

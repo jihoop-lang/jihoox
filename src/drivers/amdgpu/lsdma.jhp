@@ -1,11 +1,13 @@
-// LSDMA 7.0 has a programmed-I/O path for local fills and copies. The
-// three commands below can address only two spans of the first GOP row.
+// LSDMA 7.0 programmed I/O for local fills and copies. Verify two spans
+// of the first GOP row before accepting any console work on this device.
 // No firmware loading, general command ring, PCI writes or GPU reset.
 import "../../arch/x86_64/mmio.jhp" as mmio
 import "../../arch/x86_64/timer.jhp" as timer
 import "../../arch/x86_64/spin.jhp" { pause }
+import "../../boot/info.jhp" { Screen }
 import "../gpu_pattern.jhp" as pattern
 import "../gpu_pattern.jhp" { WIDTH }
+import "../scanlines.jhp" as scan
 import "navi44.jhp" as navi
 
 // BAR5 byte offsets, LSDMA IP base 0x11400 in register units.
@@ -53,17 +55,12 @@ fn complete(e: *Engine, tick: i64, comptime read: fn(i64) -> i64, comptime clock
     false
 }
 
-// PIO_CONTROL zero selects VMID 0. Write COMMAND last. The copy has two
-// distinct, non-overlapping ranges. No source address is needed for a fill.
-fn issue(e: *Engine, source: i64, target: i64, c: pattern.Colors, step: i64,
+// PIO_CONTROL zero selects VMID 0. Write COMMAND last. Address zero
+// cannot be a local GPU address on an accepted aperture and means fill.
+fn issue(e: *Engine, source: i64, dest: i64, bytes: i64, color: u32,
     comptime write: fn(i64, i64)) {
-    var dest = target
-    var op = FILL | BYTES
-    if step == 0 { dest = source; write(DATA, c.center as i64) }
-    else if step == 1 { write(DATA, c.edge as i64) }
+    if source == 0 { write(DATA, color as i64) }
     else {
-        dest += pattern.START * 4
-        op = pattern.COUNT * 4
         write(SRC, source & 0xffffffff)
         write(SRC + 4, source >> 32)
     }
@@ -71,7 +68,7 @@ fn issue(e: *Engine, source: i64, target: i64, c: pattern.Colors, step: i64,
     write(DST + 4, dest >> 32)
     write(CONTROL, 0)
     mmio.fence()
-    write(COMMAND, op)
+    write(COMMAND, if source == 0 { FILL | bytes } else { bytes })
     e.submitted += 1
 }
 
@@ -142,7 +139,9 @@ pub fn exercise(e: *Engine, a: *navi.Aperture, pixels: *u32, tick: i64,
     }
     for step in 0..3 {
         if !idle(e, read) { break }
-        issue(e, source, source + BYTES, c, step, write)
+        if step == 0 { issue(e, 0, source, BYTES, c.center, write) }
+        else if step == 1 { issue(e, 0, source + BYTES, BYTES, c.edge, write) }
+        else { issue(e, source, source + BYTES + pattern.START * 4, pattern.COUNT * 4, 0, write) }
         if !complete(e, tick, read, clock) { break }
         if !matches(pixels, saved[..], c, step) { e.reason = "pixel mismatch"; break }
     }
@@ -169,4 +168,69 @@ pub fn test(e: *Engine, a: *navi.Aperture, regs: *u8, pixels: *u32, tick: i64) -
     if regs == null { e.reason = "BAR5 unavailable"; return false }
     exercise(e, a, pixels, tick, fn(offset) => mmio.read(regs + offset),
         fn(offset, value) => mmio.write(regs + offset, value), timer.tsc)
+}
+
+// Match amdgpu's 32 MiB transfer limit inside the 26-bit byte count.
+// Bound both the number of commands and the time under the kernel lock.
+const MAX_BYTES = 32 * 1024 * 1024
+const MAX_COMMANDS = 128
+
+fn failed(e: *Engine, comptime read: fn(i64) -> i64) -> scan.Result {
+    e.disabled = true
+    if !stopped(e, read) { return scan.Busy }
+    mmio.fence()
+    scan.Retry
+}
+
+// Revalidate the scanout before every band. Process an upward scroll
+// from top to bottom in pieces no larger than the distance moved. Thus
+// no individual copy overlaps and each source is consumed before reuse.
+pub fn paint(e: *Engine, a: *navi.Aperture, s: *Screen, b: scan.Band, tick: i64,
+    comptime read: fn(i64) -> i64, comptime write: fn(i64, i64), comptime clock: fn() -> i64) -> scan.Result {
+    if e.disabled { return failed(e, read) }
+    if e.passes == 0 || !navi.packed(a, s) || !scan.valid(s, b) {
+        e.reason = "unverified console surface"
+        return scan.Retry
+    }
+    let pitch = s.stride as i64 * 4
+    let length = b.height * pitch
+    let step = b.shift * pitch
+    if length > MAX_BYTES || length > MAX_COMMANDS * step {
+        e.reason = "console band too large"
+        return scan.Retry
+    }
+    if !probe(e, a, s.base, tick, read) { return scan.Retry }
+    let base = e.scanout.address + b.top * pitch
+    let keep = length - step
+    let first = b.top * s.stride as i64
+    let start = clock()
+    mmio.fence()
+    // Save a source sample before the upward copies consume it.
+    let sample = first + keep / 8
+    let expected = if keep > 0 { peek(s.base, sample + step / 4) } else { b.color }
+    var pos = 0
+    while pos < length {
+        if !idle(e, read) { return failed(e, read) }
+        let remaining = tick - (clock() - start)
+        if remaining <= 0 { e.reason = "console transfer timeout"; return failed(e, read) }
+        let dest = base + pos
+        if pos < keep {
+            let bytes = if keep - pos < step { keep - pos } else { step }
+            issue(e, dest + step, dest, bytes, 0, write)
+            pos += bytes
+        } else {
+            issue(e, 0, dest, step, b.color, write)
+            pos += step
+        }
+        if !complete(e, remaining, read, clock) { return failed(e, read) }
+    }
+    if keep > 0 && peek(s.base, sample) != expected {
+        e.reason = "console copy mismatch"
+        return failed(e, read)
+    }
+    if peek(s.base, first + keep / 4) != b.color || peek(s.base, first + length / 4 - 1) != b.color {
+        e.reason = "console fill mismatch"
+        return failed(e, read)
+    }
+    scan.Drawn
 }

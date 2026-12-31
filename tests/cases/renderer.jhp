@@ -2,6 +2,8 @@ import std.testing { expect, expect_equal }
 import std.bytes { copy_into }
 import libjihoop.platform { os_map, os_unmap }
 import "../../src/drivers/virtio_gpu/virgl.jhp" as gpu
+import "../../src/boot/info.jhp" { Screen }
+import "../../src/drivers/scanlines.jhp" as scan
 
 struct Device { page: *u32, calls: i64, fault: i64 }
 
@@ -116,5 +118,264 @@ pub fn test_errors() {
         d.fault = 0
         expect(!run(&r, &d))
         expect_equal(d.calls, calls)
+    }
+}
+
+// Stand in for two 64 x 16 GPU textures. Decode the wire format
+// independently, including transfer offsets and the order of the copies.
+struct Display {
+    page: *u32
+    front: [1024]u32
+    scratch: [1024]u32
+    calls: i64, fence: i64
+    uploads: i64, first: i64, height: i64
+    readbacks: i64, fault: i64
+    color: u32
+}
+
+union Float { value: f32, bits: u32 }
+
+fn normalized(value: u32) -> u32 { (Float { value: (value & 255) as f32 / 255.0f32 }).bits }
+
+fn copy_region(d: *Display, w: []u32, to_scratch: bool) {
+    if w.len != 14 { return expect(false) }
+    expect_equal(w[0], 0xd0011u32)
+    expect_equal(w[1], if to_scratch { 7u32 } else { 6u32 })
+    expect_equal(w[6], if to_scratch { 6u32 } else { 7u32 })
+    for i in [2, 3, 5, 7, 8, 10] { if i >= 0 && i < w.len { expect_equal(w[i], 0u32) } }
+    expect(w[11] == 64 && w[13] == 1)
+    let src = w[9] as i64 * 64
+    let dst = w[4] as i64 * 64
+    let size = w[12] as i64 * 64
+    if size <= 0 || src + size > 1024 || dst + size > 1024 { return expect(false) }
+    for i in 0..size {
+        let s = src + i
+        let t = dst + i
+        if s < 0 || s >= d.front.len || t < 0 || t >= d.scratch.len { return expect(false) }
+        if to_scratch { d.scratch[t] = d.front[s] }
+        else { d.front[t] = d.scratch[s] }
+    }
+}
+
+fn display_submit(d: *Display, request: []u8, reply: [var]u8) -> i64 {
+    var w = zeroed([49]u32)
+    if request.len < 24 || reply.len != 24 ||
+        !copy_into(slice_from(&w[0] as *u8, size_of([49]u32)), request) { expect(false); return -1 }
+    let op = w[0]
+    d.calls += 1
+    if d.calls <= 7 {
+        let ops = [0x200, 0x204, 0x202, 0x204, 0x202, 0x106, 0x207]
+        let i = d.calls - 1
+        if i >= 0 && i < ops.len { expect_equal(op as i64, ops[i]) }
+    }
+    if op == 0x205 || op == 0x206 || op == 0x207 {
+        d.fence += 1
+        expect(w[1] == 1 && w[2] as i64 == d.fence && w[3] == 0 && w[4] == 3 && w[5] == 0)
+    } else { expect_equal(w[1], 0u32) }
+    if op == 0x204 {
+        expect(w[6] == 6 || w[6] == 7)
+        expect(w[7] == 2 && w[8] == 1 && w[9] == 10 && w[10] == 64 && w[11] == 16)
+    } else if op == 0x106 {
+        expect(w[6] == 6 && w[7] == 1 && w[10] == 4096 && w[11] == 0)
+        expect_equal(w[8] as i64 | (w[9] as i64 << 32), d.page as i64)
+        if d.fault == 1 { return -1 }
+    } else if op == 0x207 {
+        expect_equal(request.len, 32 + w[6] as i64)
+        if d.calls == 7 {
+            expect(w[6] == 24 && w[8] == 0x50801 && w[9] == 7 && w[10] == 7 && w[11] == 1)
+        } else {
+            expect(w[8] == 0x30005 && w[11] == 7 && w[12] == 0x80007 && w[13] == 4)
+            expect_equal(w[14], normalized(d.color >> 16))
+            expect_equal(w[15], normalized(d.color >> 8))
+            expect_equal(w[16], normalized(d.color))
+            expect_equal(w[17], normalized(d.color >> 24))
+            for i in 0..d.scratch.len { d.scratch[i] = d.color }
+            if w[6] == 164 {
+                if d.fault != 8 { copy_region(d, w[21..35], true) }
+                copy_region(d, w[35..49], false)
+            } else { expect_equal(w[6], 108u32); copy_region(d, w[21..35], false) }
+        }
+    } else if op == 0x205 || op == 0x206 {
+        let first = w[7] as i64
+        let height = w[10] as i64
+        expect(request.len == 72 && w[6] == 0 && w[8] == 0 && w[9] == 64 && w[11] == 1)
+        expect(w[12] as i64 == first * 256 && w[13] == 0 && w[14] == 6 && w[15] == 0)
+        expect(w[16] == 256 && w[17] as i64 == height * 256)
+        if height == 0 || first + height > 16 { expect(false); return -1 }
+        if op == 0x205 {
+            d.uploads += 1
+            d.first = first
+            d.height = height
+            if d.fault == 2 { w[2] -= 1 }
+        } else {
+            d.readbacks += 1
+            if d.fault == 3 { return -1 }
+            if d.fault == 4 { w[4] = 1 }
+        }
+        for i in first * 64..(first + height) * 64 {
+            if i < 0 || i >= d.front.len { expect(false); return -1 }
+            if op == 0x205 { d.front[i] = d.page[i] }
+            else if d.fault != 5 && !(d.fault == 7 && i == 7 * 64) { d.page[i] = d.front[i] }
+        }
+    } else if op == 0x107 {
+        expect_equal(w[6], 6u32)
+        if d.fault == 6 { return -1 }
+    } else { expect(op == 0x200 || op == 0x201 || op == 0x202 || op == 0x203 || op == 0x102) }
+    w[0] = 0x1100
+    expect(copy_into(reply, slice_from(&w[0] as *u8, 24)))
+    24
+}
+
+fn screen(base: *u32) -> Screen {
+    Screen { base, width: 64, height: 16, stride: 64, size: 4096, bgr: true }
+}
+
+fn open(r: *gpu.Renderer, d: *Display, s: *Screen) -> bool {
+    if d.page == null { return false }
+    gpu.open(r, s, slice_from(d.page, 1024), fn(req, reply) => display_submit(d, req, reply))
+}
+
+fn paint(r: *gpu.Renderer, d: *Display, s: *Screen, shift: i64) -> bool {
+    d.color = 0x00ff00
+    let b = scan.Band { top: 2, height: 12, shift, color: d.color }
+    gpu.paint(r, s, b, fn(req, reply) => display_submit(d, req, reply))
+}
+
+fn close(r: *gpu.Renderer, d: *Display) -> bool {
+    gpu.close(r, fn(req, reply) => display_submit(d, req, reply))
+}
+
+// Accept up to 32 MiB of packed pixels and at most 4096 pixels on either axis.
+pub fn test_dimensions() {
+    var s = screen(0x10000000 as *u32)
+    s.width = 4096
+    s.stride = 4096
+    s.height = 2048
+    s.size = 32u64 * 1024 * 1024
+    expect_equal(gpu.display_bytes(&s), 32 * 1024 * 1024)
+    s.size -= 1
+    expect_equal(gpu.display_bytes(&s), 0)
+    s.size = 64u64 * 1024 * 1024
+    s.height += 1
+    expect_equal(gpu.display_bytes(&s), 0)
+    s.height = 1
+    s.width += 1
+    s.stride = s.width
+    expect_equal(gpu.display_bytes(&s), 0)
+    s.height = 4097
+    s.width = 1
+    s.stride = 1
+    expect_equal(gpu.display_bytes(&s), 0)
+    s.height = 4096
+    expect_equal(gpu.display_bytes(&s), 16384)
+    s.base = null
+    expect_equal(gpu.display_bytes(&s), 0)
+}
+
+// Compare all 256 possible values in each channel to a floating-point reference.
+pub fn test_palette() {
+    let base = os_map(4096)
+    if base <= 0 { return expect(false) }
+    defer os_unmap(base as *u8, 4096)
+    var pixels = zeroed([1024]u32)
+    var s = screen(&pixels[0])
+    var r = zeroed(gpu.Renderer)
+    var d = zeroed(Display)
+    d.page = base as *u32
+    r.passes = 1
+    expect(open(&r, &d, &s))
+    let dev = &d
+    for i in 0..256 {
+        d.color = (i as u32 * 0x01010101) ^ 0xff58e4c4
+        let b = scan.Band { top: 0, height: 16, shift: 16, color: d.color }
+        expect(gpu.paint(&r, &s, b, fn(req, reply) => display_submit(dev, req, reply)))
+        expect(pixels[0] == d.color && pixels[1023] == d.color)
+    }
+    expect(d.uploads == 0 && d.readbacks == 256)
+    expect(close(&r, &d))
+}
+
+// Reuse both textures, upload only changed source lines and leave adjacent pixels intact.
+pub fn test_console() {
+    let base = os_map(8192)
+    expect(base > 0)
+    if base <= 0 { return }
+    defer os_unmap(base as *u8, 8192)
+    var pixels = zeroed([1024]u32)
+    for i in 0..pixels.len { pixels[i] = (i + 1) as u32 }
+    var s = screen(&pixels[0])
+    var r = zeroed(gpu.Renderer)
+    var d = zeroed(Display)
+    d.page = base as *u32
+    expect(!open(&r, &d, &s))
+    r.passes = 1
+    s.bgr = false
+    expect(!open(&r, &d, &s))
+    s.bgr = true
+    s.width -= 1
+    expect(!open(&r, &d, &s))
+    s.width += 1
+    d.page += 1
+    expect(!open(&r, &d, &s))
+    d.page = base as *u32
+    var alias = screen(d.page)
+    expect(!open(&r, &d, &alias))
+    alias.base += 1
+    expect(!open(&r, &d, &alias))
+    let short = d.page
+    if short == null { return expect(false) }
+    expect(!gpu.open(&r, &s, slice_from(short, 1023), fn(req, reply) => { expect(false); -1 }))
+    expect_equal(d.calls, 0)
+    expect(open(&r, &d, &s))
+    expect(!open(&r, &d, &s) && !paint(&r, &d, &s, 13))
+    expect(!paint(&r, &d, &alias, 2))
+    expect_equal(d.calls, 7)
+    r.output.dirty = scan.Damage { first: 2, end: 14 }
+    for pass in 0..3 {
+        if pass == 1 {
+            pixels[8 * 64 + 19] = 0xbadc0de
+            scan.include_rows(&r.output.dirty, 8, 1)
+        }
+        let saved = pixels
+        let shift = if pass == 2 { 12 } else { 2 }
+        expect(paint(&r, &d, &s, shift))
+        if pass == 0 { expect(d.uploads == 1 && d.first == 4 && d.height == 10) }
+        else { expect(d.uploads == 2 && d.first == 8 && d.height == 1) }
+        expect_equal(d.readbacks, pass + 1)
+        for i, actual in pixels {
+            let from = i + shift * 64
+            if i < 128 || i >= 896 { expect_equal(actual, saved[i]) }
+            else if from >= 0 && from < 896 { expect_equal(actual, saved[from]) }
+            else { expect_equal(actual, 0xff00u32) }
+        }
+    }
+    expect(close(&r, &d))
+    expect(d.calls == 21 && !r.failed && !r.output.active && r.passes == 1)
+}
+
+// A stale completion, late DMA or no-op readback never becomes a frame or permits reuse.
+pub fn test_console_errors() {
+    let base = os_map(4096)
+    expect(base > 0)
+    if base <= 0 { return }
+    defer os_unmap(base as *u8, 4096)
+    for fault in 1..9 {
+        var pixels = zeroed([1024]u32)
+        var s = screen(&pixels[0])
+        var r = zeroed(gpu.Renderer)
+        var d = zeroed(Display)
+        d.fault = fault
+        d.page = base as *u32
+        r.passes = 1
+        expect_equal(open(&r, &d, &s), fault != 1)
+        if fault == 6 { expect(!close(&r, &d)) }
+        else { expect(!paint(&r, &d, &s, 2)) }
+        expect(r.failed && r.channel.reason != "")
+        if fault == 5 || fault >= 7 { expect_equal(r.channel.reason, "scanout pixel mismatch") }
+        let calls = d.calls
+        for i in 0..1024 { d.page[i] = 0x00ff00 }
+        expect(!open(&r, &d, &s) && !paint(&r, &d, &s, 2) && !close(&r, &d))
+        expect_equal(d.calls, calls)
+        expect(pixels == zeroed([1024]u32))
     }
 }

@@ -4,23 +4,27 @@ fn help(topic: str) {
     if topic == "" {
         console.styled("Jihoox   /   Quick reference\n\n", console.RUN)
         note("  Type an expression, e.g. 6 * 7. Use Tab for names, paths and signatures.\n\n")
-        print("  :help code       :type   :show   :undo   :save   :load   :reset\n")
-        print("  :help files      :ls     :cat    :find   :grep   :open   :more\n")
-        print("                   :mkdir  :cp     :mv     :rm     :stat   :disk   :sync\n")
-        print("  :help editor     :edit   Ctrl+F find   Ctrl+G go to   Ctrl+S save\n")
-        print("  :help projects   :check  :test   :build  :run    :inspect\n")
-        print("  :help jobs       :bg     :jobs   :fg     :output :wait   :kill\n\n")
-        print("  :help ko         한글 사용법     Ctrl+O Korean input\n")
-        print("  :system  :log    View system status or replay startup messages\n")
-        print("  :link            Read Ethernet status. Use :link up to negotiate.\n")
-        print("  :gpu             List display devices. Use :gpu test for fill and copy.\n")
-        print("  :gpu probe       Check the native RX 9060 XT display without sending commands\n")
-        print("  :gpu sdma        Test AMD SDMA on a virtualized RX 9060 XT\n")
-        print("  :version :hello  :files  :kernel   Run compiler and system checks\n")
-        print("  :clear           Clear the screen\n")
-        print("  :shutdown        Confirm to stop jobs and power off. Save /work with :sync.\n\n")
-        note("  Ctrl+R search history    Up/Down recall    Right accept suggestion\n")
-        note("  PgUp/PgDn scroll    Esc cancel    Ctrl+L clear    Ctrl+U erase to start\n")
+        print(`  :help code       :type   :show   :undo   :save   :load   :reset
+  :help files      :ls     :cat    :find   :grep   :open   :more
+                   :mkdir  :cp     :mv     :rm     :stat   :disk   :sync
+  :help editor     :edit   Ctrl+F find   Ctrl+G go to   Ctrl+S save
+  :help projects   :check  :test   :build  :run    :inspect
+  :help jobs       :bg     :jobs   :fg     :output :wait   :kill
+
+  :help ko         한글 사용법     Ctrl+O Korean input
+  :system  :log    View system status or replay startup messages
+  :link            Read Ethernet status. Use :link up to negotiate.
+  :gpu             Show GPU use. :gpu on / :gpu off   Toggle GPU scrolling
+  :gpu probe       Check a native RX 9060 XT before enabling acceleration
+  :gpu test        Verify fill and copy. :gpu sdma   Test AMD SDMA in QEMU
+  :version :hello  :files  :kernel   Run compiler and system checks
+  :clear           Clear the screen
+  :shutdown        Confirm to stop jobs and power off. Save /work with :sync.
+
+`)
+        note(`  Ctrl+R search history    Up/Down recall    Right accept suggestion
+  PgUp/PgDn scroll    Esc cancel    Ctrl+L clear    Ctrl+U erase to start
+`)
     } else if topic == "ko" || topic == "한글" {
         console.styled("Jihoox   /   한글 사용법\n\n", console.RUN)
         print("  Ctrl+O   한글과 영문 전환      Tab   이름과 경로 자동 완성\n")
@@ -28,20 +32,25 @@ fn help(topic: str) {
         console.styled("  :run /examples/korean.jhp     ", console.VALUE)
         print("예제 실행 후 이름 입력\n")
         console.styled("  :edit /examples/korean.jhp    ", console.VALUE)
-        print("소스 열기\n")
-        print("  Ctrl+F   찾기       Tab   바꿀 내용 입력     Ctrl+T   모두 바꾸기\n")
-        print("  Ctrl+K   코드 검사  Ctrl+T   수정 제안 확인  Ctrl+Z   실행 취소\n")
-        print("  Ctrl+S   RAM에 저장    Ctrl+R   저장 후 실행    Esc   편집기 닫기\n\n")
-        print("  :ls /examples                 파일 목록\n")
-        print("  :grep /examples -> 안녕하세요   글 찾기    :open 1   첫 결과 열기\n")
-        print("  :test /examples/project       프로젝트 테스트\n")
-        print("  :link                         이더넷 상태 확인  :link up   자동 협상\n")
-        print("  :gpu                          그래픽 장치 확인  :gpu test  채우기와 복사 검증\n")
-        print("  :gpu probe                    실기 RX 9060 XT 화면과 엔진 상태 읽기\n")
-        print("  :gpu sdma                     가상화된 RX 9060 XT에서 SDMA 검사\n")
-        print("  :bg :kernel                   커널 다시 빌드    :jobs   작업 목록\n\n")
-        note("  nvme와 studio 모드에서는 :sync로 /work를 디스크에 저장하세요.\n")
-        note("  :shutdown을 확인하면 작업이 중단되고 RAM에만 있던 파일은 사라집니다.\n")
+        print(`소스 열기
+  Ctrl+F   찾기       Tab   바꿀 내용 입력     Ctrl+T   모두 바꾸기
+  Ctrl+K   코드 검사  Ctrl+T   수정 제안 확인  Ctrl+Z   실행 취소
+  Ctrl+S   RAM에 저장    Ctrl+R   저장 후 실행    Esc   편집기 닫기
+
+  :ls /examples                 파일 목록
+  :grep /examples -> 안녕하세요   글 찾기    :open 1   첫 결과 열기
+  :test /examples/project       프로젝트 테스트
+  :link                         이더넷 상태 확인  :link up   자동 협상
+  :gpu                          그래픽 장치와 가속 상태 확인
+  :gpu on / :gpu off            스크롤과 화면 채우기 가속 켜기 / 끄기
+  :gpu probe                    실기 RX 9060 XT 화면과 엔진 상태 읽기
+  :gpu test   채우기와 복사 검증    :gpu sdma   QEMU에서 AMD SDMA 검사
+  :bg :kernel                   커널 다시 빌드    :jobs   작업 목록
+
+`)
+        note(`  nvme와 studio 모드에서는 :sync로 /work를 디스크에 저장하세요.
+  :shutdown을 확인하면 작업이 중단되고 RAM에만 있던 파일은 사라집니다.
+`)
     } else if topic == "code" {
         console.styled("Jihoop declarations and expressions\n\n", console.RUN)
         print("  let x = 6\n  fn twice(n) = n + n\n  twice(x)\n  :type twice(x)\n\n")

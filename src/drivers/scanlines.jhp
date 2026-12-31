@@ -1,0 +1,35 @@
+// One operation on full visible scan lines. Move the retained rows up
+// first, then fill the exposed rows in the framebuffer's byte order.
+// A shift equal to the height is a fill. Never include pitch padding.
+import "../boot/info.jhp" { Screen, usable }
+
+pub struct Band {
+    top: i64
+    height: i64
+    shift: i64
+    color: u32
+}
+
+pub fn valid(s: *Screen, b: Band) -> bool {
+    usable(s) && b.top >= 0 && b.height > 0 && b.height <= s.height as i64 &&
+        b.top <= s.height as i64 - b.height && b.shift > 0 && b.shift <= b.height
+}
+
+// On Retry the CPU owns the pixels again, but any part of the band
+// may need repainting. Busy means a device could still write to it.
+pub type Result = Drawn | Retry | Busy
+
+// A separate scanout needs uploads of the scan lines touched by the CPU.
+// The exclusive end is zero when there is no work.
+pub struct Damage { first: i64, end: i64 }
+
+pub fn include_rows(d: *Damage, y: i64, height: i64) {
+    if d.end == 0 || y < d.first { d.first = y }
+    if y + height > d.end { d.end = y + height }
+}
+
+pub struct Painter {
+    context: *u8
+    draw: fn(*u8, *Screen, Band) -> Result
+    damage: *Damage
+}

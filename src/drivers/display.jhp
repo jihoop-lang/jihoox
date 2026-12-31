@@ -3,8 +3,17 @@ fn pixel(c: *Console, rgb: u32) -> u32 {
     ((rgb & 255) << 16) | (rgb & 0xff00) | (rgb >> 16)
 }
 
+fn changed_rows(c: *Console, y: i64, height: i64) {
+    // Only the text area can be the source of a device copy. The title
+    // is always replaced and the history indicator never moves.
+    if c.painter == null || c.painter.damage == null || y < c.top { return }
+    if y + height <= c.top + c.rows * LINE * c.scale { scan.include_rows(c.painter.damage, y, height) }
+}
+
 fn box(c: *Console, x: i64, y: i64, width: i64, height: i64, rgb: u32) {
+    if c.blocked { return }
     if x < 0 || y < 0 || x + width > c.screen.width as i64 || y + height > c.screen.height as i64 { return }
+    changed_rows(c, y, height)
     let color = pixel(c, rgb)
     let stride = c.screen.stride as i64
     for line in y..y + height {
@@ -35,8 +44,10 @@ fn shape(c: *Console, ch: u8) -> [8]u8 {
 // per glyph and write only the dots that change. The two most common
 // scales fit in one or four aligned 32-bit stores, including odd strides.
 fn update(c: *Console, x: i64, y: i64, old: Cell, cell: Cell) {
+    if c.blocked { return }
     let s = c.scale
     if x < 0 || y < 0 || x + 5 * s > c.screen.width as i64 || y + 8 * s > c.screen.height as i64 { return }
+    changed_rows(c, y, 8 * s)
     let stride = c.screen.stride as i64
     let base = c.screen.base + (y * stride + x)
     let ink_color = pixel(c, ink(cell.style))
@@ -83,9 +94,11 @@ fn glyph(c: *Console, x: i64, y: i64, size: i64, ch: u8, rgb: u32) {
 // The caller supplies the paper, which can differ between the title,
 // normal text and a match. Scale the larger masks for high-DPI screens.
 fn hangul(c: *Console, x: i64, y: i64, code: i64, left: u32, right: u32) {
+    if c.blocked { return }
     let s = c.scale
     let half = CELL * s
     if s < 1 || x < 0 || y < 0 || x + 2 * half > c.screen.width as i64 || y + 8 * s > c.screen.height as i64 { return }
+    changed_rows(c, y, 8 * s)
     let mask = ko.bitmap(code, s > 1)
     let a = pixel(c, left)
     let b = pixel(c, right)

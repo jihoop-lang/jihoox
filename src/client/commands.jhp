@@ -54,7 +54,7 @@ fn command_names(m: *Matches, input: str) {
 fn argument_choices(m: *Matches, cmd: Command) -> bool {
     let arg = cmd.arg
     if cmd.name == ":gpu" {
-        choices(m, arg, ["probe", "sdma", "test"])
+        choices(m, arg, ["off", "on", "probe", "sdma", "test"])
         return true
     }
     if cmd.name == ":link" {

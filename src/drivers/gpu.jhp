@@ -1,10 +1,11 @@
 // Device discovery runs once before SMP. Only the foreground boot shell
-// can request the bounded GPU operation. No PCI, VRAM or MMIO addresses
-// are accepted from a user program.
+// can enable the console driver. No PCI, VRAM or MMIO addresses are
+// accepted from a user program.
 import "../arch/x86_64/pci.jhp" as pci
 import "../arch/x86_64/pci_config.jhp" { GPU_SLOT }
 import "../arch/x86_64/mmio.jhp" as mmio
-import "../boot/info.jhp" { BootInfo }
+import "../arch/x86_64/timer.jhp" as timer
+import "../boot/info.jhp" { BootInfo, Screen }
 import "../kernel/log.jhp" { Log, write, hex_digits, number, pci_location }
 import "../memory/paging.jhp" as paging
 import "../memory/physical.jhp" as phys
@@ -15,6 +16,7 @@ import "amdgpu/navi44.jhp" as navi
 import "amdgpu/lsdma.jhp" as lsdma
 import "amdgpu/sdma.jhp" as sdma
 import "framebuffer.jhp" as fb
+import "scanlines.jhp" as scan
 import "gpu_pattern.jhp" as pattern
 
 struct Adapter { bdf: i64, id: i64, revision: i64 }
@@ -31,6 +33,12 @@ pub struct Graphics {
     private renderer: virgl.Renderer
     private guest: amd.Adapter
     private page: *u32
+    private pages: *phys.Allocator
+    private backing: [var]u32
+    private painter: scan.Painter
+    private fills: i64
+    private scrolls: i64
+    private reason: str
 }
 
 fn identify(log: *Log, card: Adapter) {
@@ -48,13 +56,31 @@ fn identify(log: *Log, card: Adapter) {
     write(log, "\n")
 }
 
+fn console_status(g: *Graphics, log: *Log) {
+    write(log, "Console   ")
+    if fb.blocked(&log.console) { write(log, "display writes stopped, use COM1") }
+    else if fb.height(&log.console) == 0 { write(log, "COM1 only") }
+    else if !fb.accelerated(&log.console) { write(log, "CPU") }
+    else if g.renderer.output.active { write(log, "VirGL") }
+    else { write(log, "LSDMA 7.0") }
+    if g.fills > 0 || fb.accelerated(&log.console) {
+        write(log, "   GPU fills ")
+        number(log, g.fills)
+        write(log, "   scrolls ")
+        number(log, g.scrolls)
+    }
+    if g.reason != "" { write(log, "   "); write(log, g.reason) }
+    write(log, "\n")
+}
+
 pub fn report(g: *Graphics, log: *Log) {
+    console_status(g, log)
     if g.count == 0 { write(log, "No PCI display controller found.\n") }
     for i, card in g.cards {
         if i >= g.count { break }
         identify(log, card)
     }
-    if g.pio.disabled { write(log, "LSDMA disabled after a failed GPU test.\n") }
+    if g.pio.disabled { write(log, "LSDMA disabled until reboot.\n") }
     else if g.regs != null {
         write(log, "LSDMA 7.0 candidate   verified passes ")
         number(log, g.pio.passes)
@@ -68,7 +94,7 @@ pub fn report(g: *Graphics, log: *Log) {
         write(log, "VirtIO GPU control queue stopped until reboot.\n")
         return
     }
-    if g.renderer.failed { write(log, "VirGL disabled after a failed GPU test.\n") }
+    if g.renderer.failed { write(log, "VirGL disabled until reboot.\n") }
     else if g.page != null {
         write(log, "VirGL off-screen renderer   verified passes ")
         number(log, g.renderer.passes)
@@ -93,7 +119,7 @@ pub fn init(g: *Graphics, space: *paging.Space, info: *BootInfo, devices: []i64,
         g.cards[i] = card
         g.count += 1
         // Boot only maps the register window. No accesses to AMD GPU
-        // registers until :gpu probe or :gpu test. Only the latter submits.
+        // registers until :gpu probe, :gpu test or :gpu on.
         if card.id == navi.ID && card.revision == navi.REVISION && g.regs == null {
             g.amd = navi.probe(bdf, &info.screen, pci.read)
             if space.video == null { g.pio.reason = "no firmware display surface" }
@@ -109,6 +135,7 @@ pub fn init(g: *Graphics, space: *paging.Space, info: *BootInfo, devices: []i64,
         }
         if bdf == GPU_SLOT && card.id == 0x10501af4 &&
             transport.init(&g.queue, space, info.tsc_per_tick) {
+            g.pages = space.pages
             g.page = phys.alloc(space.pages, 1) as *u32
             amd.probe(&g.guest, g.queue.host, g.queue.capsets,
                 fn(request, reply) => transport.submit(&g.queue, request, reply));
@@ -171,7 +198,7 @@ fn details(log: *Log, e: *lsdma.Engine) {
 }
 
 pub fn probe(g: *Graphics, log: *Log) {
-    if g.pio.disabled { write(log, "LSDMA disabled after a failed GPU test.\n"); return }
+    if g.pio.disabled { write(log, "LSDMA disabled until reboot.\n"); return }
     if g.regs == null {
         if g.pio.reason == "" { write(log, "No native RX 9060 XT display.\n") }
         else { write(log, g.pio.reason); write(log, "\n") }
@@ -183,20 +210,21 @@ pub fn probe(g: *Graphics, log: *Log) {
     details(log, &sample)
 }
 
-pub fn test(g: *Graphics, log: *Log) -> bool {
-    if g.regs != null {
-        if g.pio.disabled { write(log, "LSDMA disabled after a failed GPU test.\n"); return false }
-        if !lsdma.test(&g.pio, &g.amd, g.regs, g.pixels, g.tick) {
-            write(log, if g.pio.disabled { "LSDMA test failed   " } else { "LSDMA test skipped   " })
-            details(log, &g.pio)
-            return false
-        }
-        verified(log, "LSDMA 7.0", lsdma.PIXELS, g.pio.row[..])
-        return true
-    }
-    if g.renderer.failed { write(log, "VirGL disabled after a failed GPU test.\n"); return false }
+fn native_test(g: *Graphics, log: *Log) -> bool {
+    if g.pio.disabled { write(log, "LSDMA disabled until reboot.\n"); return false }
+    if lsdma.test(&g.pio, &g.amd, g.regs, g.pixels, g.tick) { return true }
+    fb.detach_painter(&log.console)
+    if !lsdma.stopped(&g.pio, fn(offset) => mmio.read(g.regs + offset)) { fb.block_scanout(&log.console) }
+    write(log, if g.pio.disabled { "LSDMA test failed   " } else { "LSDMA test skipped   " })
+    details(log, &g.pio)
+    false
+}
+
+fn virgl_test(g: *Graphics, log: *Log) -> bool {
+    if g.renderer.failed { write(log, "VirGL disabled until reboot.\n"); return false }
     if g.page == null || !transport.ready(&g.queue) { write(log, "No supported GPU command engine.\n"); return false }
     if !virgl.test(&g.renderer, g.page, fn(request, reply) => transport.submit(&g.queue, request, reply)) {
+        release(g, &log.console)
         write(log, "VirGL test failed   ")
         write(log, g.renderer.channel.reason)
         write(log, "   command 0x")
@@ -206,8 +234,108 @@ pub fn test(g: *Graphics, log: *Log) -> bool {
         write(log, "\n")
         return false
     }
+    true
+}
+
+pub fn test(g: *Graphics, log: *Log) -> bool {
+    if g.regs != null {
+        if !native_test(g, log) { return false }
+        verified(log, "LSDMA 7.0", lsdma.PIXELS, g.pio.row[..])
+        return true
+    }
+    if !virgl_test(g, log) { return false }
     verified(log, "VirGL", virgl.BYTES / 4, g.renderer.row[..])
     true
+}
+
+// The framebuffer calls this under the kernel lock. Do not log from
+// here, including on failure. Reporting can itself scroll the console.
+fn draw(context: *u8, s: *Screen, b: scan.Band) -> scan.Result {
+    let g = context as *Graphics
+    if g.renderer.output.active {
+        if !virgl.paint(&g.renderer, s, b, fn(request, reply) => transport.submit(&g.queue, request, reply)) {
+            g.reason = g.renderer.channel.reason
+            if g.reason == "" { g.reason = "VirGL rejected the console surface" }
+            return scan.Retry
+        }
+    } else {
+        if g.regs == null || g.pixels != s.base { g.reason = "display mapping changed"; return scan.Retry }
+        let result = lsdma.paint(&g.pio, &g.amd, s, b, g.tick, fn(offset) => mmio.read(g.regs + offset),
+            fn(offset, value) => mmio.write(g.regs + offset, value), timer.tsc)
+        if result != scan.Drawn { g.reason = g.pio.reason; return result }
+    }
+    g.fills += 1
+    if b.shift < b.height { g.scrolls += 1 }
+    scan.Drawn
+}
+
+fn screen_pages(bytes: i64) -> i64 { (bytes + phys.PAGE_SIZE - 1) / phys.PAGE_SIZE }
+
+// Allocate only on explicit request. A failed submission can leave a
+// late DMA in flight, so only a clean teardown can return these pages.
+fn open_display(g: *Graphics, log: *Log, s: *Screen) -> bool {
+    let bytes = virgl.display_bytes(s)
+    if g.page == null || bytes <= 0 || bytes > phys.IDENTITY_END || !transport.ready(&g.queue) {
+        write(log, "No supported GPU console.\n")
+        return false
+    }
+    if g.renderer.failed || g.backing.len != 0 || (g.renderer.passes == 0 && !virgl_test(g, log)) {
+        write(log, "VirGL console unavailable.\n")
+        return false
+    }
+    let base = phys.alloc(g.pages, screen_pages(bytes))
+    if base == 0 { write(log, "Not enough memory for the VirGL display.\n"); return false }
+    g.backing = slice_from(base as *u32, bytes / 4)
+    let backing = g.backing
+    if backing.len <= 0 ||
+        !virgl.open(&g.renderer, s, backing, fn(request, reply) => transport.submit(&g.queue, request, reply)) {
+        write(log, "VirGL console failed   ")
+        write(log, g.renderer.channel.reason)
+        write(log, "\n")
+        return false
+    }
+    g.painter.damage = &g.renderer.output.dirty
+    true
+}
+
+pub fn enable(g: *Graphics, log: *Log, status: str) {
+    let c = &log.console
+    if fb.accelerated(c) { console_status(g, log); return }
+    if !fb.can_accelerate(c) { write(log, "No available framebuffer console.\n"); return }
+    var s = fb.surface(c)
+    g.painter = scan.Painter { context: g as *u8, draw: draw, damage: null }
+    if g.regs != null {
+        if g.pixels != s.base || !navi.packed(&g.amd, &s) {
+            write(log, "LSDMA needs the original display without pitch padding.\n")
+            return
+        }
+        if !native_test(g, log) { return }
+    } else if !open_display(g, log, &s) { return }
+    g.reason = ""
+    if fb.attach(c, &g.painter) { fb.title(c, "Workspace", status) }
+    else { release(g, c) }
+    console_status(g, log)
+}
+
+fn release(g: *Graphics, c: *fb.Console) {
+    fb.detach_painter(c)
+    if !g.renderer.output.active { return }
+    if !virgl.close(&g.renderer, fn(request, reply) => transport.submit(&g.queue, request, reply)) {
+        g.reason = g.renderer.channel.reason
+        return
+    }
+    let backing = g.backing
+    if backing.len <= 0 || !phys.free(g.pages, &backing[0] as i64, screen_pages(backing.len * 4)) {
+        g.renderer.failed = true
+        g.reason = "cannot release VirGL pages"
+        return
+    }
+    g.backing = zeroed([var]u32)
+}
+
+pub fn disable(g: *Graphics, log: *Log) {
+    release(g, &log.console)
+    console_status(g, log)
 }
 
 fn drm_error(g: *Graphics, log: *Log) {
@@ -231,6 +359,7 @@ pub fn test_sdma(g: *Graphics, log: *Log) -> bool {
 }
 
 pub fn close(g: *Graphics, log: *Log) -> bool {
+    release(g, &log.console)
     if !lsdma.stopped(&g.pio, fn(offset) => mmio.read(g.regs + offset)) { return false }
     if g.guest.active && !g.guest.failed {
         if amd.close(&g.guest, fn(request, reply) => transport.submit(&g.queue, request, reply)) {

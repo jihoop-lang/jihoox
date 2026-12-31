@@ -75,6 +75,8 @@ pub fn pci_location(log: *Log, bdf: i64) {
 
 pub fn panic(log: *Log, message: str) -> never {
     cpu.disable()
+    fb.detach_painter(&log.console)
+    fb.end_batch(&log.console)
     fb.resume(&log.console)
     fb.hide(&log.console)
     if log.recording {

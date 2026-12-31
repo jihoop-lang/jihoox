@@ -104,8 +104,9 @@ The [framebuffer console](../src/drivers/framebuffer.jhp) writes directly
 to 32-bit RGB or BGR pixels. It uses the
 [graphics protocol's scanline stride](https://uefi.org/specs/UEFI/2.10/12_Protocols_Console_Support.html)
 so row padding stays untouched. The [video window](../src/memory/video.jhp)
-maps the scan lines even for a GPU above 4 GiB. Scrolling compares text
-cells in RAM to avoid reading pixels back from the GPU. COM1 remains
+maps the scan lines even for a GPU above 4 GiB. Scrolling starts in CPU
+mode and compares text cells in RAM. After boot, use `:gpu on` to
+[accelerate scrolling and fills](gpu.md#accelerate-the-console). COM1 remains
 available if graphics are missing or unsupported. The built-in font covers
 printable ASCII, all 11,172 modern Hangul syllables and 51 compatibility
 jamo. A Hangul character occupies two columns. Press **Ctrl+O** for a

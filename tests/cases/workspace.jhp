@@ -91,6 +91,7 @@ pub fn test_gpu(ctx: *Context) {
     var matches = zeroed(cmd.Matches)
     var s = zeroed(session.Session)
     for row in [[":gp", ":gpu "], [":gpu ", ":gpu "], [":gpu te", ":gpu test"],
+        [":gpu o", ":gpu o"], [":gpu of", ":gpu off"], [":gpu on", ":gpu on"],
         [":gpu p", ":gpu probe"], [":gpu s", ":gpu sdma"], [":gpu x", ":gpu x"]] {
         var l = zeroed(line.Line)
         expect(line.insert(&l, row[0]))

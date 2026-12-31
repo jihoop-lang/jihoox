@@ -6,6 +6,7 @@ import std.utf8
 import "../text.jhp" as columns
 pub import "../api/styles.jhp" { PLAIN, OKAY, RUN, ERROR, MUTED, VALUE, GHOST, MATCH }
 import "hangul.jhp" as ko
+import "scanlines.jhp" as scan
 import "../boot/info.jhp" { BootInfo, Screen, usable, count, descriptor }
 import "../memory/physical.jhp" as phys
 
@@ -63,7 +64,10 @@ pub struct Console {
     private caret: bool, private cx: i64, private cy: i64
     private transcript: [var]Cell
     private lines: i64, private first: i64, private offset: i64
-    private suspended: bool, private pending: bool
+    private suspended: bool, private pending: bool, private batching: bool
+    private shifted: i64
+    private painter: *scan.Painter
+    private blocked: bool
     private written: i64
 }
 
@@ -107,8 +111,56 @@ pub fn buffer(c: *Console, pages: *phys.Allocator) {
 // Switch to the kernel's mapping of the same pixels without clearing
 // earlier messages, changing the cursor or enabling a disabled console.
 pub fn remap(c: *Console, pixels: *u32) {
+    c.painter = null
     if pixels == null { *c = zeroed(Console) }
-    else if c.screen.base != null { c.screen.base = pixels }
+    else if c.screen.base != null {
+        c.screen.base = pixels
+        // Only the visible scan lines have a kernel mapping. Firmware
+        // may have advertised a much larger PCI aperture.
+        c.screen.size = c.screen.stride as u64 * c.screen.height as u64 * 4
+    }
+}
+
+// Only a live buffered console can recover from a partial device scroll.
+// The kernel owns the painter for the lifetime of the display mapping.
+pub fn can_accelerate(c: *Console) -> bool {
+    c.screen.base != null && !c.blocked && c.transcript.len > 0 && !c.suspended && !c.batching
+}
+
+pub fn surface(c: *Console) -> Screen { c.screen }
+
+pub fn attach(c: *Console, painter: *scan.Painter) -> bool {
+    if c.painter != null || !can_accelerate(c) || painter == null ||
+        painter.context == null || painter.draw == null { return false }
+    if painter.damage != null {
+        *painter.damage = scan.Damage { first: c.top, end: c.top + c.rows * LINE * c.scale }
+    }
+    c.painter = painter
+    true
+}
+
+pub fn accelerated(c: *Console) -> bool { c.painter != null }
+pub fn blocked(c: *Console) -> bool { c.blocked }
+pub fn detach_painter(c: *Console) { c.painter = null }
+
+// Keep COM1 and the transcript live, but never race a late DMA write.
+pub fn block_scanout(c: *Console) {
+    c.painter = null
+    c.blocked = true
+}
+
+fn band(c: *Console, top: i64, height: i64, shift: i64, rgb: u32) -> bool {
+    let p = c.painter
+    if p == null || c.blocked { return false }
+    let b = scan.Band { top, height, shift, color: pixel(c, rgb) }
+    // Fault reporting can interrupt a driver. It must not send a nested
+    // command or paint over a transaction whose outcome is unknown.
+    c.blocked = true
+    let result = p.draw(p.context, &c.screen, b)
+    c.blocked = result == scan.Busy
+    if result == scan.Drawn { return true }
+    c.painter = null
+    false
 }
 
 fn ink(style: u8) -> u32 {
@@ -271,6 +323,7 @@ fn scroll(c: *Console) {
         for i in first..end { text[i] = zeroed(Cell) }
     }
     c.pending = true
+    if c.painter != null && !c.suspended && c.shifted < c.rows { c.shifted += 1 }
 }
 
 fn newline(c: *Console) {
@@ -408,11 +461,60 @@ fn feed(c: *Console, byte: u8) {
     else { multibyte(c, byte) }
 }
 
+// The margins beside the text rows are always paper. Move them with the
+// text, leaving the title, history indicator and pitch padding alone.
+// Keep the comparison grid in step with the pixels, even when early
+// changes in this write only reached the transcript. viewport fixes those.
+fn move_rows(c: *Console) {
+    let cells = c.cells
+    let n = c.shifted * c.cols
+    if n <= 0 || n > cells.len { return }
+    let had_caret = c.caret
+    hide(c)
+    let line = LINE * c.scale
+    let height = c.rows * line
+    let moved = band(c, c.top, height, c.shifted * line, PAPER)
+    var kept = 0
+    if moved {
+        let source = cells[n..]
+        kept = source.len
+        for i, cell in source {
+            if i < cells.len { cells[i] = cell }
+        }
+    } else {
+        // A failed command can have moved only part of the old image.
+        box(c, 0, c.top, c.screen.width as i64, height, PAPER)
+    }
+    for i in kept..cells.len { if i >= 0 { cells[i] = zeroed(Cell) } }
+    if had_caret { caret(c, c.cx, c.cy) }
+}
+
 // A write can scroll hundreds of lines. Keep every row in the ring but
 // repaint just the final view. A single put still appears immediately.
 fn flush(c: *Console) {
-    if c.pending && !c.suspended { viewport(c) }
+    if c.batching { return }
+    if c.pending && !c.suspended {
+        if c.shifted > 0 && c.painter != null { move_rows(c) }
+        viewport(c)
+    }
+    c.shifted = 0
     c.pending = false
+}
+
+// A kernel listing can use many writes for a single page. Keep its
+// text in the ring and move the old pixels once, at the end of the page.
+// An editor or scrollback view already owns its own presentation.
+pub fn begin_batch(c: *Console) {
+    if c.transcript.len == 0 || c.suspended { return }
+    hide(c)
+    c.batching = true
+    c.pending = true
+}
+
+pub fn end_batch(c: *Console) {
+    if !c.batching { return }
+    c.batching = false
+    flush(c)
 }
 
 pub fn put(c: *Console, byte: u8) {
@@ -431,13 +533,18 @@ pub fn write(c: *Console, text: str) {
     flush(c)
 }
 
+fn strip(c: *Console) {
+    let height = 41 * c.scale
+    if !band(c, 0, height, height, STRIP) { box(c, 0, 0, c.screen.width as i64, height, STRIP) }
+}
+
 // The upper strip stays put as the transcript scrolls.
 pub fn title(c: *Console, name: str, status: str) {
     if c.top == 0 { return }
     let width = c.screen.width as i64
     let s = c.scale
     if s <= 0 { return }
-    box(c, 0, 0, width, 41 * s, STRIP)
+    strip(c)
     box(c, 0, 41 * s, width, s, 0x223448)
     brand(c)
     let left = c.left + 132 * s
@@ -457,7 +564,7 @@ pub fn title(c: *Console, name: str, status: str) {
 // :system borrows the title strip until the next command.
 pub fn overview(c: *Console, info: *BootInfo) {
     if c.top == 0 || c.scale <= 0 || count(info) == 0 { return }
-    box(c, 0, 0, c.screen.width as i64, 41 * c.scale, STRIP)
+    strip(c)
     boot_map(c, info)
 }
 
@@ -467,7 +574,7 @@ pub fn swatch(c: *Console, backend: str, row: []u32) {
     if c.top == 0 || c.scale <= 0 || row.len == 0 { return }
     let s = c.scale
     let width = c.screen.width as i64
-    box(c, 0, 0, width, 41 * s, STRIP)
+    strip(c)
     let x = label(c, c.left, 17 * s, backend, INK) + 16 * s
     let text: str = "Fill + copy"
     let right = width - c.left - text.len * CELL * s
@@ -527,6 +634,7 @@ pub fn caret(c: *Console, col: i64, row: i64) {
 // while the user reviews earlier output.
 pub fn suspend(c: *Console) -> bool {
     if c.suspended || c.transcript.len == 0 { return false }
+    end_batch(c)
     hide(c)
     c.suspended = true
     true
@@ -640,7 +748,13 @@ pub fn page(c: *Console, up: bool) -> bool {
 pub fn clear(c: *Console) {
     if c.screen.base == null { return }
     hide(c)
-    box(c, c.left, c.top, c.cols * CELL * c.scale, c.rows * LINE * c.scale, PAPER)
+    let height = c.rows * LINE * c.scale
+    if c.painter == null {
+        box(c, c.left, c.top, c.cols * CELL * c.scale, height, PAPER)
+    } else if !band(c, c.top, height, height, PAPER) {
+        // A partial fill may have touched the margins as well.
+        box(c, 0, c.top, c.screen.width as i64, height, PAPER)
+    }
     let cells = c.cells
     for i in 0..cells.len { cells[i] = zeroed(Cell) }
     let text = c.transcript
@@ -648,6 +762,8 @@ pub fn clear(c: *Console) {
         for i in 0..cells.len { text[i] = zeroed(Cell) }
     }
     c.pending = false
+    c.batching = false
+    c.shifted = 0
     c.used = 0
     c.joins = zeroed([16]u64)
     c.row = 0

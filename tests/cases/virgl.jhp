@@ -1,7 +1,12 @@
 import std.build { Context }
-import "interactive.jhp" { virgl_session }
+import "interactive.jhp" { virgl_session, accelerated_session }
 
 // Render two opposite patterns through QEMU VirGL and check every returned pixel.
 pub fn test_fill_copy(ctx: *Context) {
     virgl_session(ctx)
+}
+
+// Accelerate real console clears and scrolls, return to VGA, resume and shut down.
+pub fn test_console(ctx: *Context) {
+    accelerated_session(ctx)
 }

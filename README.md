@@ -112,12 +112,14 @@ to wake the PHY and negotiate speed and duplex. A live link stays up.
 `:system` shows the latest reading and `:log` replays the boot reading.
 Jihoox does not yet send or receive packets.
 
-Use `:gpu` to list display adapters. In QEMU, `:gpu test` fills and copies
-pixels through VirGL. With an [RX 9060 XT DRM context](docs/gpu.md#rx-9060-xt-in-qemu),
-`:gpu sdma` sends AMD SDMA 7.0 packets and verifies the result.
-On an RX 9060 XT booted from USB, run `:gpu probe` first. It checks the
-[experimental native driver](docs/gpu.md#try-the-experimental-rx-9060-xt-driver)
-without sending GPU commands.
+Use `:gpu` to see the display adapters and the current console driver.
+On an [RX 9060 XT booted from USB](docs/gpu.md#try-the-experimental-rx-9060-xt-driver),
+start with the read-only `:gpu probe`. If it reports ready, or in a
+[VirGL guest](docs/gpu.md#virgl-on-a-linux-host), run `:gpu on` to
+[accelerate console scrolling and fills](docs/gpu.md#accelerate-the-console).
+`:gpu` shows completed operations. `:gpu off` returns to the CPU, the
+default at boot. Use `:gpu test` for a fill and copy check or `:gpu sdma`
+to test an [RX 9060 XT DRM context](docs/gpu.md#rx-9060-xt-in-qemu).
 
 **To power off**, save `/work` with `:sync` first if you use a workspace
 disk. Shutdown does not save changes automatically. Enter `:shutdown`,

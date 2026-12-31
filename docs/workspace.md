@@ -276,7 +276,8 @@ each has switched tasks.
 | `:run [path] [-- args]` | Launch a source file or executable. The default is `/examples/greet.jhp`. |
 | `:clear`, `:log`, `:system` | Clear the display, replay boot output, or inspect the keyboard, memory, ACPI and [Ethernet link](kernel.md#ethernet-status). |
 | `:link`, `:link up` | Read the RTL8125B MAC and link, or wake the PHY and negotiate if the link is down. |
-| `:gpu`, `:gpu test` | List display adapters or [verify a GPU fill and copy](gpu.md). |
+| `:gpu`, `:gpu test` | Show adapters, console driver and counters or [verify a GPU fill and copy](gpu.md). |
+| `:gpu on`, `:gpu off` | [Accelerate console scrolling and fills](gpu.md#accelerate-the-console) or return to the CPU. |
 | `:gpu probe` | Check the [native RX 9060 XT](gpu.md#try-the-experimental-rx-9060-xt-driver) display and idle state without sending GPU commands. |
 | `:gpu sdma` | Submit AMD SDMA packets to an [RX 9060 XT in QEMU](gpu.md#rx-9060-xt-in-qemu) and verify 128 pixels. |
 | `:version`, `:hello`, `:files` | Print the compiler version, build the hello example, or exercise binary file I/O. |

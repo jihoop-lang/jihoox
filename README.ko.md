@@ -112,12 +112,14 @@ PHY를 깨워 속도와 통신 방식을 자동으로 협상합니다. 이미 �
 그대로 유지합니다. `:system`은 현재 상태를, `:log`는 부팅 당시 상태를
 보여 줍니다. 아직 패킷은 송수신하지 않습니다.
 
-`:gpu`로 그래픽 장치를 확인하세요. QEMU에서 `:gpu test`는 VirGL로 픽셀을
-채우고 복사합니다. [RX 9060 XT의 DRM 컨텍스트](docs/ko/gpu.md#qemu에서-rx-9060-xt-사용하기)를
-켜면 `:gpu sdma`로 AMD SDMA 7.0 명령을 보내고 결과를 검증할 수 있습니다.
-RX 9060 XT를 장착한 PC에서 USB로 부팅했다면 먼저 `:gpu probe`를 실행하세요.
-GPU에 명령을 보내지 않고 [실험용 직접 제어 드라이버](docs/ko/gpu.md#rx-9060-xt-직접-제어-실험하기)의
-동작 조건을 확인합니다.
+`:gpu`로 그래픽 장치와 현재 콘솔 드라이버를 확인하세요.
+[RX 9060 XT에서 USB로 부팅](docs/ko/gpu.md#rx-9060-xt-직접-제어-실험하기)했다면
+먼저 읽기 전용 진단인 `:gpu probe`를 실행하세요. 준비됐다는 메시지가 나오거나
+[QEMU VirGL](docs/ko/gpu.md#linux에서-virgl-사용하기)로 부팅했다면
+`:gpu on`으로 [스크롤과 화면 채우기 가속](docs/ko/gpu.md#콘솔-가속-사용하기)을 켭니다.
+`:gpu`는 완료한 작업 수를 보여 줍니다. `:gpu off`로 부팅 기본값인 CPU로 돌아갑니다.
+채우기와 복사는 `:gpu test`로, [RX 9060 XT의 DRM 컨텍스트](docs/ko/gpu.md#qemu에서-rx-9060-xt-사용하기)는
+`:gpu sdma`로 검사할 수 있습니다.
 
 **전원을 끄기 전** 작업 디스크를 쓴다면 `:sync`로 `/work`를 먼저 저장하세요.
 종료할 때 자동으로 저장하지 않습니다. `:shutdown`을 입력한 뒤 `y`와 Enter로

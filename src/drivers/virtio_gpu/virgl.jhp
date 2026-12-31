@@ -1,9 +1,11 @@
-// A fixed off-screen VirGL workload. Only the kernel constructs messages.
-// The renderer owns two small textures, one context and one permanently
-// pinned page for the second texture. No display or scanout changes.
+// Only the kernel constructs messages. The two-texture self-test and
+// the console use separate contexts but share the global fence timeline.
+import std.bytes { copy_bytes }
 import "control.jhp" as control
 import "control.jhp" { RESOURCE_UNREF, SUBMIT_3D }
 import "../../arch/x86_64/mmio.jhp" as mmio
+import "../../boot/info.jhp" { Screen, usable }
+import "../scanlines.jhp" as scan
 import "../gpu_pattern.jhp" as pattern
 import "../gpu_pattern.jhp" { WIDTH }
 
@@ -25,36 +27,40 @@ pub struct Renderer {
     failed: bool
     passes: i64
     row: [WIDTH]u32
+    output: Output
 }
 
 fn send(r: *Renderer, op: i64, ctx: u32, words: []u32,
     comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
-    let wait = op == SUBMIT_3D || op == TRANSFER_FROM_HOST_3D
+    let wait = op == SUBMIT_3D || op == TRANSFER_FROM_HOST_3D || op == TRANSFER_TO_HOST_3D
     let timeline = if wait { 0 } else { control.NO_FENCE }
     control.call(&r.channel, op, ctx, words, control.OK, 0, timeline, submit)
 }
 
-fn setup(r: *Renderer, page: i64, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
-    if !control.create(&r.channel, CONTEXT, 0, "Jihoox", submit) { return false }
-    for id in [SOURCE, TARGET] {
+// Each context owns a private texture and one with attached guest RAM.
+struct Textures { context: u32, local: u32, shared: u32 }
+
+fn setup(r: *Renderer, t: Textures, name: str, width: u32, height: u32, page: i64,
+    comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    if !control.create(&r.channel, t.context, 0, name, submit) { return false }
+    for id in [t.local, t.shared] {
         // Texture 2D, BGRA8_UNORM, render target and sampler view.
-        let texture = [id, 2, BGRA, 10, WIDTH as u32, HEIGHT as u32, 1, 1, 0, 0, 0, 0]
+        let texture = [id, 2, BGRA, 10, width, height, 1, 1, 0, 0, 0, 0]
         if !send(r, RESOURCE_CREATE_3D, 0, texture[..], submit) ||
-            !send(r, CTX_ATTACH_RESOURCE, CONTEXT, [id, 0], submit) { return false }
+            !send(r, CTX_ATTACH_RESOURCE, t.context, [id, 0], submit) { return false }
     }
-    send(r, ATTACH_BACKING, 0, [TARGET, 1, page as u32, (page >> 32) as u32, BYTES as u32, 0], submit)
+    send(r, ATTACH_BACKING, 0, [t.shared, 1, page as u32, (page >> 32) as u32, width * height * 4, 0], submit)
 }
 
-// No render state is needed at the prompt. Retire it while the display
-// is still live, after the final transfer's fence has signalled.
-fn finish(r: *Renderer, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
-    for id in [TARGET, SOURCE] {
-        if !send(r, CTX_DETACH_RESOURCE, CONTEXT, [id, 0], submit) { return false }
+// Retire both textures after the final transfer's fence has signalled.
+fn finish(r: *Renderer, t: Textures, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    for id in [t.shared, t.local] {
+        if !send(r, CTX_DETACH_RESOURCE, t.context, [id, 0], submit) { return false }
     }
-    control.destroy(&r.channel, CONTEXT, submit) &&
-        send(r, DETACH_BACKING, 0, [TARGET, 0], submit) &&
-        send(r, RESOURCE_UNREF, 0, [TARGET, 0], submit) &&
-        send(r, RESOURCE_UNREF, 0, [SOURCE, 0], submit)
+    control.destroy(&r.channel, t.context, submit) &&
+        send(r, DETACH_BACKING, 0, [t.shared, 0], submit) &&
+        send(r, RESOURCE_UNREF, 0, [t.shared, 0], submit) &&
+        send(r, RESOURCE_UNREF, 0, [t.local, 0], submit)
 }
 
 const CREATE_SURFACE: u32 = ((5 << 16) | (8 << 8) | 1) as u32
@@ -63,9 +69,19 @@ const CLEAR: u32 = ((8 << 16) | 7) as u32
 const COPY_REGION: u32 = ((13 << 16) | 17) as u32
 const COLOR0: u32 = 4
 
-union Float { value: f32, bits: u32 }
+// Encode the binary32 value byte / 255 for VIRGL_CCMD_CLEAR. A scroll
+// can run on a caller's syscall stack with its floating-point controls.
+// Normalize the fraction into [1, 2) and round its 23 mantissa bits.
 fn channel(value: u32) -> u32 {
-    (Float { value: (value & 255) as f32 / 255.0f32 }).bits
+    var numerator = value & 255
+    if numerator == 0 { return 0 }
+    var exponent = 127u32
+    while numerator < 255 {
+        numerator = numerator << 1
+        exponent -= 1
+    }
+    let fraction = (((numerator - 255) << 23) + 127) / 255
+    (exponent << 23) | fraction
 }
 
 fn clear(id: u32, color: u32) -> [13]u32 {
@@ -75,7 +91,9 @@ fn clear(id: u32, color: u32) -> [13]u32 {
 
 fn render(r: *Renderer, page: *u32, c: pattern.Colors, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
     // Object and resource names are separate namespaces.
-    if !setup(r, page as i64, submit) || !send(r, SUBMIT_3D, CONTEXT, [48u32, 0,
+    let t = Textures { context: CONTEXT, local: SOURCE, shared: TARGET }
+    if !setup(r, t, "Jihoox", WIDTH as u32, HEIGHT as u32, page as i64, submit) ||
+        !send(r, SUBMIT_3D, CONTEXT, [48u32, 0,
             CREATE_SURFACE, SOURCE, SOURCE, BGRA, 0, 0,
             CREATE_SURFACE, TARGET, TARGET, BGRA, 0, 0], submit) { return false }
     var list = zeroed([42]u32)
@@ -92,7 +110,7 @@ fn render(r: *Renderer, page: *u32, c: pattern.Colors, comptime submit: fn([]u8,
     if !send(r, TRANSFER_FROM_HOST_3D, CONTEXT, [
             0, 0, 0, pattern.WIDTH as u32, HEIGHT as u32, 1, 0, 0, TARGET, 0, (pattern.WIDTH * 4) as u32, BYTES as u32], submit) { return false }
     mmio.fence()
-    if !finish(r, submit) { return false }
+    if !finish(r, t, submit) { return false }
     for i in 0..BYTES / 4 {
         if page[i] != pattern.expected(c, i % pattern.WIDTH) {
             r.channel.operation = TRANSFER_FROM_HOST_3D
@@ -110,5 +128,64 @@ pub fn test(r: *Renderer, page: *u32, comptime submit: fn([]u8, [var]u8) -> i64)
     if r.failed || page == null || (page as i64 & 4095) != 0 { return false }
     if !render(r, page, pattern.colors(r.passes), submit) { r.failed = true; return false }
     r.passes += 1
+    true
+}
+
+include "scanout.jhp"
+
+pub struct Output {
+    active: bool
+    dirty: scan.Damage
+    private original: Screen
+    private pixels: *u32
+}
+
+// Limit the contiguous DMA allocation to 32 MiB. This path requires
+// BGRA and whole rows. No device is ever given the GOP's PCI address.
+pub fn display_bytes(s: *Screen) -> i64 {
+    if !usable(s) || !s.bgr || s.stride != s.width || s.width > 4096 || s.height > 4096 { return 0 }
+    let bytes = s.width as i64 * s.height as i64 * 4
+    if bytes > 32 * 1024 * 1024 { return 0 }
+    bytes
+}
+
+pub fn open(r: *Renderer, s: *Screen, backing: [var]u32,
+    comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    let bytes = display_bytes(s)
+    if r.failed || r.passes == 0 || r.output.active || bytes == 0 || backing.len != bytes / 4 ||
+        backing.len <= 0 { return false }
+    let address = &backing[0] as i64 as u64
+    let base = s.base as i64 as u64
+    let size = bytes as u64
+    if address == 0 || (address & 4095) != 0 || address > 0xffffffffffffffffu64 - size ||
+        (address < base + size && base < address + size) { return false }
+    let o = &r.output
+    o.original = *s
+    o.pixels = &backing[0]
+    scan.include_rows(&o.dirty, 0, s.height as i64)
+    if !setup(r, display(), "Jihoox console", s.width, s.height, address as i64, submit) ||
+        !send(r, SUBMIT_3D, DISPLAY, [24u32, 0, CREATE_SURFACE, SCRATCH, SCRATCH, BGRA, 0, 0], submit) {
+        r.failed = true
+        return false
+    }
+    o.active = true
+    true
+}
+
+pub fn paint(r: *Renderer, s: *Screen, b: scan.Band, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    let o = &r.output
+    if r.failed || !o.active || s.base != o.original.base || !scan.valid(s, b) ||
+        s.width != o.original.width || s.height != o.original.height || s.stride != s.width || !s.bgr {
+        return false
+    }
+    if render_band(r, b, submit) { return true }
+    r.failed = true
+    false
+}
+
+pub fn close(r: *Renderer, comptime submit: fn([]u8, [var]u8) -> i64) -> bool {
+    if r.failed || !r.output.active { return false }
+    if !finish(r, display(), submit) { r.failed = true; return false }
+    r.output = zeroed(Output)
     true
 }

@@ -88,15 +88,24 @@ A wide character spans a pair of cells, each with its own color.
 The live transcript and 256 older rows share a second array.
 A scroll advances the top row in this ring and clears only the newly
 exposed row. A single `write` can scroll many
-times before the driver paints the final view. Separate calls still
-publish their results immediately.
+times before the driver paints the final view. Separate calls normally
+publish immediately. Kernel directory listings, search results and
+`:system` use `begin_batch` and `end_batch` to present a page together.
 
-The [painter](../src/drivers/display.jhp) compares cells in RAM and
-never reads video memory. It decodes the 95 ASCII glyphs once into
+The [CPU painter](../src/drivers/display.jhp) compares cells in RAM and
+writes to video memory. It decodes the 95 ASCII glyphs once into
 760 bytes and writes only changed dots for ordinary ASCII cells.
 It repaints both cells of a changed Hangul glyph together. If only the
 first grid fits, scrolling still works. Early diagnostics can also draw
 without either array.
+
+With [GPU acceleration](gpu.md#accelerate-the-console) enabled, the
+console moves whole [scan lines](../src/drivers/scanlines.jhp) before
+comparing the remaining edits. The RAM grid moves only after successful
+completion. The driver hides the caret during a copy and leaves the
+title, history indicator and row padding in place. VirGL reads changed
+source rows for upload. Native LSDMA copies directly in video memory.
+Both paths sample pixels to check the result.
 
 `suspend` hides the caret and leaves the transcript in the ring. Draw
 temporary fields on the visible grid or collect several writes before

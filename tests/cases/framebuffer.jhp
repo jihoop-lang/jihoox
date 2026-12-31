@@ -6,6 +6,7 @@ import std.bytes { IntBuffer, format_int_text }
 import libjihoop.uefi as efi
 import libjihoop.platform { os_map, os_unmap }
 import "../../src/drivers/framebuffer.jhp" as fb
+import "../../src/drivers/scanlines.jhp" as scan
 import "../../src/drivers/hangul.jhp" as ko
 import "../../src/boot/info.jhp" { BootInfo, Screen }
 import "../../src/memory/layout.jhp" { VIDEO_BASE }
@@ -98,10 +99,12 @@ pub fn test_remap() {
     fb.write(&c, "A")
     expect_equal(first[0], 0u32)
     attach(&info, &first[0], 12, 11, 12)
+    info.screen.size = 0x400000000
     fb.init(&c, &info)
     fb.put(&c, 'A')
     let before = first
     fb.remap(&c, &second[0])
+    expect_equal(fb.surface(&c).size, 132u64 * 4)
     fb.put(&c, 'B')
     expect(first == before)
     expect_equal(second[0], 0u32)
@@ -920,4 +923,160 @@ pub fn test_wide_title() {
         let want = if dots { 0x9fb6cau32 } else { reference[i] }
         if actual[i] != want { expect_equal(actual[i], want) }
     }
+}
+
+struct Blitter {
+    calls: i64
+    last: scan.Band
+    fault: i64
+}
+
+fn draw(context: *u8, s: *Screen, band: scan.Band) -> scan.Result {
+    let d = context as *Blitter
+    d.calls += 1
+    d.last = band
+    if !scan.valid(s, band) { expect(false); return scan.Retry }
+    if d.fault == 2 { return scan.Busy }
+    let stride = s.stride as i64
+    if d.fault == 3 {
+        s.base[band.top * stride] = 0xfabc00
+        return scan.Retry
+    }
+    for i in 0..band.height {
+        let row = s.base + (band.top + i) * stride
+        for col in 0..s.width as i64 {
+            row[col] = if i + band.shift < band.height { row[band.shift * stride + col] } else { band.color }
+        }
+        if d.fault == 1 && i == 12 { return scan.Retry }
+    }
+    scan.Drawn
+}
+
+fn equal_screen(a: *u32, b: *u32) {
+    for i in 0..367 * 160 {
+        if a[i] != b[i] { return expect_equal(a[i], b[i]) }
+    }
+}
+
+// Compare every pixel and padding word across scrolls, hidden writes, drafts and clears.
+pub fn test_acceleration() {
+    let mem = arena()
+    defer release(mem)
+    let ram = 24 * phys.PAGE_SIZE
+    let base = os_map(ram)
+    defer os_unmap(base as *u8, ram)
+    for bgr in [true, false] {
+        var pages = allocator_with_size(base, ram)
+        var c = zeroed(fb.Console)
+        var ref = zeroed(fb.Console)
+        let pixels = alloc_array(u32, mem, 367 * 160)
+        let reference = alloc_array(u32, mem, 367 * 160)
+        var info = zeroed(BootInfo)
+        attach(&info, pixels, 360, 160, 367)
+        info.screen.bgr = bgr
+        fb.start(&c, &info, &pages)
+        info.screen.base = reference
+        fb.start(&ref, &info, &pages)
+        let available = pages.available
+        var d = zeroed(Blitter)
+        var damage = zeroed(scan.Damage)
+        var p = scan.Painter { context: &d as *u8, draw: draw, damage: &damage }
+        expect(fb.attach(&c, &p))
+        expect(!fb.attach(&c, &p))
+        expect(damage.first == 55 && damage.end == 143)
+        damage = zeroed(scan.Damage)
+        for w in [&c, &ref] {
+            fb.title(w, "한글", "Ready")
+            fb.styled(w, "A한\n[run] 2\n셋\nfour\nfive\n여섯\n7\n8", fb.MATCH)
+            fb.caret(w, 4, 1)
+        }
+        expect(d.calls == 1 && d.last.top == 0 && d.last.height == 41)
+        expect(damage.first == 55 && damage.end == 140)
+        equal_screen(pixels, reference)
+        for text in ["\n9", "\nA\n한\nB", "\n1\n2\n3\n4\n5\n6\n7\n8\n9"] {
+            let before = d.calls
+            fb.write(&c, text)
+            fb.write(&ref, text)
+            expect_equal(d.calls, before + 1)
+            expect(d.last.top == 55 && d.last.height == 88)
+            expect_equal(d.last.shift, if text == "\n9" { 11 } else if text == "\nA\n한\nB" { 33 } else { 88 })
+            equal_screen(pixels, reference)
+        }
+        let before = d.calls
+        for w in [&c, &ref] {
+            expect(fb.page(w, true))
+            fb.begin_batch(w)
+            fb.write(w, "hidden\noutput\n")
+            fb.end_batch(w)
+            fb.resume(w)
+            expect(fb.suspend(w))
+            fb.field(w, 2, 0, 10, "한글", fb.MATCH)
+            fb.write(w, "more\n")
+            fb.resume(w)
+            fb.draft(w, "한", 3)
+        }
+        expect_equal(d.calls, before)
+        equal_screen(pixels, reference)
+        for w in [&c, &ref] { fb.finish(w, "한"); fb.clear(w) }
+        expect_equal(d.calls, before + 2)
+        expect_equal(d.last.shift, 88)
+        equal_screen(pixels, reference)
+        expect_equal(pages.available, available)
+        fb.detach_painter(&c)
+        fb.clear(&c)
+        expect_equal(d.calls, before + 2)
+    }
+}
+
+// Rebuild partial scrolls from RAM. A stalled writer prevents all further pixel stores.
+pub fn test_fallback() {
+    let mem = arena()
+    defer release(mem)
+    let ram = 24 * phys.PAGE_SIZE
+    let base = os_map(ram)
+    defer os_unmap(base as *u8, ram)
+    var pages = allocator_with_size(base, ram)
+    var c = zeroed(fb.Console)
+    var ref = zeroed(fb.Console)
+    let pixels = alloc_array(u32, mem, 367 * 160)
+    let reference = alloc_array(u32, mem, 367 * 160)
+    var info = zeroed(BootInfo)
+    var d = zeroed(Blitter)
+    var p = scan.Painter { context: &d as *u8, draw: draw, damage: null }
+    expect(!fb.attach(&c, &p))
+    attach(&info, pixels, 360, 160, 367)
+    fb.init(&c, &info)
+    expect(!fb.attach(&c, &p))
+    fb.start(&c, &info, &pages)
+    info.screen.base = reference
+    fb.start(&ref, &info, &pages)
+    var empty = zeroed(scan.Painter)
+    empty.context = &d as *u8
+    expect(!fb.attach(&c, &empty))
+    d.fault = 1
+    expect(fb.attach(&c, &p))
+    for w in [&c, &ref] {
+        fb.write(w, "1\n2\n3\n4\n5\n6\n7\n8")
+        fb.write(w, "\n한글")
+    }
+    expect(!fb.accelerated(&c) && !fb.blocked(&c) && d.calls == 1)
+    equal_screen(pixels, reference)
+    d.fault = 3
+    expect(fb.attach(&c, &p))
+    fb.clear(&c)
+    fb.clear(&ref)
+    expect(!fb.accelerated(&c) && !fb.blocked(&c) && d.calls == 2)
+    equal_screen(pixels, reference)
+    for w in [&c, &ref] { fb.write(w, "a\nb\nc\nd\ne\nf\ng\nh") }
+    d.fault = 2
+    expect(fb.attach(&c, &p))
+    fb.put(&c, 10)
+    expect(!fb.accelerated(&c) && fb.blocked(&c) && !fb.attach(&c, &p))
+    fb.clear(&c)
+    fb.title(&c, "After", "Failure")
+    fb.write(&c, "A한글\n")
+    fb.caret(&c, 0, 1)
+    expect_equal(fb.lines(&c), 1)
+    expect_equal(d.calls, 3)
+    equal_screen(pixels, reference)
 }
