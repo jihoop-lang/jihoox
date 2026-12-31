@@ -98,6 +98,15 @@ support.
    descriptor stride includes firmware padding. The kernel keeps the
    backing allocations reserved and retains no firmware service pointers.
 
+Before handoff, Jihoox also looks up both
+[SMBIOS entry points](https://www.dmtf.org/sites/default/files/standards/documents/DSP0134_3.9.0.pdf#page=22).
+After validating the final memory map and before switching page tables,
+the [reader](../src/boot/smbios.jhp) checks the entry checksums and bounds
+each read to a reserved data range. It keeps display names and a total
+for system memory from types 1, 2, 4, 16 and 17. Missing or invalid tables
+leave those fields out of [`:fetch`](workspace.md#system-summary). The
+command reads the saved values without calling firmware.
+
 ## Read the display
 
 The [framebuffer console](../src/drivers/framebuffer.jhp) writes directly

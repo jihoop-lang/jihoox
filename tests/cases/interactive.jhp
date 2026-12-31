@@ -13,6 +13,7 @@ import std.file as file
 import std.process as process
 import "../../tools/media.jhp" as media
 import "../../tools/pack.jhp" as pack
+import "../../project.jhp" as config
 
 struct Session {
     child: process.Child
@@ -78,6 +79,7 @@ fn console(ctx: *Context, vm: *Session) -> bool {
     // A fresh compiler reads each submission to EOF. Declarations survive
     // an invalid line, but a file does not execute on :load.
     if !serial(ctx, vm, [
+            [":fetch plain\r", "Input     COM1\nStorage   RAM only\njihoox> "],
             [":link\r", "No supported Ethernet adapter.\njihoox> "],
             [":li\tu\t\r", "No supported Ethernet adapter.\njihoox> "],
             [":link wrong\r", "Use :link or :link up.\njihoox> "],
@@ -324,7 +326,7 @@ fn editor(ctx: *Context, vm: *Session) -> bool {
     send(ctx, vm, "y\r")
 }
 
-type Script = Keyboard | Jobs | Project | Files | Editor | Korean | Isolation | Shell | Save | Restore | Recover |
+type Script = Keyboard | Summary | Jobs | Project | Files | Editor | Korean | Isolation | Shell | Save | Restore | Recover |
     Offline | Foreign | Virgl | Acceleration | NoVirgl | AmdDrm | Shutdown | RecoveryShutdown
 
 const NVME_MOUNT: str = "[ok] NVMe workspace mounted at /work"
@@ -337,6 +339,9 @@ fn persistence(ctx: *Context, vm: *Session, script: Script) -> bool {
     if !await_text(ctx, vm, "jihoox> ") { return false }
     let nvme = contains(vm.log, NVME_MOUNT)
     if script == Save {
+        let disk = if nvme { "NVMe" } else { "VirtIO" }
+        if !serial(ctx, vm, [[":fetch plain\r", format(ctx.mem, f"Storage   {disk} /work\njihoox> ")]]) ||
+            !contains(vm.log, "\nConsole   COM1 only\n") { return false }
         if !serial(ctx, vm, [
                 [":disk\r", "/work matches disk   generation 1"],
                 [":mkdir /work/src\r", "Directory created."],
@@ -385,6 +390,7 @@ fn persistence(ctx: *Context, vm: *Session, script: Script) -> bool {
                 [":stat /work/new\r", "Path not found."],
                 [":run /work/answer\r", "Exit status 42"]]) { return false }
     } else if !serial(ctx, vm, [
+            [":fetch plain\r", "Storage   RAM only (disk offline)\njihoox> "],
             [":sync\r", "Workspace disk unavailable."],
             [":stat /work\r", "Path not found."]]) { return false }
     serial(ctx, vm, [[":shutdown\r", "[y/N] "]]) && send(ctx, vm, "y\r")
@@ -407,6 +413,9 @@ fn run_session(ctx: *Context, devices: media.Devices, script: Script, esp: str, 
         command(ctx, media.studio(ctx, esp, disk, ["-display", "none"]))
     } else if uses_workspace(script) {
         command(ctx, media.studio(ctx, esp, disk, ["-display", "none", "-vga", "none"]))
+    } else if script == Summary {
+        command(ctx, media.machine(ctx, esp, "512M", ["-display", "none", "-vga", "std",
+                    "-smbios", "type=1,product=Test Board,serial=Private-ID", "-smbios", "type=4,version=Test CPU"]))
     } else if script == Editor || script == Korean || script == Shell {
         command(ctx, media.machine(ctx, esp, "512M", ["-display", "none"]))
     } else if script == RecoveryShutdown {
@@ -440,6 +449,7 @@ fn replay(ctx: *Context, devices: media.Devices, script: Script, serial: str, vi
     os_close(input.read_fd)
     os_close(cmd.stdout)
     let passed = if uses_workspace(script) { persistence(ctx, &vm, script) }
+    else if script == Summary { summary(ctx, &vm) }
     else if script == Shutdown { shutdown(ctx, &vm) }
     else if script == RecoveryShutdown { recovery_shutdown(ctx, &vm) }
     else if script == Virgl || script == Acceleration || script == NoVirgl || script == AmdDrm {
@@ -475,6 +485,29 @@ fn replay(ctx: *Context, devices: media.Devices, script: Script, serial: str, vi
         fail(format(ctx.mem, f"Interactive boot failed while waiting for '{vm.waiting}'\n{vm.log}"))
     }
     vm.log
+}
+
+fn summary(ctx: *Context, vm: *Session) -> bool {
+    if !await_text(ctx, vm, "jihoox> ") ||
+        !serial(ctx, vm, [[":fetch bad\r", "Use :fetch or :fetch plain.\njihoox> "],
+            [":fe\t\r", "### ### ### ### ### ### ###\njihoox> "]]) { return false }
+    if !contains(vm.log, "######") || !serial(ctx, vm, [
+            [":mv /boot/version -> /tmp/release\r", "Moved.\njihoox> "],
+            [":mv /boot/mode -> /tmp/mode\r", "Moved.\njihoox> "]]) { return false }
+    let first = vm.log.len
+    if !serial(ctx, vm, [[":fetch p\t\r", "Storage   RAM only\njihoox> "]]) { return false }
+    let log = vm.log
+    if first < 0 || first >= log.len || contains(log, "Private-ID") { return false }
+    let plain = log[first..]
+    let version = config.project().version
+    if contains(plain, "###") { return false }
+    for row in [format(ctx.mem, f"Jihoox {version}  /  x86-64"), "Host      Test Board",
+        format(ctx.mem, f"Boot      UEFI / interactive / {ctx.opt}"), "CPU       2 online / Test CPU",
+        "GPU       QEMU VGA (1234:1111)", "Display   ", "Console   CPU", " MiB managed (",
+        "Installed 512 MiB", "Input     PS/2 keyboard"] {
+        if !contains(plain, row) || !contains(log[..first], row) { vm.waiting = row; return false }
+    }
+    serial(ctx, vm, [["6 * 7\r", "\n42\njihoox> "], [":shutdown\r", "[y/N] "]]) && send(ctx, vm, "y\r")
 }
 
 fn graphics(ctx: *Context, vm: *Session, script: Script) -> bool {
@@ -513,12 +546,16 @@ fn graphics(ctx: *Context, vm: *Session, script: Script) -> bool {
         if first < 0 || first >= report.len || !contains(report[first..], "Console   VirGL   GPU fills ") ||
             !contains(report[first..], "   scrolls ") || contains(report[first..], "   scrolls 0") { return false }
         let start = vm.log.len
-        if !serial(ctx, vm, [[":gpu off\r", "jihoox> "], [":clear\r", "jihoox> "],
+        if !serial(ctx, vm, [[":fetch plain\r", "Storage   RAM only\njihoox> "],
+                [":gpu off\r", "jihoox> "], [":fetch plain\r", "Storage   RAM only\njihoox> "],
+                [":clear\r", "jihoox> "],
                 [":gpu on\r", "jihoox> "],
                 [":gpu test\r", "[ok] VirGL fill + copy   1024 pixels verified   #58e4c4 #80baff\njihoox> "],
                 [":gpu\r", "VirGL off-screen renderer   verified passes 2\njihoox> "]]) { return false }
         let log = vm.log
         if start < 0 || start >= log.len || !contains(log[start..], "Console   CPU   GPU fills ") ||
+            !contains(log[start..], "GPU       virtio-gpu (1af4:1050)") ||
+            !contains(log[start..], "\nConsole   VirGL\n") || !contains(log[start..], "\nConsole   CPU\n") ||
             !contains(log[start..], "Console   VirGL   GPU fills ") ||
             contains(log, "disabled until reboot") || contains(log, "console failed") { return false }
     } else if script == Virgl {
@@ -554,6 +591,11 @@ fn gpu_session(ctx: *Context, script: Script) {
 pub fn virgl_session(ctx: *Context) { gpu_session(ctx, Virgl) }
 pub fn accelerated_session(ctx: *Context) { gpu_session(ctx, Acceleration) }
 pub fn amd_session(ctx: *Context) { gpu_session(ctx, AmdDrm) }
+
+// Show the booted system with and without the logo, then return to evaluation.
+pub fn test_fetch(ctx: *Context) {
+    boot(ctx, media.Ps2, Summary)
+}
 
 // A secondary 2D-only GPU leaves the primary console and evaluation intact.
 pub fn test_gpu(ctx: *Context) {

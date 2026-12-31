@@ -1,0 +1,174 @@
+// A single, heap-free snapshot for the framebuffer and COM1. Only the
+// framebuffer consumes styles, so the serial stream stays printable.
+import std.bytes { IntBuffer, format_int_text as decimal, copy_into }
+import "../api/styles.jhp" { PLAIN, RUN, OKAY, MUTED, GHOST, VALUE, ERROR }
+import "../drivers/adapter.jhp" { Adapter, model, pci_id }
+import "command.jhp" { left, trim }
+
+pub struct Info {
+    version: str, mode: str, opt: str
+    product: str, board: str, cpu: str
+    seconds: i64, online: i64
+    cards: []Adapter, renderer: str, width: i64, height: i64
+    installed_mib: i64, total: i64, available: i64 // total and available count managed 4 KiB pages
+    input: str, storage: str
+}
+
+const SPACE: str = "                                "
+const MARGIN = 28
+const LABEL = 10
+
+struct Layout { cols: i64, row: i64, logo: bool, plain: bool }
+
+// Two crossing strokes, in the same order as the X on the title bar.
+fn margin(p: *Layout, comptime emit: fn(str, u8)) {
+    if !p.logo { return }
+    let y = p.row - 2
+    p.row += 1
+    if y < 0 || y > 8 { return emit(SPACE[..MARGIN], PLAIN) }
+    let level = if y <= 4 { y } else { 8 - y }
+    let left = 2 + level * 2
+    let distance = 16 - level * 4
+    if left < 2 || left > 10 || distance < 0 || distance > 16 { return }
+    emit(SPACE[..left], PLAIN)
+    if distance == 4 {
+        if y < 4 { emit("### ", RUN) }
+        emit("######", OKAY)
+        if y > 4 { emit(" ###", RUN) }
+    } else if distance == 0 { emit("######", OKAY) }
+    else if distance >= 6 {
+        emit("######", if y < 4 { RUN } else { OKAY })
+        emit(SPACE[..distance - 6], PLAIN)
+        emit("######", if y < 4 { OKAY } else { RUN })
+    }
+    emit(SPACE[..left + 2], PLAIN)
+}
+
+// Keep the final column free to avoid an automatic wrap on a newline.
+// Continue long firmware names under the value, including on narrow GOPs.
+fn field(p: *Layout, label: str, parts: []str, comptime emit: fn(str, u8)) {
+    var buf = zeroed([128]u8)
+    var n = 0
+    for part in parts {
+        if n < 0 || n > buf.len || !copy_into(buf[n..], part) { return }
+        n += part.len
+    }
+    if n <= 0 || n > buf.len { return }
+    let key = if p.plain { PLAIN } else { RUN }
+    let stacked = p.cols < 20
+    if stacked && label != "" {
+        var name = label
+        let cols = p.cols
+        if cols < 1 { return }
+        while name.len > cols {
+            emit(name[..cols], key)
+            emit("\n", PLAIN)
+            name = name[cols..]
+        }
+        emit(name, key)
+        emit("\n", PLAIN)
+    }
+    let indent = if label == "" || stacked { 0 } else { LABEL }
+    let width = p.cols - indent - if p.logo { MARGIN } else { 0 }
+    if width <= 0 { return }
+    var rest = str(buf[..n])
+    var first = true
+    while rest != "" {
+        margin(p, emit)
+        if first && indent > 0 && label.len < LABEL {
+            emit(label, key)
+            emit(SPACE[..LABEL - label.len], PLAIN)
+        } else if indent > 0 { emit(SPACE[..LABEL], PLAIN) }
+        var take = rest.len
+        if take > width {
+            take = width
+            while take > 0 && take < rest.len && rest[take] != ' ' { take -= 1 }
+            if take == 0 { take = width }
+        }
+        if take < 1 || take > rest.len { return }
+        emit(trim(rest[..take]), if label == "" && !p.plain { OKAY } else { PLAIN })
+        emit("\n", PLAIN)
+        rest = left(rest[take..])
+        first = false
+    }
+}
+
+fn uptime(p: *Layout, seconds: i64, comptime emit: fn(str, u8)) {
+    var d = zeroed(IntBuffer)
+    var h = zeroed(IntBuffer)
+    var m = zeroed(IntBuffer)
+    var s = zeroed(IntBuffer)
+    let parts = [decimal(&d, seconds / 86400), "d ", decimal(&h, seconds / 3600 % 24), "h ",
+        decimal(&m, seconds / 60 % 60), "m ", decimal(&s, seconds % 60), "s"]
+    let start = if seconds >= 86400 { 0 } else if seconds >= 3600 { 2 } else if seconds >= 60 { 4 } else { 6 }
+    field(p, "Uptime", parts[start..], emit)
+}
+
+fn graphics(p: *Layout, card: Adapter, comptime emit: fn(str, u8)) {
+    var buf = zeroed([9]u8)
+    let id = pci_id(&buf, card)
+    let name = model(card)
+    if name == "" { field(p, "GPU", ["PCI ", id], emit) }
+    else { field(p, "GPU", [name, " (", id, ")"], emit) }
+}
+
+fn memory(p: *Layout, total: i64, available: i64, comptime emit: fn(str, u8)) {
+    if total <= 0 || available < 0 || available > total { return }
+    let used = total - available
+    var a = zeroed(IntBuffer)
+    var b = zeroed(IntBuffer)
+    var c = zeroed(IntBuffer)
+    field(p, "Memory", [decimal(&a, used >> 8), " / ", decimal(&b, total >> 8),
+            " MiB managed (", decimal(&c, used * 100 / total), "%)"], emit)
+}
+
+// The archive is optional input to the summary. Never echo a path's
+// arbitrary contents into the terminal or let it consume an entire row.
+fn token(s: str) -> str {
+    if s.len > 24 { return "" }
+    for b in s { if b < 33 || b > 126 { return "" } }
+    s
+}
+
+pub fn render(info: *Info, columns: i64, plain: bool, comptime emit: fn(str, u8)) {
+    let cols = if columns <= 0 || columns > 80 { 79 } else if columns == 1 { 1 } else { columns - 1 }
+    var layout = Layout { cols, row: 0, logo: !plain && cols >= 71, plain }
+    let p = &layout
+    var a = zeroed(IntBuffer)
+    var b = zeroed(IntBuffer)
+    let version = token(info.version)
+    field(p, "", ["Jihoox", if version != "" { " " } else { "" }, version, "  /  x86-64"], emit)
+    if p.logo {
+        margin(p, emit)
+        emit("-----------------------\n", GHOST)
+    }
+    if info.product != "" { field(p, "Host", [info.product], emit) }
+    else if info.board != "" { field(p, "Board", [info.board], emit) }
+    let mode = token(info.mode)
+    let opt = token(info.opt)
+    field(p, "Boot", ["UEFI", if mode != "" { " / " } else { "" }, mode, if opt != "" { " / " } else { "" }, opt], emit)
+    field(p, "Shell", ["Jihoop REPL"], emit)
+    uptime(p, info.seconds, emit)
+    field(p, "CPU", [decimal(&a, info.online), " online", if info.cpu == "" { "" } else { " / " }, info.cpu], emit)
+    for card in info.cards { graphics(p, card, emit) }
+    if info.width > 0 && info.height > 0 {
+        field(p, "Display", [decimal(&a, info.width), "x", decimal(&b, info.height)], emit)
+    }
+    field(p, "Console", [info.renderer], emit)
+    memory(p, info.total, info.available, emit)
+    let installed = info.installed_mib
+    if installed > 0 && installed * 256 >= info.total {
+        if installed % 1024 == 0 { field(p, "Installed", [decimal(&a, installed / 1024), " GiB"], emit) }
+        else { field(p, "Installed", [decimal(&a, installed), " MiB"], emit) }
+    }
+    field(p, "Input", [info.input], emit)
+    field(p, "Storage", [info.storage], emit)
+    if p.logo {
+        margin(p, emit)
+        for color in [GHOST, MUTED, PLAIN, RUN, OKAY, VALUE, ERROR] {
+            if color != GHOST { emit(" ", PLAIN) }
+            emit("###", color)
+        }
+        emit("\n", PLAIN)
+    }
+}

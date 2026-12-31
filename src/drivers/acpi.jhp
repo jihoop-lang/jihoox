@@ -2,6 +2,7 @@
 // the fixed hardware interface for S5 and numeric local APIC IDs.
 import libjihoop.uefi as efi
 import "../boot/info.jhp" as boot
+import "../boot/tables.jhp" { little, valid, view as mapped }
 import "acpi/aml.jhp" as aml
 import "../memory/layout.jhp" { MAX_CPUS }
 import "../arch/x86_64/timer.jhp" { APIC_BASE }
@@ -13,48 +14,9 @@ pub struct Power {
 }
 
 const HEADER = 36
-const MAX_TABLE = 1048576
-const CANONICAL_END = 0x800000000000
 
-// The RSDP and the eight-byte XSDT entries can both be unaligned.
-fn little(data: []u8, at: i64, size: i64) -> i64 {
-    if at < 0 || size < 1 || size > 8 || at > data.len - size { return -1 }
-    var result = 0
-    for i in 0..size {
-        let pos = at + i
-        if pos < 0 || pos >= data.len { return -1 }
-        result = result | (data[pos] as i64 << (8 * i))
-    }
-    result
-}
-
-// The caller already checked the final EFI map for overlaps. Never follow
-// a table pointer into free RAM, an MMIO range or a noncanonical address.
 fn view(info: *boot.BootInfo, address: i64, size: i64) -> []u8 {
-    if size < 1 || size > MAX_TABLE || address < 4096 || address > CANONICAL_END - size { return "" }
-    let first = address as u64 >> 12
-    let last = (address + size - 1) as u64 >> 12
-    let count = boot.count(info)
-    var i = 0u64
-    while i < count {
-        let m = boot.descriptor(info, i)
-        i += 1
-        if m.kind != efi.ACPI_RECLAIM_MEMORY && m.kind != efi.ACPI_MEMORY_NVS { continue }
-        let start = m.physical_start >> 12
-        if start <= first && last - start < m.pages {
-            let p = address as *u8
-            if p == null { return "" }
-            return slice_from(p, size)
-        }
-    }
-    ""
-}
-
-fn valid(data: []u8) -> bool {
-    if data.len == 0 { return false }
-    var sum = 0
-    for b in data { sum += b as i64 }
-    (sum & 255) == 0
+    mapped(info, address, size, fn(kind) => kind == efi.ACPI_RECLAIM_MEMORY || kind == efi.ACPI_MEMORY_NVS)
 }
 
 fn table(info: *boot.BootInfo, address: i64, signature: str) -> []u8 {

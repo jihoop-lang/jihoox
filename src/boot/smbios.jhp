@@ -1,0 +1,215 @@
+// SMBIOS (DMTF DSP0134, sections 5–7). Keep only display names and
+// installed system memory. Do not collect serial numbers or UUIDs.
+import libjihoop.uefi as efi
+import std.bytes { ascii_lower }
+import "info.jhp" { BootInfo }
+import "tables.jhp" { little, valid, view }
+
+const SMBIOS3 = efi.Guid {
+    data1: 0xf2fd1544, data2: 0x9794, data3: 0x4a2c,
+    data4: [0x99, 0x2e, 0xe5, 0xbb, 0xcf, 0x20, 0xe3, 0x94]
+}
+const SMBIOS = efi.Guid {
+    data1: 0xeb9d2d31, data2: 0x2d88, data3: 0x11d3,
+    data4: [0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d]
+}
+
+pub struct Entries { modern: *u8, legacy: *u8 }
+
+pub fn locate(system: *efi.SystemTable) -> Entries {
+    if system == null || system.header.signature != efi.SYSTEM_TABLE_SIGNATURE { return zeroed(Entries) }
+    Entries { modern: efi.configuration(system, SMBIOS3), legacy: efi.configuration(system, SMBIOS) }
+}
+
+struct Name { bytes: [64]u8, len: i64 }
+pub struct Inventory {
+    private product: Name, private board: Name, private cpu: Name
+    installed_mib: i64
+}
+
+fn text(name: *Name) -> str {
+    let n = name.len
+    if n < 1 || n > name.bytes.len { return "" }
+    str(name.bytes[..n])
+}
+
+pub fn product(n: *Inventory) -> str { text(&n.product) }
+pub fn board(n: *Inventory) -> str { text(&n.board) }
+
+pub fn processor(n: *Inventory) -> str {
+    let name = text(&n.cpu)
+    // QEMU may fill the version field with its machine type.
+    if (name.len >= 7 && name[..7] == "pc-q35-") ||
+        (name.len >= 10 && name[..10] == "pc-i440fx-") { return "" }
+    name
+}
+
+fn save(out: *Name, value: []u8) {
+    var lower = zeroed([64]u8)
+    var n = 0
+    var space = false
+    for c in value {
+        if c < 32 || c > 126 { return }
+        if c == ' ' { space = n != 0; continue }
+        if space {
+            if n < 0 || n >= out.bytes.len { return }
+            out.bytes[n] = ' '
+            n += 1
+            space = false
+        }
+        if n < 0 || n >= out.bytes.len { return }
+        out.bytes[n] = c
+        n += 1
+    }
+    if n < 1 || n > lower.len { return }
+    for i in 0..n { lower[i] = ascii_lower(out.bytes[i]) }
+    let label = str(lower[..n])
+    if label == "system product name" || label == "base board product name" ||
+        label == "to be filled by o.e.m." || label == "default string" ||
+        label == "not specified" || label == "unknown" || label == "none" { return }
+    out.len = n
+}
+
+// One-based indices address only the current structure's string set.
+fn read_name(out: *Name, strings: []u8, index: u8) {
+    if out.len != 0 || index == 0 { return }
+    var start = 0
+    var current = 1
+    for end, b in strings {
+        if b != 0 { continue }
+        if current == index as i64 && start >= 0 && start <= end { return save(out, strings[start..end]) }
+        current += 1
+        start = end + 1
+    }
+}
+
+// Type 17 may precede its type 16 array. Keep only handles and sizes
+// until we can distinguish system memory from video and other arrays.
+struct Array { handle: i64, slots: i64 }
+struct Device { handle: i64, parent: i64, kib: i64 }
+struct Memory {
+    arrays: [8]Array, count: i64
+    devices: [64]Device, used: i64
+    incomplete: bool
+}
+
+fn capacity(record: []u8) -> i64 {
+    let size = little(record, 12, 2)
+    if size == 0xffff || size == 0x8000 { return -1 }
+    if size == 0x7fff {
+        let extended = little(record, 28, 4)
+        if extended < 0x7fff || extended > 0x7fffffff { return -1 }
+        return extended * 1024
+    }
+    if size > 0x8000 { size & 0x7fff } else { size * 1024 }
+}
+
+fn remember(m: *Memory, kind: u8, record: []u8) {
+    if m.incomplete { return }
+    let handle = little(record, 2, 2)
+    if kind == 16 {
+        if record.len < 15 { m.incomplete = true; return }
+        if record[5] != 3 { return }
+        let n = m.count
+        if n < 0 || n >= m.arrays.len { m.incomplete = true; return }
+        m.arrays[n] = Array { handle, slots: little(record, 13, 2) }
+        m.count += 1
+    } else {
+        let n = m.used
+        if record.len < 21 || n < 0 || n >= m.devices.len { m.incomplete = true; return }
+        m.devices[n] = Device { handle, parent: little(record, 4, 2), kib: capacity(record) }
+        m.used += 1
+    }
+}
+
+// Never report a partial sum. A slot with a size of zero is empty.
+fn installed(m: *Memory) -> i64 {
+    if m.incomplete { return 0 }
+    var kib = 0
+    for i, array in m.arrays {
+        if i >= m.count { break }
+        if array.slots == 0 { return 0 }
+        for j in 0..i { if m.arrays[j].handle == array.handle { return 0 } }
+        var slots = 0
+        for n, device in m.devices {
+            if n >= m.used { break }
+            if device.parent != array.handle { continue }
+            if device.kib < 0 { return 0 }
+            for j in 0..n { if m.devices[j].handle == device.handle { return 0 } }
+            kib += device.kib
+            slots += 1
+        }
+        if slots != array.slots { return 0 }
+    }
+    if kib % 1024 == 0 { kib / 1024 } else { 0 }
+}
+
+// A 64-bit entry gives a maximum size and requires an end marker.
+// A 32-bit entry gives an exact structure count and byte length.
+fn decode(out: *Inventory, data: []u8, count: i64) -> bool {
+    var memory = zeroed(Memory)
+    var pos = 0
+    var records = 0
+    while pos >= 0 && pos <= data.len - 4 {
+        let kind = data[pos]
+        let length = data[pos + 1] as i64
+        if length < 4 || length > data.len - pos { return false }
+        let record = data[pos..pos + length]
+        pos += length
+        let start = pos
+        while pos >= 0 && pos < data.len - 1 && (data[pos] != 0 || data[pos + 1] != 0) { pos += 1 }
+        if start < 0 || pos < start || pos >= data.len - 1 { return false }
+        let strings = data[start..pos + 1]
+        pos += 2
+        records += 1
+        if kind == 127 {
+            if length != 4 || strings.len != 1 || (count != 0 && (records != count || pos != data.len)) { return false }
+            out.installed_mib = installed(&memory)
+            return true
+        }
+        if kind == 1 && length >= 8 { read_name(&out.product, strings, record[5]) }
+        if kind == 2 && length >= 8 { read_name(&out.board, strings, record[5]) }
+        if kind == 4 && length >= 26 && record[5] == 3 && (record[24] & 0x40) != 0 {
+            read_name(&out.cpu, strings, record[16])
+        }
+        if kind == 16 || kind == 17 { remember(&memory, kind, record) }
+        if records == count {
+            out.installed_mib = installed(&memory)
+            return pos == data.len
+        }
+    }
+    false
+}
+
+// Firmware may keep these tables in boot or runtime services data.
+// Both stay reserved in Jihoox. Do not read code, MMIO or free RAM.
+fn allowed(kind: u32) -> bool {
+    kind == 4 || kind == 6 || kind == efi.ACPI_RECLAIM_MEMORY || kind == efi.ACPI_MEMORY_NVS
+}
+
+// Both entry formats can describe SMBIOS 3.x records. Resolve a physical
+// address only after validating the header that supplied it.
+pub fn read(entries: Entries, comptime mapped: fn(i64, i64) -> []u8) -> Inventory {
+    var inventory = zeroed(Inventory)
+    let modern = mapped(entries.modern as i64, 24)
+    if modern.len == 24 && str(modern[..5]) == "_SM3_" && modern[6] == 24 &&
+        modern[7] >= 3 && modern[10] == 1 && modern[11] == 0 && valid(modern) {
+        let table = mapped(little(modern, 16, 8), little(modern, 12, 4))
+        if decode(&inventory, table, 0) { return inventory }
+        inventory = zeroed(Inventory)
+    }
+    let legacy = mapped(entries.legacy as i64, 31)
+    if legacy.len == 31 && str(legacy[..4]) == "_SM_" && legacy[5] == 31 &&
+        legacy[6] >= 2 && legacy[10] == 0 && valid(legacy) &&
+        str(legacy[16..21]) == "_DMI_" && valid(legacy[16..]) {
+        let count = little(legacy, 28, 2)
+        if count == 0 { return zeroed(Inventory) }
+        let table = mapped(little(legacy, 24, 4), little(legacy, 22, 2))
+        if decode(&inventory, table, count) { return inventory }
+    }
+    zeroed(Inventory)
+}
+
+pub fn discover(info: *BootInfo, entries: Entries) -> Inventory {
+    read(entries, fn(address, size) => view(info, address, size, allowed))
+}

@@ -8,6 +8,7 @@ import std.string { append, from_c, to_c, view }
 import std.text { starts_with }
 import std.io { fatal }
 import "inbox.jhp" as inbox
+import "../project.jhp" as config
 import "../src/fs/archive.jhp" as archive
 
 fn word(out: *Buffer, value: i64) {
@@ -74,12 +75,13 @@ pub fn image(ctx: *Context, dest: str, inputs: Inputs) {
     let out = buffer(ctx.mem)
     word(out, archive.MAGIC)
     word(out, archive.VERSION)
-    word(out, 6 + library.len + extra.len + kernel.len + project.len)
+    word(out, 7 + library.len + extra.len + kernel.len + project.len)
     entry(out, "/bin/jihoop", read(ctx, inputs.compiler))
     entry(out, "/bin/edit", read(ctx, inputs.client))
     entry(out, "/bin/shell", read(ctx, inputs.shell))
     entry(out, "/boot/original.efi", read(ctx, inputs.efi))
     entry(out, "/boot/opt", ctx.opt)
+    entry(out, "/boot/version", config.project().version)
     entry(out, "/boot/mode", name(inputs.mode))
     for src in library {
         let path = relative(inputs.lib, src)

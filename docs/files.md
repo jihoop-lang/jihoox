@@ -21,6 +21,9 @@ appears as `/examples/hello.jhp`. The [packer](../tools/pack.jhp) reserves
 It visits regular files in byte order, skips symlinks and omits empty
 directories. Changes to timestamps alone leave the archive unchanged.
 The kernel prepares `/tmp` at mount time and sets `TMPDIR=/tmp`.
+It keeps the [package version](../project.jhp) from `/boot/version`,
+the mode and the optimization level for [`:fetch`](workspace.md#system-summary)
+even if you later edit the files in RAM.
 
 Use `:run path` to pass a guest path as one argument to `jihoop run --offline`.
 For example, `/examples/memory.jhp` tests page reuse across a timer tick.

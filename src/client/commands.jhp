@@ -15,7 +15,8 @@ import "catalog.jhp" as catalog
 import "catalog.jhp" { Entry, LIMIT }
 
 fn takes_argument(name: str) -> bool {
-    file_arg(name) || name == ":type" || name == ":bg" || name == ":link" || name == ":gpu" || pid_command(name)
+    file_arg(name) || name == ":type" || name == ":bg" || name == ":link" ||
+        name == ":gpu" || name == ":fetch" || pid_command(name)
 }
 
 pub struct Matches {
@@ -44,7 +45,7 @@ fn choices(m: *Matches, input: str, names: []str) {
 
 fn command_names(m: *Matches, input: str) {
     choices(m, input, [":begin", ":bg", ":build", ":cancel", ":cat", ":check", ":clear", ":cp",
-            ":disk", ":edit", ":end", ":fg", ":files", ":find", ":gpu", ":grep", ":hello", ":help", ":inspect",
+            ":disk", ":edit", ":end", ":fetch", ":fg", ":files", ":find", ":gpu", ":grep", ":hello", ":help", ":inspect",
             ":jobs", ":kernel", ":kill", ":link", ":load", ":log", ":ls", ":mkdir", ":more", ":mv", ":open",
             ":output", ":reset", ":rm", ":run", ":save", ":show", ":shutdown", ":stat", ":sync",
             ":system", ":test", ":type", ":undo", ":version", ":wait"])
@@ -53,6 +54,10 @@ fn command_names(m: *Matches, input: str) {
 // Commands with a closed set of arguments never complete a path.
 fn argument_choices(m: *Matches, cmd: Command) -> bool {
     let arg = cmd.arg
+    if cmd.name == ":fetch" {
+        choices(m, arg, ["plain"])
+        return true
+    }
     if cmd.name == ":gpu" {
         choices(m, arg, ["off", "on", "probe", "sdma", "test"])
         return true

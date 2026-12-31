@@ -1,0 +1,23 @@
+// Inventory captured during the initial PCI scan. Reading this list
+// never touches the card or enables its command processor.
+import "amdgpu/navi44.jhp" as navi
+
+pub struct Adapter { bdf: i64, id: i64, revision: i64 }
+
+pub fn pci_id(buf: *[9]u8, card: Adapter) -> str {
+    let digits: str = "0123456789abcdef"
+    for i in 0..4 {
+        (*buf)[i] = digits[(card.id >> (12 - i * 4)) & 15]
+        (*buf)[5 + i] = digits[(card.id >> (28 - i * 4)) & 15]
+    }
+    (*buf)[4] = ':'
+    str((*buf)[..])
+}
+
+pub fn model(card: Adapter) -> str {
+    if card.id == navi.ID && card.revision == navi.REVISION { return "AMD Radeon RX 9060 XT" }
+    if card.id == 0x10501af4 { return "virtio-gpu" }
+    if card.id == 0x11111234 { return "QEMU VGA" }
+    if (card.id & 0xffff) == 0x1002 { return "AMD" }
+    ""
+}

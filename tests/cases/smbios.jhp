@@ -1,0 +1,234 @@
+import std.testing { expect, expect_equal }
+import std.bytes { copy_into }
+import libjihoop.uefi as efi
+import "../../src/boot/info.jhp" { BootInfo }
+import "../../src/boot/smbios.jhp" as sm
+import "../../testing/tables.jhp" { put, sign }
+
+struct Tables {
+    data: [8192]u8, region: efi.MemoryDescriptor
+    info: BootInfo, entries: sm.Entries
+    header: [var]u8, table: [var]u8
+}
+
+const SYSTEM: str = "\x01\x08\0\0\x01\x02\0\x03Vendor\0  Studio   15   \0Private\0\0"
+const BOARD: str = "\x02\x08\x01\0\0\x01\0\0Board X\0\0"
+const END: str = "\x7f\x04\xff\xff\0\0"
+
+fn paste(data: [var]u8, at: i64, contents: str) {
+    if at < 0 || at > data.len { return expect(false) }
+    expect(copy_into(data[at..], contents))
+}
+
+// Give the entry and the records different unaligned offsets on one
+// reserved page. The 3.x upper bound can exceed the end of the table.
+fn fixture(t: *Tables, host: str, cpu: str) {
+    *t = zeroed(Tables)
+    let address = (&t.data[0] as i64 + 4095) & -4096
+    let mem = address as *u8
+    if mem == null { return expect(false) }
+    let page = slice_from(mem, 4096)
+    t.region.kind = 6
+    t.region.physical_start = address as u64
+    t.region.pages = 1
+    t.info.map = &t.region as *u8
+    t.info.stride = size_of(efi.MemoryDescriptor) as u64
+    t.info.bytes = t.info.stride
+    t.entries.modern = mem + 3
+    t.header = page[3..27]
+    t.table = page[67..579]
+    expect(copy_into(t.header, "_SM3_\0\x18\x03\x06\0\x01\0"))
+    put(t.header, 12, 4, t.table.len)
+    put(t.header, 16, 8, address + 67)
+    sign(t.header, 5)
+    expect(copy_into(t.table, host))
+    paste(t.table, host.len, BOARD)
+    let at = host.len + BOARD.len
+    paste(t.table, at, "\x04\x1a\x02\0\0\x03")
+    put(t.table, at + 16, 1, 1)
+    put(t.table, at + 24, 1, 0x41)
+    paste(t.table, at + 26, cpu)
+    paste(t.table, at + 28 + cpu.len, END)
+}
+
+fn read(t: *Tables) -> sm.Inventory { sm.discover(&t.info, t.entries) }
+
+// Translate synthetic 32-bit addresses without requiring low host memory.
+fn legacy(t: *Tables, header: []u8) -> sm.Inventory {
+    let entries = sm.Entries { modern: 0x4000 as *u8, legacy: 0x5000 as *u8 }
+    let data = t.table
+    sm.read(entries, fn(address, size) => {
+            if address == 0x4000 && size == 24 { return t.header }
+            if address == 0x5000 && size == 31 { return header }
+            if address == 0x6000 && size > 0 && size <= data.len { return data[..size] }
+            ""
+        })
+}
+
+// Recover through a valid 32-bit entry. Check both checksums, the count and the exact span.
+pub fn test_legacy() {
+    var t = zeroed(Tables)
+    fixture(&t, SYSTEM, "CPU")
+    put(t.header, 5, 1, 0)
+    var header = zeroed([31]u8)
+    expect(copy_into(header[..], "_SM_\0\x1f\x03\x02"))
+    expect(copy_into(header[16..], "_DMI_"))
+    let size = SYSTEM.len + BOARD.len + 28 + 3 + END.len
+    put(header[..], 22, 2, size)
+    put(header[..], 24, 4, 0x6000)
+    put(header[..], 28, 2, 4)
+    sign(header[16..], 5)
+    sign(header[..], 4)
+    var info = legacy(&t, header[..])
+    expect_equal(sm.product(&info), "Studio 15")
+    header[6] = 2
+    info = legacy(&t, header[..])
+    expect_equal(sm.product(&info), "")
+    sign(header[..], 4)
+    info = legacy(&t, header[..])
+    expect_equal(sm.processor(&info), "CPU")
+    header[30] = 0x28
+    sign(header[..], 4)
+    info = legacy(&t, header[..])
+    expect_equal(sm.processor(&info), "")
+    for count in [0, 3, 5] {
+        put(header[..], 28, 2, count)
+        sign(header[16..], 5)
+        sign(header[..], 4)
+        info = legacy(&t, header[..])
+        expect_equal(sm.product(&info), "")
+    }
+    put(header[..], 28, 2, 3)
+    put(header[..], 22, 2, size - END.len)
+    sign(header[16..], 5)
+    sign(header[..], 4)
+    info = legacy(&t, header[..])
+    expect_equal(sm.product(&info), "Studio 15")
+}
+
+fn empty(t: *Tables) {
+    var names = read(t)
+    expect(sm.product(&names) == "" && sm.board(&names) == "" && sm.processor(&names) == "")
+    expect_equal(names.installed_mib, 0)
+}
+
+// Resolve one-based indices locally and own the text after the mapping is gone.
+pub fn test_names() {
+    var t = zeroed(Tables)
+    fixture(&t, SYSTEM, " CPU   model  8 ")
+    var names = read(&t)
+    t = zeroed(Tables)
+    expect_equal(sm.product(&names), "Studio 15")
+    expect_equal(sm.board(&names), "Board X")
+    expect_equal(sm.processor(&names), "CPU model 8")
+    empty(&t)
+}
+
+// Do not treat absent sockets, placeholder versions or terminal escapes as hardware.
+pub fn test_strings() {
+    var t = zeroed(Tables)
+    for cpu in ["Unknown", "CPU\x1b[0m", "pc-q35-11.1", "pc-i440fx-9.0", " CPU\nFake line",
+        "12345678901234567890123456789012345678901234567890123456789012345"] {
+        fixture(&t, "\x01\x08\0\0\0\x01\0\0System Product Name\0\0", cpu)
+        var names = read(&t)
+        expect_equal(sm.product(&names), "")
+        expect_equal(sm.board(&names), "Board X")
+        expect_equal(sm.processor(&names), "")
+    }
+    for index in [0, 4, 255] {
+        fixture(&t, SYSTEM, "No processor")
+        put(t.table, 5, 1, index)
+        put(t.table, SYSTEM.len + BOARD.len + 24, 1, 0)
+        var names = read(&t)
+        expect_equal(sm.product(&names), "")
+        expect_equal(sm.processor(&names), "")
+    }
+}
+
+// A damaged header, free RAM, MMIO or an out-of-page span excludes the entire table.
+pub fn test_entry() {
+    var t = zeroed(Tables)
+    fixture(&t, SYSTEM, "CPU")
+    put(t.header, 8, 1, 2)
+    empty(&t)
+    for index in [0, 6, 7, 10, 11] {
+        fixture(&t, SYSTEM, "CPU")
+        put(t.header, index, 1, 2)
+        sign(t.header, 5)
+        empty(&t)
+    }
+    fixture(&t, SYSTEM, "CPU")
+    for kind in [1, 3, 5, 7, 11] {
+        t.region.kind = kind as u32
+        empty(&t)
+    }
+    t.region.kind = 4
+    var names = read(&t)
+    expect_equal(sm.product(&names), "Studio 15")
+    for addr in [0, 4095, 0x800000000000, -1, t.region.physical_start as i64 + 4095] {
+        put(t.header, 16, 8, addr)
+        sign(t.header, 5)
+        empty(&t)
+    }
+}
+
+// Reject every truncated table, even after a complete system or processor record.
+pub fn test_truncation() {
+    var t = zeroed(Tables)
+    fixture(&t, SYSTEM, "CPU")
+    let size = SYSTEM.len + BOARD.len + 28 + 3 + END.len
+    for n in 0..size {
+        put(t.header, 12, 4, n)
+        sign(t.header, 5)
+        empty(&t)
+    }
+    put(t.header, 12, 4, size)
+    sign(t.header, 5)
+    var names = read(&t)
+    expect_equal(sm.processor(&names), "CPU")
+    for length in [0, 3, 255] {
+        put(t.table, SYSTEM.len + 1, 1, length)
+        empty(&t)
+    }
+}
+
+fn slot(data: [var]u8, at: i64, handle: i64, parent: i64, size: i64) {
+    paste(data, at, "\x11\x22")
+    put(data, at + 2, 2, handle)
+    put(data, at + 4, 2, parent)
+    put(data, at + 12, 2, size)
+}
+
+// Match system arrays by handle, even out of order. Count empty sockets and exclude video RAM.
+pub fn test_memory() {
+    var t = zeroed(Tables)
+    fixture(&t, SYSTEM, "CPU")
+    let at = SYSTEM.len + BOARD.len + 28 + 3
+    let data = t.table
+    slot(data, at, 10, 5, 0x7fff)
+    put(data, at + 28, 4, 32768)
+    slot(data, at + 36, 11, 5, 16384)
+    slot(data, at + 72, 12, 5, 0)
+    slot(data, at + 108, 13, 6, 8192)
+    paste(data, at + 144, "\x10\x0f\x05\0\x03\x03")
+    put(data, at + 157, 2, 3)
+    paste(data, at + 161, "\x10\x0f\x06\0\x03\x04")
+    put(data, at + 174, 2, 1)
+    paste(data, at + 178, END)
+    expect_equal(read(&t).installed_mib, 49152)
+    put(data, at + 12, 2, 0x8400)
+    expect_equal(read(&t).installed_mib, 16385)
+    put(data, at + 12, 2, 0xffff)
+    expect_equal(read(&t).installed_mib, 0)
+    put(data, at + 12, 2, 0x7fff)
+    put(data, at + 28, 4, 0x80008000)
+    expect_equal(read(&t).installed_mib, 0)
+    put(data, at + 28, 4, 32768)
+    put(data, at + 157, 2, 4)
+    expect_equal(read(&t).installed_mib, 0)
+    put(data, at + 157, 2, 3)
+    put(data, at + 38, 2, 10)
+    var names = read(&t)
+    expect_equal(names.installed_mib, 0)
+    expect_equal(sm.product(&names), "Studio 15")
+}

@@ -12,13 +12,13 @@ fn help(topic: str) {
   :help jobs       :bg     :jobs   :fg     :output :wait   :kill
 
   :help ko         한글 사용법     Ctrl+O Korean input
-  :system  :log    View system status or replay startup messages
+  :fetch           System summary with logo. :fetch plain for text only
+  :system   System details    :log   Boot messages    :clear   Clear screen
   :link            Read Ethernet status. Use :link up to negotiate.
   :gpu             Show GPU use. :gpu on / :gpu off   Toggle GPU scrolling
   :gpu probe       Check a native RX 9060 XT before enabling acceleration
   :gpu test        Verify fill and copy. :gpu sdma   Test AMD SDMA in QEMU
   :version :hello  :files  :kernel   Run compiler and system checks
-  :clear           Clear the screen
   :shutdown        Confirm to stop jobs and power off. Save /work with :sync.
 
 `)
@@ -40,6 +40,7 @@ fn help(topic: str) {
   :ls /examples                 파일 목록
   :grep /examples -> 안녕하세요   글 찾기    :open 1   첫 결과 열기
   :test /examples/project       프로젝트 테스트
+  :fetch                        시스템 정보 요약  :fetch plain   글자만 보기
   :link                         이더넷 상태 확인  :link up   자동 협상
   :gpu                          그래픽 장치와 가속 상태 확인
   :gpu on / :gpu off            스크롤과 화면 채우기 가속 켜기 / 끄기

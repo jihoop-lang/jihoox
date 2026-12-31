@@ -11,6 +11,7 @@ import "../../src/fs/archive.jhp" as archive
 import "../../src/fs/disk.jhp" as disk
 import "../../tools/media.jhp" as media
 import "../../tools/pack.jhp" as pack
+import "../../project.jhp" as config
 
 fn fixture(ctx: *Context) {
     let project = format(ctx.mem, f"{ctx.tmp}/Jihoox test project")
@@ -55,7 +56,7 @@ pub fn test_publish(ctx: *Context) {
 }
 
 struct Entry { name: str, contents: str }
-struct Volume { files: *vec.Vec(Entry), mode: str, original: str }
+struct Volume { files: *vec.Vec(Entry), mode: str, original: str, version: str }
 
 fn collect(v: *Volume, name: str, data: *u8, size: i64) -> bool {
     if data == null || size < 0 { return false }
@@ -65,6 +66,7 @@ fn collect(v: *Volume, name: str, data: *u8, size: i64) -> bool {
         v.mode = contents
     } else {
         if name == "/boot/original.efi" { v.original = contents }
+        if name == "/boot/version" { v.version = contents }
         vec.push(v.files, Entry { name, contents })
     }
     true
@@ -75,9 +77,10 @@ fn volume(ctx: *Context, dir: str, efi: str, mode: str) -> []Entry {
     expect_equal(files(ctx, dir).len, 2)
     expect(read(ctx, format(ctx.mem, f"{base}/BOOTX64.EFI")) == efi)
     let data = clone(u8, ctx.mem, read(ctx, format(ctx.mem, f"{base}/JIHOOX.FS")))
-    var v = Volume { files: vec.new(Entry, ctx.mem), mode: "", original: "" }
+    var v = Volume { files: vec.new(Entry, ctx.mem), mode: "", original: "", version: "" }
     expect(archive.unpack(data.data, data.len, &v, collect))
     expect_equal(v.mode, mode)
+    expect_equal(v.version, config.project().version)
     expect(v.original == efi)
     vec.view(v.files)
 }

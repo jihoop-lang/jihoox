@@ -86,6 +86,19 @@ pub fn test_link(ctx: *Context) {
     }
 }
 
+// Complete the summary and its only option without opening a path.
+pub fn test_fetch(ctx: *Context) {
+    var matches = zeroed(cmd.Matches)
+    var s = zeroed(session.Session)
+    for row in [[":fe", ":fetch "], [":fetch ", ":fetch plain"], [":fetch p", ":fetch plain"],
+        [":fetch x", ":fetch x"]] {
+        var l = zeroed(line.Line)
+        expect(line.insert(&l, row[0]))
+        cmd.complete(ctx.mem, &s, &l, &matches)
+        expect_equal(line.text(&l), row[1])
+    }
+}
+
 // Complete a GPU test only on an explicit argument, without a path lookup.
 pub fn test_gpu(ctx: *Context) {
     var matches = zeroed(cmd.Matches)

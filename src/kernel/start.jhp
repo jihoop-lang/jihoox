@@ -16,6 +16,7 @@ import "../api/shell.jhp" as shell
 import "channel.jhp" as channel
 import "console.jhp" as console
 import "../boot/clock.jhp" as wallclock
+import "../boot/smbios.jhp" as smbios
 import "../arch/x86_64/smp.jhp" as smp
 import "../arch/x86_64/smp.jhp" { MAX_CPUS }
 import "../process/output.jhp" as capture
@@ -50,6 +51,7 @@ import "schedule.jhp" as sched
 import "terminal.jhp" as terminal
 import "../ui/line.jhp" as line
 import "../ui/command.jhp" as commands
+import "../ui/fetch.jhp" as fetch
 import "browse.jhp" as browse
 import "../ui/invocation.jhp" as invocation
 import "../ui/bindings.jhp" { JOB_SLOTS }
@@ -93,6 +95,8 @@ struct Kernel {
     log: Log
     boot_log: [8192]u8
     power: acpi.Power
+    inventory: smbios.Inventory
+    boot_version: str, boot_mode: str, boot_opt: str
     disk: *fs.Volume
     storage: Storage
     ticks: i64
@@ -203,7 +207,11 @@ fn kernel_main(context: *u8) -> never {
     let scratch = frame_pages(k, 4096)
     k.disk = fs.mount(k.info.fs, k.info.fs_size as i64, scratch as *u8, 4096 * phys.PAGE_SIZE)
     if k.disk == null { panic(log, "Cannot mount the boot archive") }
-    let mode = str(fs.file(k.disk, "/boot/mode"))
+    // Keep the booted build's identity even if /boot changes in RAM.
+    k.boot_version = str(fs.archived(k.disk, "/boot/version"))
+    k.boot_mode = str(fs.archived(k.disk, "/boot/mode"))
+    k.boot_opt = str(fs.archived(k.disk, "/boot/opt"))
+    let mode = k.boot_mode
     log.testing = mode == "verify"
     write(log, "[ok] Mounted Jihoox RAM disk\n")
     if mode == "studio" || mode == "nvme" {
@@ -239,6 +247,7 @@ fn early_failure(info: *BootInfo, message: str) -> never {
 
 pub fn boot(image: *u8, system: *efi.SystemTable) -> u64 {
     let epoch = wallclock.now(system)
+    let tables = smbios.locate(system)
     var info = zeroed(BootInfo)
     let status = handoff(image, system, &info)
     if status != efi.SUCCESS { return status }
@@ -251,6 +260,7 @@ pub fn boot(image: *u8, system: *efi.SystemTable) -> u64 {
     let stack = phys.alloc(&pages, 128)
     if addr == 0 || stack == 0 { early_failure(&info, "No space for the kernel stack") }
     let k = addr as *Kernel
+    k.inventory = smbios.discover(&info, tables)
     k.info = info
     k.unix_start = epoch
     k.pages = pages

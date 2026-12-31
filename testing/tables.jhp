@@ -1,0 +1,18 @@
+// In-memory firmware fixtures. No firmware calls or fixed host mappings.
+import std.testing { expect }
+
+pub fn put(data: [var]u8, start: i64, bytes: i64, value: i64) {
+    for i in 0..bytes {
+        let at = start + i
+        if at < 0 || at >= data.len { return expect(false) }
+        data[at] = (value >> (8 * i)) as u8
+    }
+}
+
+pub fn sign(data: [var]u8, index: i64) {
+    if index < 0 || index >= data.len { return expect(false) }
+    data[index] = 0
+    var total = 0
+    for n in data { total += n as i64 }
+    data[index] = (-total) as u8
+}

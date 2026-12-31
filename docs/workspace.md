@@ -252,6 +252,27 @@ A finished job keeps its slot until you collect it by name or PID.
 Use `:system` to see how many CPUs are online and how often
 each has switched tasks.
 
+## System summary
+
+Run `:fetch` at `jihoox>` to see the running build, uptime, hardware and
+workspace storage. Use `:fetch plain` to copy the same data without the
+logo or colors. Both forms work over COM1. On screens narrower than
+72 columns the logo disappears and long values wrap under their labels.
+
+![Jihoox reporting two display adapters and an active VirGL console in QEMU](fetch.png)
+
+- **CPU** counts online logical CPUs. The model and the computer or board
+  name appear when [SMBIOS](boot.md#what-crosses-the-firmware-boundary)
+  supplies usable names.
+- **GPU** lists PCI display adapters visible to Jihoox. **Console** shows
+  which driver handles scrolling and fills. Try `:fetch` before and after
+  [`:gpu on`](gpu.md#accelerate-the-console) to see the change.
+- **Memory** shows used and total [kernel-managed memory](memory.md) in
+  MiB. **Installed** shows the capacity of the system memory modules
+  when the firmware reports a complete inventory.
+- **Storage** identifies a mounted workspace disk. Use `:sync` to save
+  changes to `/work`. A RAM-only session loses changes at shutdown.
+
 ## Commands
 
 | Input | Result |
@@ -274,6 +295,7 @@ each has switched tasks.
 | `:inspect path` | Show an executable's format and requested services. |
 | `:check path`, `:test dir`, `:build dir` | Check source or a project, run tests or build a project. |
 | `:run [path] [-- args]` | Launch a source file or executable. The default is `/examples/greet.jhp`. |
+| `:fetch`, `:fetch plain` | Print a [system summary](#system-summary) with or without the logo. |
 | `:clear`, `:log`, `:system` | Clear the display, replay boot output, or inspect the keyboard, memory, ACPI and [Ethernet link](kernel.md#ethernet-status). |
 | `:link`, `:link up` | Read the RTL8125B MAC and link, or wake the PHY and negotiate if the link is down. |
 | `:gpu`, `:gpu test` | Show adapters, console driver and counters or [verify a GPU fill and copy](gpu.md). |

@@ -1,6 +1,7 @@
 // Host tests share the kernel's parsers and algorithms.
 pub import "cases/boot.jhp" as boot
 pub import "cases/acpi.jhp" as acpi
+pub import "cases/smbios.jhp" as smbios
 pub import "cases/smp.jhp" as smp
 pub import "cases/fs.jhp" as fs
 pub import "cases/replace.jhp" as replace
@@ -25,6 +26,7 @@ pub import "cases/dubeol.jhp" as dubeol
 pub import "cases/scheduler.jhp" as scheduler
 pub import "cases/terminal.jhp" as terminal
 pub import "cases/workspace.jhp" as workspace
+pub import "cases/fetch.jhp" as fetch
 pub import "cases/editor.jhp" as editor
 pub import "cases/search.jhp" as search
 pub import "cases/browse.jhp" as browse

@@ -19,7 +19,7 @@ import "framebuffer.jhp" as fb
 import "scanlines.jhp" as scan
 import "gpu_pattern.jhp" as pattern
 
-struct Adapter { bdf: i64, id: i64, revision: i64 }
+import "adapter.jhp" { Adapter, model, pci_id }
 
 pub struct Graphics {
     private cards: [8]Adapter
@@ -41,28 +41,35 @@ pub struct Graphics {
     private reason: str
 }
 
+pub fn adapters(g: *Graphics) -> []Adapter {
+    let count = g.count
+    if count < 0 || count > g.cards.len { return g.cards[..0] }
+    g.cards[..count]
+}
+
 fn identify(log: *Log, card: Adapter) {
     write(log, "GPU   PCI ")
     pci_location(log, card.bdf)
     write(log, "   ")
-    hex_digits(log, card.id, 4)
-    write(log, ":")
-    hex_digits(log, card.id >> 16, 4)
+    var buf = zeroed([9]u8)
+    write(log, pci_id(&buf, card))
     write(log, " rev ")
     hex_digits(log, card.revision, 2)
-    if card.id == navi.ID && card.revision == navi.REVISION { write(log, "   AMD Radeon RX 9060 XT") }
-    else if (card.id & 0xffff) == 0x1002 { write(log, "   AMD") }
-    else if card.id == 0x10501af4 { write(log, "   virtio-gpu") }
+    let name = model(card)
+    if name != "" { write(log, "   "); write(log, name) }
     write(log, "\n")
+}
+
+pub fn renderer(g: *Graphics, c: *fb.Console) -> str {
+    if fb.blocked(c) { return "display writes stopped, use COM1" }
+    if fb.height(c) == 0 { return "COM1 only" }
+    if !fb.accelerated(c) { return "CPU" }
+    if g.renderer.output.active { "VirGL" } else { "LSDMA 7.0" }
 }
 
 fn console_status(g: *Graphics, log: *Log) {
     write(log, "Console   ")
-    if fb.blocked(&log.console) { write(log, "display writes stopped, use COM1") }
-    else if fb.height(&log.console) == 0 { write(log, "COM1 only") }
-    else if !fb.accelerated(&log.console) { write(log, "CPU") }
-    else if g.renderer.output.active { write(log, "VirGL") }
-    else { write(log, "LSDMA 7.0") }
+    write(log, renderer(g, &log.console))
     if g.fills > 0 || fb.accelerated(&log.console) {
         write(log, "   GPU fills ")
         number(log, g.fills)
@@ -76,10 +83,7 @@ fn console_status(g: *Graphics, log: *Log) {
 pub fn report(g: *Graphics, log: *Log) {
     console_status(g, log)
     if g.count == 0 { write(log, "No PCI display controller found.\n") }
-    for i, card in g.cards {
-        if i >= g.count { break }
-        identify(log, card)
-    }
+    for card in adapters(g) { identify(log, card) }
     if g.pio.disabled { write(log, "LSDMA disabled until reboot.\n") }
     else if g.regs != null {
         write(log, "LSDMA 7.0 candidate   verified passes ")

@@ -1,0 +1,140 @@
+import std.testing { expect, expect_equal }
+import std.bytes { copy_into }
+import std.text { contains, starts_with }
+import "../../src/api/styles.jhp" as style
+import "../../src/drivers/adapter.jhp" { Adapter }
+import "../../src/ui/fetch.jhp" as fetch
+
+struct Output { bytes: [4096]u8, len: i64, colors: i64 }
+
+fn capture(out: *Output, text: str, color: u8) {
+    let at = out.len
+    if at < 0 || at > out.bytes.len || !copy_into(out.bytes[at..], text) { return expect(false) }
+    out.len += text.len
+    out.colors |= 1 << color as i64
+}
+
+fn render(out: *Output, info: *fetch.Info, width: i64, plain: bool) -> str {
+    *out = zeroed(Output)
+    fetch.render(info, width, plain, fn(text, color) => capture(out, text, color))
+    let n = out.len
+    if n <= 0 || n > out.bytes.len { expect(false); return "" }
+    let result = str(out.bytes[..n])
+    var col = 0
+    var space = false
+    for ch in result {
+        if ch == 10 {
+            expect(col > 0 && !space && col < 80 && (width == 0 || col < width))
+            col = 0
+        } else {
+            expect(ch >= 32 && ch <= 126)
+            col += 1
+        }
+        space = ch == ' '
+    }
+    expect_equal(col, 0)
+    result
+}
+
+fn fixture() -> fetch.Info {
+    fetch.Info {
+        version: "1.2.3", mode: "hardware", opt: "-O3",
+        product: "Studio 15", board: "Board X", cpu: "Test processor",
+        seconds: 93784, online: 4, cards: zeroed([]Adapter),
+        renderer: "CPU", width: 1920, height: 1080,
+        installed_mib: 32768, total: 512 * 256, available: 384 * 256,
+        input: "USB keyboard", storage: "RAM only",
+    }
+}
+
+// Preserve the guest identity, online count, memory units and palette in the wide view.
+pub fn test_summary() {
+    var info = fixture()
+    var out = zeroed(Output)
+    let text = render(&out, &info, 100, false)
+    for part in ["Jihoox 1.2.3  /  x86-64", "######          ######", "Host      Studio 15",
+        "Boot      UEFI / hardware / -O3", "Shell     Jihoop REPL", "Uptime    1d 2h 3m 4s",
+        "CPU       4 online / Test processor", "Display   1920x1080", "Console   CPU",
+        "Memory    128 / 512 MiB managed (25%)", "Installed 32 GiB", "Input     USB keyboard", "Storage   RAM only"] {
+        expect(contains(text, part))
+    }
+    expect(!contains(text, "Board X") && !contains(text, "GPU"))
+    expect((out.colors & (1 << style.RUN as i64)) != 0 && (out.colors & (1 << style.OKAY as i64)) != 0)
+}
+
+// Expose each PCI identity separately from the active renderer, even in plain mode.
+pub fn test_graphics() {
+    var info = fixture()
+    let cards = [
+        Adapter { bdf: 8, id: 0x11111234, revision: 2 },
+        Adapter { bdf: 88, id: 0x10501af4, revision: 1 },
+        Adapter { bdf: 96, id: 0x75901002, revision: 0xc0 },
+        Adapter { bdf: 104, id: 0x75901002, revision: 0xc1 },
+        Adapter { bdf: 112, id: 0x00fc03ab, revision: 0 },
+    ]
+    info.cards = cards[..]
+    info.renderer = "VirGL"
+    var out = zeroed(Output)
+    let text = render(&out, &info, 80, true)
+    expect(starts_with(text, "Jihoox 1.2.3  /  x86-64\nHost") && !contains(text, "###"))
+    expect_equal(out.colors, 1)
+    for row in ["QEMU VGA (1234:1111)", "virtio-gpu (1af4:1050)", "AMD Radeon RX 9060 XT (1002:7590)",
+        "GPU       AMD (1002:7590)", "GPU       PCI 03ab:00fc", "Console   VirGL"] {
+        expect(contains(text, row))
+    }
+}
+
+// A missing screen, absent model or malformed boot metadata never invents a device or emits controls.
+pub fn test_serial() {
+    var info = fixture()
+    info.product = ""
+    info.cpu = ""
+    info.version = ""
+    info.mode = "bad\nmode"
+    info.opt = "\x1b[2J"
+    info.renderer = "COM1 only"
+    info.width = 0
+    info.height = 0
+    info.input = "COM1"
+    var out = zeroed(Output)
+    let text = render(&out, &info, 0, true)
+    expect(starts_with(text, "Jihoox  /  x86-64\nBoard     Board X\nBoot      UEFI\n"))
+    expect(contains(text, "CPU       4 online\nConsole   COM1 only\n"))
+    expect(contains(text, "Input     COM1\nStorage   RAM only\n"))
+    expect(!contains(text, "GPU") && !contains(text, "Display"))
+}
+
+// Long words and multi-word labels wrap under their value without forcing a second newline.
+pub fn test_width() {
+    var info = fixture()
+    info.product = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789xy"
+    info.cpu = "AMD Ryzen Threadripper PRO 9995WX 96-Core Processor"
+    var out = zeroed(Output)
+    for width in 2..101 {
+        let text = render(&out, &info, width, false)
+        expect(contains(text, "######") == (width >= 72))
+        expect(contains(text, "y\n"))
+        if width >= 21 { expect(contains(text, "Processor\n")) }
+    }
+}
+
+// Advance at each unit boundary and compute percentages from pages before rounding to MiB.
+pub fn test_counters() {
+    var info = fixture()
+    var out = zeroed(Output)
+    let times = [0, 59, 60, 3599, 3600, 86400]
+    let labels = ["0s", "59s", "1m 0s", "59m 59s", "1h 0m 0s", "1d 0h 0m 0s"]
+    for i, seconds in times {
+        info.seconds = seconds
+        let text = render(&out, &info, 80, true)
+        expect(contains(text, labels[i]))
+    }
+    info.available = info.total
+    expect(contains(render(&out, &info, 80, true), "0 / 512 MiB managed (0%)"))
+    info.available = 1
+    expect(contains(render(&out, &info, 80, true), "511 / 512 MiB managed (99%)"))
+    info.available = 0
+    expect(contains(render(&out, &info, 80, true), "512 / 512 MiB managed (100%)"))
+    info.total = 0
+    expect(!contains(render(&out, &info, 80, true), "Memory"))
+}
