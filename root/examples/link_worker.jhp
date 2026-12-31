@@ -1,0 +1,65 @@
+// A worker can exchange pixel data with its parent using just TASKS.
+// It has no clock, console, file, thread or independent spawn access.
+import jihoox.link
+import libjihoop.jihoox as jx
+import libjihoop.platform { os_open }
+import std.arena { arena, release }
+import std.input { parse_int }
+import std.result { Ok }
+import std.string { to_c }
+
+fn next() -> i64 {
+    var n = link.pending(link.PARENT)
+    while n == link.AGAIN { n = link.pending(link.PARENT) }
+    n
+}
+
+// The replacement image must see neither the old packet nor permission
+// to reply. The old image leaves the invitation unread intentionally.
+fn replace(path: str) -> i64 {
+    if next() != 5 { return 10 }
+    let mem = arena()
+    defer release(mem)
+    let fd = os_open(to_c(mem, path))
+    if fd < 0 { return 14 }
+    var args = zeroed(jx.Arguments)
+    args.program = path
+    let names = ["fresh"]
+    args.args = names[..]
+    syscall(jx.NR_REPLACE, fd, &args)
+}
+
+fn main(args: []str) -> i64 {
+    let grant = syscall(jx.NR_SERVICES)
+    if grant == 0 { return if link.pending(link.PARENT) == link.DENIED { 0 } else { 1 } }
+    if args.len == 2 && args[0] == "replace" && grant == (jx.FILES | jx.TASKS) { return replace(args[1]) }
+    if grant != jx.TASKS || syscall(jx.NR_SPAWN, 0) != link.DENIED { return 2 }
+    if args.len > 0 && (args[0] == "fresh" || args[0] == "probe") {
+        if link.pending(link.PARENT) != link.AGAIN || link.send(link.PARENT, "no") != link.DENIED { return 3 }
+        if link.pending(syscall(jx.NR_GETPPID)) != link.GONE { return 4 }
+        if args.len == 1 && args[0] == "fresh" { return 0 }
+        if args.len == 2 {
+            if let Ok(pid) = parse_int(str, args[1]) {
+                if link.pending(pid) == link.GONE && link.send(pid, "no") == link.GONE { return 0 }
+            }
+        }
+        return 5
+    }
+    if args.len == 1 && args[0] == "full" {
+        if next() != 5 || link.send(link.PARENT, "reply") != 5 { return 6 }
+        return if link.send(link.PARENT, "again") == link.AGAIN { 0 } else { 7 }
+    }
+    if args.len != 0 { return 8 }
+    var tile = zeroed([link.LIMIT]u8)
+    for row in 0..3 {
+        let n = next()
+        if n <= 0 || n > tile.len || n % 4 != 0 { return 11 }
+        if link.receive(link.PARENT, tile[..n]) != n { return 12 }
+        // Invert RGB, preserving alpha.
+        for i in 0..n {
+            if i % 4 != 3 { tile[i] = tile[i] ^ 255 }
+        }
+        if link.send(link.PARENT, tile[..n]) != n { return 13 }
+    }
+    0
+}

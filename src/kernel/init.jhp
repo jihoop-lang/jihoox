@@ -196,6 +196,9 @@ fn init(k: *Kernel, ps2: bool) -> never {
         if run(k, program_args("/examples/processes.jhp")) != 0 {
             panic(log, "Guest child process check failed")
         }
+        if run(k, ["/bin/jihoop", "run", "--offline", "/examples/link.jhp", "--", "verify"]) != 0 {
+            panic(log, "Guest child link check failed")
+        }
         if run(k, ["/bin/jihoop", "run", "--offline", "-e", "fn main() -> i64 { asm { ud2 } }"]) != 134 {
             panic(log, "Expected a user invalid opcode exception")
         }

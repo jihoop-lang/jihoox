@@ -1,0 +1,97 @@
+// Transfer a 256 by 129 RGBA image as two full packets and one row.
+// Run :run /examples/link.jhp inside Jihoox. Add -- verify to exercise
+// sibling isolation, backpressure and image replacement as well.
+import jihoox.link
+import libjihoop.jihoox as jx
+import libjihoop.platform { os_unlink }
+import std.arena { release }
+import std.process as process
+import std.string { to_c }
+import std.task as task
+import std.time as time
+
+const WORKER: str = "/examples/link_worker.jhp"
+
+fn build(ctx: *task.Context, services: str) -> str {
+    let pid = syscall(jx.NR_GETPID)
+    let path = format(ctx.mem, f"/tmp/link-{pid}-{services}")
+    task.run(ctx, ["jihoop", "build", "--offline", "-O3", "--services", services, WORKER, "-o", path])
+    path
+}
+
+fn start(ctx: *task.Context, child: *process.Child, words: []str) -> bool {
+    var cmd = task.command(ctx, words)
+    process.start(ctx.mem, &cmd, child) == 0
+}
+
+fn done(child: *process.Child) -> bool {
+    let pid = child.pid
+    var status = zeroed(process.Exit)
+    if process.wait(child, 5000, &status) != 1 { return false }
+    if status.signal != 0 || status.code != 0 {
+        println("Worker exit", status.code, "signal", status.signal)
+        return false
+    }
+    link.pending(pid) == link.GONE && link.send(pid, "stale") == link.GONE
+}
+
+// The parent can service other children or draw while awaiting a tile.
+fn ready(pid: i64, n: i64) -> bool {
+    let until = time.millis() + 5000
+    var size = link.pending(pid)
+    while size == link.AGAIN {
+        if time.millis() >= until || time.sleep_ms(1) != 0 { return false }
+        size = link.pending(pid)
+    }
+    size == n
+}
+
+fn transfer(pid: i64) -> bool {
+    var tile = zeroed([link.LIMIT]u8)
+    var offset = 0
+    for n in [link.LIMIT, link.LIMIT, 256 * 4] {
+        if n <= 0 || n > tile.len { return false }
+        for i in 0..n { tile[i] = ((offset + i) * 17 + 9) as u8 }
+        if link.send(pid, tile[..n]) != n || !ready(pid, n) { return false }
+        // The last reply can arrive with the worker's exit. Read before wait.
+        if link.receive(pid, tile[..1]) != link.SIZE || link.receive(pid, tile[..]) != n { return false }
+        for i in 0..n {
+            let old = ((offset + i) * 17 + 9) as u8
+            let expected = if i % 4 == 3 { old } else { old ^ 255 }
+            if tile[i] != expected { return false }
+        }
+        offset += n
+    }
+    offset == 256 * 129 * 4
+}
+
+fn verify(ctx: *task.Context, worker: str, relay: str, sibling: i64) -> bool {
+    var child = zeroed(process.Child)
+    let pid = format(ctx.mem, f"{sibling}")
+    if !start(ctx, &child, [worker, "probe", pid]) || !done(&child) { return false }
+    // Leave both packets unread. The child checks that a second reply
+    // cannot overwrite the first. Waiting must reclaim both slots.
+    if !start(ctx, &child, [worker, "full"]) ||
+        link.send(child.pid, "hello") != 5 || !done(&child) { return false }
+    // The next image checks that the same PID starts with a fresh link.
+    start(ctx, &child, [relay, "replace", worker]) &&
+        link.send(child.pid, "hello") == 5 && done(&child)
+}
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let ctx = task.context(argc, argv)
+    defer release(ctx.mem)
+    let worker = build(ctx, "tasks")
+    defer os_unlink(to_c(ctx.mem, worker))
+    var child = zeroed(process.Child)
+    if ctx.args.len == 1 && ctx.args[0] == "verify" {
+        task.run(ctx, ["jihoop", "run", "--offline", "--services", "none", WORKER])
+        let relay = build(ctx, "files,tasks")
+        defer os_unlink(to_c(ctx.mem, relay))
+        if !start(ctx, &child, [worker]) || !verify(ctx, worker, relay, child.pid) { return 1 }
+        println("Checked child grants, sibling isolation, full slots and replacement")
+    } else if !start(ctx, &child, [worker]) { return 2 }
+    if !transfer(child.pid) || !done(&child) { return 3 }
+    println("Checked 132096 RGBA bytes in three packets")
+    0
+}

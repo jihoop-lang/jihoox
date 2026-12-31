@@ -31,6 +31,8 @@ fn boot(ctx: *Context, memory: str, extra: []str, graphics: bool, cpus: i64) {
         "Shared pages remapped across 16 generations",
         "Guest target x86_64-jihoox", "Name> Welcome to Jihoox, Jihoop user",
         "Captured exit 42", "Child timeout recovered",
+        "Checked child grants, sibling isolation, full slots and replacement",
+        "Checked 132096 RGBA bytes in three packets",
         "Exception 6 RIP ", "\n83\n[ok] Recovered from user exception",
         format(ctx.mem, f"Identical kernel image   {size} bytes")] {
         if !contains(text, line) { fail(format(ctx.mem, f"Missing '{line}' in guest output\n{text}")) }
