@@ -52,3 +52,8 @@ pub fn resize(pid: i64, columns: i64, rows: i64) -> i64 {
 
 // Return 1 for raw input, 0 for cooked input or a negative error.
 pub fn mode(pid: i64) -> i64 { syscall(abi.NR_IO, abi.MODE, pid, 0, 0) }
+
+// A cooked mode between commands need not mean a line editor is wanted.
+// Returns 1 only while a process in this session is blocked on a console
+// read. Polling for activity is not a read. This is an advisory snapshot.
+pub fn waiting(pid: i64) -> i64 { syscall(abi.NR_IO, abi.WAITING, pid, 0, 0) }

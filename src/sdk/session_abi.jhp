@@ -7,6 +7,7 @@ pub const WRITE = 2
 pub const RESIZE = 3
 pub const FINISH = 4
 pub const MODE = 5
+pub const WAITING = 6
 pub const AGAIN = -11
 pub const LIMIT = 4096
 pub struct View { address: i64, len: i64 }

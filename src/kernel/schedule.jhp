@@ -7,7 +7,7 @@ pub const INPUT: i64 = 1
 pub const FIRST: i64 = 2
 pub const COUNT: i64 = 34
 
-pub type State = Empty | Ready | Reading | Sleeping | Futex | Child | Polling | PollingInput | Workspace
+pub type State = Empty | Ready | Reading | Sleeping | Futex | Child | Polling | PollingInput | SessionRead | Workspace
 pub type Resume = Complete | Retry | FutexTimeout
 
 pub struct Task {
@@ -90,7 +90,8 @@ pub fn block(t: *Task, state: State, key: i64, deadline: i64) {
     t.state = state
     t.key = key
     t.deadline = deadline
-    t.resume = if state == Child || state == Reading || state == Polling || state == PollingInput || state == Workspace {
+    t.resume = if state == Child || state == Reading || state == Polling || state == PollingInput ||
+        state == SessionRead || state == Workspace {
         Retry
     } else { Complete }
 }

@@ -60,6 +60,16 @@ fn collect(pid: i64, bytes: [var]u8, n: i64) -> bool {
     offset == n
 }
 
+fn waiting(pid: i64) -> bool {
+    let deadline = time.millis() + 3000
+    while time.millis() < deadline {
+        let result = io.waiting(pid)
+        if result != 0 { return result == 1 }
+        time.sleep_ms(1);
+    }
+    false
+}
+
 fn roundtrip() -> i64 {
     var c = zeroed(process.Child)
     defer stop(&c)
@@ -67,7 +77,7 @@ fn roundtrip() -> i64 {
     if io.start(&c, PATH, ["worker", "", "two words"], 80, 24) != 0 { return 2 }
     let pid = c.pid
     var bytes = zeroed([SIZE]u8)
-    if !collect(pid, bytes[..], 5) || str(bytes[..5]) != "ready" || io.mode(pid) != 1 ||
+    if !collect(pid, bytes[..], 5) || str(bytes[..5]) != "ready" || io.mode(pid) != 1 || io.waiting(pid) != 0 ||
         io.start(&c, PATH, zeroed([]str), 80, 24) != -16 { return 3 }
     if io.resize(pid, 107, 41) != 0 || io.write(pid, "\r\x00한!") != 6 ||
         io.finish(pid) != 0 || io.write(pid, "x") != -32 { return 4 }
@@ -87,7 +97,7 @@ fn roundtrip() -> i64 {
         status.code != 42 || status.signal != 0 || io.mode(pid) != -10 { return 9 }
     // Reuse after wait. Cancellation must release a process blocked in read.
     if io.start(&c, PATH, ["block"], 42, 10) != 0 || io.mode(c.pid) != 0 ||
-        !collect(c.pid, bytes[..], 5) || str(bytes[..5]) != "block" ||
+        !collect(c.pid, bytes[..], 5) || str(bytes[..5]) != "block" || !waiting(c.pid) ||
         process.terminate(&c, true) != 0 || process.wait(&c, 5000, &status) != 1 || status.signal != 9 { return 10 }
     println("Private input, resize, EOF, cancellation and", TOTAL, "output bytes checked")
     0
