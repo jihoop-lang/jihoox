@@ -65,6 +65,28 @@ Two literal bytes at file offset 41 map to `0x00402000`. Three code bytes
 at offset 43 map to `0x00403000`. An entry offset of 2 starts execution at
 `0x00403002`. The final two bytes are debug data.
 
+## Check jobs before launch
+
+At boot, the guest compiles [welcome.jihoop](../root/examples/welcome.jihoop)
+to `/hello`. Its proof checks the arithmetic. Its `IO` effect requests a
+console by default. The build adds files so a job can redirect output.
+
+```text
+:inspect /hello
+:run /hello -- "Ada Lovelace"
+:run /examples/jobs.jihoop
+```
+
+[jobs.jihoop](../root/examples/jobs.jihoop) calls `jxRequiredServices`
+to validate the images, then `captureTask` to collect both streams and
+check the exit code. Its `IO`, `Files`, `Clock` and `Tasks` effects
+request mask 23. It can start `/hello` (3). Trying to start
+`/bin/jihoop` (31) returns `taskError(-13)` because the launcher has
+no thread grant. Jihoox checks the actual image again at launch.
+
+The host test `jihoop test --offline jx/checked` checks these masks.
+`jihoop test --offline -O3 guest/compiler` also executes the jobs in QEMU.
+
 ## Request services
 
 Each bit gates a group of kernel operations. Combine the bits for the

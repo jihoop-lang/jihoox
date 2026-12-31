@@ -1,0 +1,38 @@
+// Inspect the guest images and collect /hello's output without a shell.
+def greeted(result : TaskResult) : Bool =
+    match result {
+        taskExited(code, taskStreams(out, err)) =>
+            code == 42u32 && out == "Hello from Jihoox\n6 * 6 + 6 = 42\n" && err == ""
+        _ => false
+    }
+
+def denied(result : TaskResult) : Bool =
+    match result { taskError(code) => code == -13, _ => false }
+
+def main() : Unit ! {IO, Files, Clock, Tasks} {
+    let hello = jxRequiredServices("/hello")
+    let compiler = jxRequiredServices("/bin/jihoop")
+    if valueOr(hello, 0u32) != 3u32 || valueOr(compiler, 0u32) != 31u32 {
+        eprintln("Unexpected image services")
+        exit(1u8)
+    }
+    let start = monotonicNanos()
+    let result = captureTask("/hello", ["Jihoox"], "", 3000)
+    if !greeted(result) {
+        eprintln("Unexpected output or exit status")
+        exit(2u8)
+    }
+    // The compiler needs threads. This program has no thread grant.
+    let restricted = captureTask("/bin/jihoop", ["--version"], "", 3000)
+    if !denied(restricted) {
+        eprintln("Expected the loader to deny this child")
+        exit(3u8)
+    }
+    let wait = sleepMillis(20)
+    let finish = monotonicNanos()
+    if !wait || valueOr(start, 18446744073709551615u64) >= valueOr(finish, 0u64) {
+        eprintln("No monotonic clock")
+        exit(4u8)
+    }
+    println("Checked child output, clock and service boundary")
+}

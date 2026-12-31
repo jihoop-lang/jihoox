@@ -1,0 +1,11 @@
+// The guest compiler checks this identity before it builds /hello.
+def answer : u64 = 6u64 * 6u64 + 6u64
+pub def answerIs42 : Path(u64, answer, 42u64) by refl
+
+def main() : Unit ! IO {
+    let words = getArgs()
+    let name = valueOr(headList(words), "Jihoox")
+    println("Hello from " ++ name)
+    println("6 * 6 + 6 = " ++ showUInt(answer))
+    exit(answer as u8)
+}

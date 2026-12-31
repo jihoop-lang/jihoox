@@ -40,7 +40,7 @@ fn main() -> i64 {
     if info.error != 0 || info.format != "JX64" || info.entry != "main(args: []str)" { return 4 }
     if use.tasks && !use.threads {
         // Both images need more services than this process has.
-        let files: [2]*u8 = ["/hello", "/legacy"]
+        let files: [2]*u8 = ["/bin/jihoop", "/legacy"]
         for file in files {
             if file == null { return 5 }
             let path = str(file)

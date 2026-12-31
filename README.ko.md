@@ -20,10 +20,10 @@ x86-64 인라인 어셈블리를 포함한 전체 시스템을 Jihoop으로 빌�
 ## 워크스페이스에서 부팅하기
 
 x86-64 Linux 호스트에서 `jihoop`과 `jihoox` 저장소를 같은 디렉터리에
-둡니다. 같은 Jihoop 소스에서 빌드한 컴파일러와 라이브러리를 함께 쓰세요.
-커널은 JX64와 [v0.29.0](https://github.com/jihoop-lang/jihoop/tree/v0.29.0)
-이후에 추가한 x86-64 인라인 어셈블리 명령 `movzx eax, word [rcx]`와
-`mov [rcx], al`을 사용합니다. 워크스페이스 최상위에서 실행하세요.
+둡니다. Jihoop 0.30.0 이상에서 컴파일러와 라이브러리를 함께 빌드하세요.
+커널은 x86-64의 바이트 단위 메모리 명령을 사용합니다. 게스트는 부팅할 때
+[welcome.jihoop](root/examples/welcome.jihoop)을 컴파일하고 JX64의 서비스
+마스크를 확인한 뒤 실행합니다. 워크스페이스 최상위에서 실행하세요.
 
 ```sh
 ./jihoop/bootstrap/stage1
@@ -171,6 +171,8 @@ QEMU의 OVMF 환경에서 테스트합니다. EFI 이미지는 서명하지 않�
 [JX64 로더](docs/ko/jx.md)는 프로그램 시작 시 Jihoop 문자열과 슬라이스를
 전달합니다. [사용자 ABI](docs/ko/kernel.md)는 호환되는 정적 ELF도 지원합니다.
 `:inspect /hello`로 실행 파일 형식과 요청한 서비스를 확인하세요.
+`:run /examples/jobs.jihoop`으로 인사 프로그램의 출력을 수집하고 자식의
+권한이 어떻게 제한되는지 확인할 수 있습니다.
 동시 실행에는 `std.thread`, `std.process`, `std.task`를
 사용하세요. 동적 링크, `fork`, 파이프와 네트워크는 지원하지 않습니다.
 [NVMe 드라이버](docs/ko/nvme.md)는 QEMU의 전용 네임스페이스를 대상으로 합니다.

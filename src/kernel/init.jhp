@@ -33,11 +33,14 @@ fn version(k: *Kernel) -> bool {
 
 fn compile(k: *Kernel) -> bool {
     let log = &k.log
-    write(log, "[run] jihoop build /examples/hello.jhp -o /hello\n")
-    let result = run(k, ["/bin/jihoop", "build", "--offline", "-O3", "/examples/hello.jhp", "-o", "/hello"])
+    // The greeting needs console output and file-backed redirection for capture.
+    write(log, "[run] jihoop build --services console,files /examples/welcome.jihoop -o /hello\n")
+    let result = run(k, ["/bin/jihoop", "build", "--offline", "-O3", "--services", "console,files",
+            "/examples/welcome.jihoop", "-o", "/hello"])
     if result != 0 { return false }
     let hello = describe(fs.file(k.disk, "/hello"))
-    if hello.version != image.VERSION || hello.kind != image.ARGS { return false }
+    if hello.version != image.VERSION || hello.kind != image.ARGS ||
+        hello.services != (jx.CONSOLE | jx.FILES) { return false }
     write(log, "[ok] Compiled inside Jihoox\n")
     write(log, "[run] /hello Jihoox\n")
     if run(k, ["/hello", "Jihoox"]) != 42 { return false }
@@ -59,6 +62,7 @@ fn check_programs(k: *Kernel) -> bool {
     if run(k, [compiler, "run", "--offline", "/examples/arguments.jhp", "--", "two words", "", "42"]) != 0 {
         return false
     }
+    if run(k, [compiler, "run", "--offline", "/examples/jobs.jihoop"]) != 0 { return false }
     if run(k, [compiler, "run", "--offline", "/examples/paths.c"]) != 0 { return false }
     if run(k, [compiler, "build", "--offline", "--target", "x86_64", "-e",
             "fn main() -> i64 { println(\"Static ELF compatibility\"); 42 }", "-o", "/legacy"]) != 0 ||

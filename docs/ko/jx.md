@@ -66,6 +66,28 @@ JX64는 x86-64 Jihoox의 기본 실행 파일 형식입니다. 첫 40바이트�
 3바이트는 `0x00403000`에 배치합니다. 진입점 오프셋이 2이므로
 `0x00403002`에서 실행을 시작합니다. 마지막 2바이트는 디버그 데이터입니다.
 
+## 실행 전에 자식 프로그램 검사하기
+
+게스트는 부팅할 때 [welcome.jihoop](../../root/examples/welcome.jihoop)을
+`/hello`로 컴파일합니다. 산술 결과는 증명으로 확인합니다. `IO` 효과가
+기본으로 요청하는 콘솔 권한에 파일 권한을 더해 출력을 돌릴 수 있게 합니다.
+
+```text
+:inspect /hello
+:run /hello -- "Ada Lovelace"
+:run /examples/jobs.jihoop
+```
+
+[jobs.jihoop](../../root/examples/jobs.jihoop)은 `jxRequiredServices`로
+이미지를 검사한 뒤 `captureTask`로 두 출력과 종료 코드를 확인합니다.
+`IO`, `Files`, `Clock`, `Tasks` 효과를 선언했으므로 마스크는 23입니다.
+`/hello`(3)는 실행할 수 있습니다. `/bin/jihoop`(31)을 시작하려고 하면
+부모에게 스레드 권한이 없어 `taskError(-13)`을 돌려받습니다. Jihoox는
+실행할 때 실제 이미지를 다시 검사합니다.
+
+호스트에서 `jihoop test --offline jx/checked`로 이 마스크를 확인하세요.
+`jihoop test --offline -O3 guest/compiler`는 QEMU에서 작업도 실행합니다.
+
 ## 서비스 요청하기
 
 각 비트는 프로그램이 사용할 수 있는 커널 기능을 정합니다. 필요한 서비스의

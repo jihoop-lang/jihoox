@@ -1,5 +1,6 @@
 import std.bytes { copy_into }
 import std.testing { expect, expect_equal }
+import std.task { Context, jihoop, read }
 import libjihoop.numbers as linux
 import libjihoop.jihoox as abi
 import libjihoop.jx as jx
@@ -8,6 +9,24 @@ import "../../src/process/compat.jhp" as compat
 import "../../src/process/inspect.jhp" { describe }
 import "../../src/process/services.jhp" as services
 import "../../src/process/stack.jhp" as stack
+
+// Inspect the very programs built at boot, including the child launcher.
+// No emulator is needed to detect a widened or missing grant.
+pub fn test_checked(ctx: *Context) {
+    let file = format(ctx.mem, f"{ctx.tmp}/program")
+    let source = "root/examples/welcome.jihoop"
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", source, "-o", file])
+    let direct = describe(read(ctx, file))
+    expect_equal(direct.kind, jx.ARGS)
+    expect_equal(direct.services, abi.CONSOLE)
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "--services", "console,files",
+            source, "-o", file])
+    expect_equal(describe(read(ctx, file)).services, abi.CONSOLE | abi.FILES)
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "root/examples/jobs.jihoop", "-o", file])
+    let parent = describe(read(ctx, file))
+    expect_equal(parent.kind, jx.ARGS)
+    expect_equal(parent.services, abi.CONSOLE | abi.FILES | abi.CLOCK | abi.TASKS)
+}
 
 // Hand-encode v1 so the test does not depend on the writer or its types.
 fn fixture() -> [48]u8 {

@@ -48,14 +48,13 @@ fn put(dst: *u8, vector: *i64, views: *str, start: i64, words: []str) -> i64 {
 // Include the program in argc. Every word still needs a trailing zero
 // in the returned byte budget, even an empty argument.
 pub fn native_room(argc: i64, envc: i64) -> i64 {
-    if argc < 1 || argc > MAX_WORDS || envc < 0 || envc > MAX_WORDS { return -1 }
-    PAGE - size_of(jx.Launch) - (argc - 1 + envc) * size_of(str)
+    jx.launch_room(argc, envc)
 }
 
 // JXLA embeds the program name in the record and places argument and
 // environment descriptors after it. A native entry takes args directly.
 pub fn native(page: [var]u8, argv: []str, env: []str, services: i64) -> i64 {
-    if (services & jx.SERVICES) != services { return 0 }
+    if PAGE != jx.LAUNCH_BYTES || (services & jx.SERVICES) != services { return 0 }
     let header = PAGE - native_room(argv.len, env.len)
     let start = placement(page, argv, env, header)
     if start < 0 || argv.len < 1 { return 0 }

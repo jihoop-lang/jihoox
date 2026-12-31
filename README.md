@@ -20,10 +20,10 @@ inline x86-64 assembly.
 ## Boot from the workspace
 
 Use an x86-64 Linux host with adjacent `jihoop` and `jihoox` checkouts.
-Build the compiler and library from the matching Jihoop checkout. The
-kernel uses JX64 and narrow x86-64 memory operations such as
-`movzx eax, word [rcx]` and `mov [rcx], al`, added after
-[v0.29.0](https://github.com/jihoop-lang/jihoop/tree/v0.29.0).
+Build the compiler and library together from Jihoop 0.30.0 or newer.
+The kernel uses narrow x86-64 memory operations. The guest compiles
+[welcome.jihoop](root/examples/welcome.jihoop) at boot and checks the
+JX64 service mask before running it.
 From the workspace root, run
 
 ```sh
@@ -171,7 +171,8 @@ background jobs and up to 16 KiB of detached output per job.
 The [JX64 loader](docs/jx.md) starts a program with Jihoop strings and
 slices. The [user ABI](docs/kernel.md) also accepts compatible static ELF
 programs. Use `:inspect /hello` to see the image format and requested
-services. Use `std.thread`, `std.process` and
+services. Run `:run /examples/jobs.jihoop` to capture the greeting and
+see how Jihoox enforces the parent grant. Use `std.thread`, `std.process` and
 `std.task` for concurrency. Dynamic linking, `fork`, pipes and networking
 are unavailable. The [NVMe driver](docs/nvme.md) targets a dedicated QEMU
 namespace. Hardware boots use RAM for guest files. Use trusted guest
