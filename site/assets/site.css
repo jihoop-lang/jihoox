@@ -45,7 +45,7 @@ svg {
 }
 .skip:focus { position: absolute; top: 1rem; left: 1rem; padding: .75rem; background: #081323 }
 .wrap { width: min(84%, 1160px); margin: auto }
-nav, nav a, .actions, .actions a, .views, label, .bar, button:not([hidden]), footer .wrap {
+nav, nav a, .actions, .actions a, .views, .methods, label, .bar, button:not([hidden]), footer .wrap {
   display: flex; align-items: center;
 }
 nav a, .actions a, label, button, .bar { gap: .55em }
@@ -112,14 +112,17 @@ pre { white-space: pre-wrap; font-size: 1rem; line-height: 1.75 }
 .guide svg, footer svg { width: 1em; height: 1em }
 
 /* Use native radio controls for mouse, touch and arrow-key navigation. */
-.views { gap: 28px; margin: 18px 0 22px; border-bottom: 1px solid var(--line) }
+.views { gap: clamp(12px, 1.6vw, 24px); flex-wrap: wrap; margin: 18px 0 22px; border-bottom: 1px solid var(--line) }
 label {
   cursor: pointer; min-height: 46px; padding-inline: 3px; margin-bottom: -1px;
   font-weight: 700; color: var(--muted); border-bottom: 3px solid transparent;
 }
 label:has(:checked) { color: var(--mint); border-color: currentColor }
-#workspace:has([value=prompt]:checked) .editor,
-#workspace:has([value=editor]:checked) .prompt { display: none }
+#workspace:has([name=view]:checked:not([value=prompt])) .prompt,
+#workspace:has([name=view]:checked:not([value=desktop])) .desktop,
+#workspace:has([name=view]:checked:not([value=editor])) .editor,
+#boot:has([value=disk]:checked) .source,
+#boot:has([value=source]:checked) .disk { display: none }
 #workspace pre {
   color: #9ed1ff;
   padding-left: 16px;
@@ -127,7 +130,7 @@ label:has(:checked) { color: var(--mint); border-color: currentColor }
   margin-block: 18px;
 }
 #workspace .keys { line-height: 2 }
-kbd { display: inline-block; width: 4.5em; color: #9ed1ff }
+kbd { display: inline-block; width: 4.8em; color: #9ed1ff }
 .capture, .commands { border: 1px solid #364c68; border-radius: 12px; background: #0a121f }
 .capture { position: relative; overflow: hidden; cursor: zoom-in; box-shadow: 0 12px 38px #02081366 }
 .capture:hover { border-color: var(--mint) }
@@ -139,18 +142,24 @@ kbd { display: inline-block; width: 4.5em; color: #9ed1ff }
 #boot p { margin-top: 16px }
 .commands { background: #070f1d }
 .bar {
-  min-height: 54px; padding: 8px 18px;
+  min-height: 54px; padding: 8px 18px; flex-wrap: wrap;
   background: #15283e; border-radius: 11px 11px 0 0; border-bottom: 1px solid var(--line);
   color: #cee0f3; font-weight: 700;
 }
-.bar > svg { color: var(--mint) }
+.methods { gap: 18px; flex-wrap: wrap }
+.methods label { min-height: 38px; font-size: .94rem }
+.downloads { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-top: 18px }
+.downloads a { display: inline-flex; gap: 6px; align-items: center; min-height: 38px; font-size: .94rem; color: #a5d7ff }
+.downloads a:first-child { border: 1px solid #416384; padding: 0 12px; border-radius: 6px; color: var(--mint); font-weight: 700 }
+.downloads a:hover { color: white; text-decoration: underline; text-underline-offset: 4px }
+#boot p code { display: block; font-size: .94rem; color: #9ed1ff; margin-top: 8px }
 button {
   cursor: pointer; margin-left: auto; justify-content: center; min-width: 6em;
   background: transparent; color: inherit; font: inherit; font-size: .9rem;
   border: 1px solid #475d76; padding: 7px 10px; border-radius: 5px;
 }
 button:hover { border-color: currentColor }
-.commands pre { padding: 22px; color: #d3e5f8; white-space: pre; overflow-x: auto }
+.commands pre { padding: 22px; color: #d3e5f8; white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: auto }
 .commands pre:focus-visible { outline-offset: -3px }
 #boot [role=status] { font-size: .93rem; color: var(--mint); margin: 0 }
 #boot [role=status]:not(:empty) { padding: 0 22px 20px }
@@ -161,6 +170,7 @@ footer a:first-child { display: flex; align-items: center; gap: 6px; font-weight
   .wrap { width: 90% }
   .hero { background-position: 59% center }
   .hero p { max-width: 44vw; font-size: 1.15rem }
+  .views { gap: 14px; font-size: .95rem }
   .section { gap: 4vw; grid-template-columns: minmax(0, 4fr) minmax(0, 5.5fr) }
   .actions a { font-size: 1rem; padding-inline: 16px }
   .commands pre { font-size: .9rem; padding: 18px }
@@ -202,10 +212,22 @@ footer a:first-child { display: flex; align-items: center; gap: 6px; font-weight
   nav { gap: 14px }
   .locale svg { display: none }
   .actions a { padding-inline: 11px }
-  .views { margin-block: 12px 18px }
+  .views { margin-block: 12px 18px; gap: 12px }
+  .views label { gap: 6px }
+  .methods { gap: 9px }
+  .methods label { font-size: .88rem; padding-inline: 1px }
+  .bar { padding: 7px 11px }
+  .bar button { min-width: 4em; padding-inline: 8px }
+  .downloads { gap: 4px 12px }
   .capture svg { width: 16px; height: 16px; right: 6px; bottom: 6px }
   .commands pre, pre { font-size: .87rem }
   .commands pre { padding: 15px 12px }
+}
+@media (max-width: 390px) {
+  .views label svg, .bar button svg { display: none }
+  .views { gap: 18px }
+  .methods { gap: 8px }
+  .bar button { font-size: .85rem; min-width: 3.25em }
 }
 @media (max-width: 370px) {
   nav a[href="#workspace"] { display: none }
