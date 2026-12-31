@@ -1,0 +1,46 @@
+// Native Jihoox graphics. Only the attached foreground process can own
+// the display. The console service covers drawing and untimed input.
+import "gfx_types.jhp" as abi
+pub import "gfx_types.jhp" { Display, Event, KEY, POINTER, CTRL, SHIFT,
+    BUTTON_LEFT, BUTTON_RIGHT, BUTTON_MIDDLE, BACKSPACE, TAB, ENTER, ESCAPE,
+    LEFT, RIGHT, UP, DOWN, HOME, END, DELETE, PAGE_UP, PAGE_DOWN }
+
+// On success the dimensions are in physical pixels. No device address
+// is mapped into the application. A headless session returns -19.
+pub fn open(display: *Display) -> i64 {
+    syscall(abi.NR, abi.OPEN, display, 0)
+}
+
+pub fn close() -> i64 {
+    syscall(abi.NR, abi.CLOSE, 0, 0)
+}
+
+// Suitable for defer after a successful open.
+pub fn release() { close(); }
+
+// Present a tightly packed frame at the top left. Each word is
+// 0x00RRGGBB. The top byte is ignored. No pixels are retained by the
+// kernel after the call returns, so the application can reuse its buffer.
+pub fn present(pixels: []u32, width: i64, height: i64) -> i64 {
+    blit(pixels, width, 0, 0, width, height)
+}
+
+// Copy a rectangle from a full frame at matching source and destination
+// coordinates. Stride is the distance between rows in pixels.
+pub fn damage(pixels: []u32, stride: i64, x: i64, y: i64, width: i64, height: i64) -> i64 {
+    var upload = abi.Upload { pixels, area: abi.Region { stride, x, y, width, height } }
+    syscall(abi.NR, abi.DAMAGE, &upload, 0)
+}
+
+// Copy a tile starting at pixels[0] to (x, y). The kernel clips to the
+// display, skipping the corresponding columns and rows in the source.
+pub fn blit(pixels: []u32, stride: i64, x: i64, y: i64, width: i64, height: i64) -> i64 {
+    var upload = abi.Upload { pixels, area: abi.Region { stride, x, y, width, height } }
+    syscall(abi.NR, abi.BLIT, &upload, 0)
+}
+
+// Return 1 for an event, 0 on timeout or a negative error. Use 0 to poll,
+// -1 to wait indefinitely or a positive timeout with the clock service.
+pub fn next(event: *Event, timeout_ms: i64) -> i64 {
+    syscall(abi.NR, abi.NEXT, event, timeout_ms)
+}

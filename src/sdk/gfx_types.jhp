@@ -1,0 +1,44 @@
+// The kernel and applications share only these numbers and value records.
+// All service calls use NR, operation, record and timeout.
+pub const NR: i64 = 0x4a580054
+pub const OPEN: i64 = 1
+pub const CLOSE: i64 = 2
+pub const BLIT: i64 = 3
+pub const DAMAGE: i64 = 4
+pub const NEXT: i64 = 5
+
+pub struct Display { width: i64, height: i64 }
+pub struct Region { stride: i64, x: i64, y: i64, width: i64, height: i64 }
+
+// A borrowed slice is represented by address and word count. The kernel
+// copies this descriptor and checks the integers before reading pixels.
+pub struct Upload { pixels: []u32, area: Region }
+
+pub const KEY: i64 = 1
+pub const POINTER: i64 = 2
+pub const CTRL: i64 = 1
+pub const SHIFT: i64 = 2
+pub const BUTTON_LEFT: i64 = 1
+pub const BUTTON_RIGHT: i64 = 2
+pub const BUTTON_MIDDLE: i64 = 4
+
+pub const BACKSPACE: i64 = 8
+pub const TAB: i64 = 9
+pub const ENTER: i64 = 13
+pub const ESCAPE: i64 = 27
+// Navigation keys lie outside the Unicode scalar range.
+pub const LEFT: i64 = 0x110000
+pub const RIGHT: i64 = 0x110001
+pub const UP: i64 = 0x110002
+pub const DOWN: i64 = 0x110003
+pub const HOME: i64 = 0x110004
+pub const END: i64 = 0x110005
+pub const DELETE: i64 = 0x110006
+pub const PAGE_UP: i64 = 0x110007
+pub const PAGE_DOWN: i64 = 0x110008
+
+pub struct Event {
+    kind: i64
+    key: i64, text: i64, mods: i64
+    x: i64, y: i64, buttons: i64, wheel: i64
+}
