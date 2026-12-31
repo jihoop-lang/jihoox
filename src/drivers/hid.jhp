@@ -112,9 +112,9 @@ pub fn report(state: *State, queue: *keys.Keys, data: []u8) {
         }
         let index = usage as i64 - 4
         if index >= 0 && index < plain.len {
-            keys.press(queue, plain[index], shift, control)
-        } else if usage >= 0x4a && usage <= 0x52 { keys.push(queue, nav[usage as i64 - 0x4a]) }
-        else if usage == 0x58 { keys.push(queue, 10) } // Keypad Enter
+            keys.chord(queue, plain[index], shift, control, (data[0] & 0x44) != 0)
+        } else if usage >= 0x4a && usage <= 0x52 { keys.press(queue, nav[usage as i64 - 0x4a], shift, control) }
+        else if usage == 0x58 { keys.press(queue, 10, shift, control) } // Keypad Enter
         else if usage == 0x64 { keys.press(queue, '\\', shift, control) }
     }
     copy_into(state.held[..], codes);

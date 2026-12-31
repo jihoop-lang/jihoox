@@ -30,7 +30,7 @@ pub fn release(s: *Session, d: Display, pid: i64) {
     if pid < 2 || s.owner != pid { return }
     if s.alternate { d.write(d.context, "\x1b[?1049l") }
     if s.input != null {
-        mouse.close(&s.input.pointer)
+        keys.release(s.input)
         fb.end_pixels(d.console)
     } else { fb.resume(d.console) }
     fb.title(d.console, "Workspace", d.status)
@@ -106,7 +106,6 @@ pub fn call(s: *Session, d: Display, pid: i64, m: Memory, op: i64, a: i64, b: i6
     0
 }
 
-
 pub fn graphical(s: *Session) -> bool { s.input != null }
 
 pub fn pending(q: *keys.Keys) -> bool { keys.pending(q) || mouse.pending(&q.pointer) }
@@ -118,6 +117,7 @@ fn keyboard(q: *keys.Keys, out: *gfx.Event) -> i64 {
     if ch == 0 { return 0 }
     var event = zeroed(gfx.Event)
     event.kind = gfx.KEY
+    event.mods = keys.modifiers(q)
     if ch == keys.TEXT {
         event.text = utf8.decode_slice(keys.text(q)).code
         event.key = event.text
@@ -132,7 +132,7 @@ fn keyboard(q: *keys.Keys, out: *gfx.Event) -> i64 {
         event.mods = gfx.CTRL
     } else {
         event.key = ch as i64
-        if ch >= 32 && ch < 127 { event.text = event.key }
+        if ch >= 32 && ch < 127 && (event.mods & gfx.CTRL) == 0 { event.text = event.key }
     }
     *out = event
     1
@@ -153,7 +153,7 @@ pub fn graphics(s: *Session, d: Display, pid: i64, m: Memory, op: i64, address: 
         if !fb.begin_pixels(c) { return -16 }
         s.owner = pid
         s.input = q
-        mouse.open(&q.pointer, surface.width as i64, surface.height as i64)
+        keys.acquire(q, surface.width as i64, surface.height as i64)
         *(address as *gfx.Display) = gfx.Display { width: surface.width as i64, height: surface.height as i64 }
         return 0
     }

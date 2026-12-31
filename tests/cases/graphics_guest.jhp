@@ -76,6 +76,11 @@ fn session(ctx: *Context, vm: *VM, headless: bool) -> bool {
             !pixels(ctx, vm, "frame.ppm", sample, true) ||
             !step(ctx, vm, "\r", "Graphics exit\njihoox> ") ||
             !pixels(ctx, vm, "exit.ppm", sample, false) ||
+            !step(ctx, vm, ":run /probe -- keys\r", "Awaiting Unicode") ||
+            !step(ctx, vm, "é한🪐\x1b[1;2D", "Awaiting chord") ||
+            !step(ctx, vm, "\x01csendkey ctrl-h 20\n\x01c", "Keyboard complete\njihoox> ") ||
+            !step(ctx, vm, ":run /probe -- abort\r", "Ignoring input") ||
+            !step(ctx, vm, "\x01csendkey ctrl-alt-esc 20\n\x01c", "Exit status 130\njihoox> ") ||
             !step(ctx, vm, ":run /probe -- pointer\r", "Awaiting pointer") ||
             !step(ctx, vm, "\x01cmouse_move 30 -14\nmouse_button 1\nmouse_button 0\nmouse_move 0 0 1\n\x01c",
                 "Click and scroll\njihoox> ") ||

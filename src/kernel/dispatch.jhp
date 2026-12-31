@@ -52,7 +52,10 @@ fn wake_graphics(k: *Kernel) {
 fn handle_keys(k: *Kernel) {
     // Graphics applications receive Esc and control chords directly.
     if screen.graphical(&k.screen) {
-        if screen.pending(&k.input) { wake_graphics(k) }
+        if keys.abort_requested(&k.input) {
+            let owner = find_pid(k, k.screen.owner)
+            if owner != null { stop_process(owner, 130, 2); collect(k) }
+        } else if screen.pending(&k.input) { wake_graphics(k) }
         return
     }
     if !keys.pending(&k.input) { return }

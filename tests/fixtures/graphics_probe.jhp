@@ -23,6 +23,21 @@ fn main(argc: i64, argv: **u8) -> i64 {
     if syscall(abi.NR, abi.BLIT, 0, 0) != -14 || syscall(abi.NR, abi.NEXT, 0, 0) != -14 { return 4 }
     var tile = [0xff123456u32, 0xff6789abu32, 0xffedcba9u32, 0xff987654u32]
     if gfx.blit(tile[..3], 2, 0, 0, 2, 2) != -22 || gfx.present(tile[..], 2, 2) != 0 { return 5 }
+    if mode == "abort" {
+        println("Ignoring input")
+        while true { syscall(jx.NR_GETPID); }
+    }
+    if mode == "keys" {
+        println("Awaiting Unicode")
+        for scalar in [0xe9, 0xd55c, 0x1fa90] {
+            if gfx.next(&event, 3000) != 1 || event.kind != gfx.KEY || event.text != scalar { return 10 }
+        }
+        if gfx.next(&event, 3000) != 1 || event.key != gfx.LEFT || event.mods != gfx.SHIFT { return 11 }
+        println("Awaiting chord")
+        if gfx.next(&event, 3000) != 1 || event.key != 'h' as i64 || event.mods != gfx.CTRL || event.text != 0 { return 12 }
+        println("Keyboard complete")
+        return 0
+    }
     if mode == "pointer" {
         println("Awaiting pointer")
         var held = false

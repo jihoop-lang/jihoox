@@ -230,3 +230,42 @@ pub fn test_wheel() {
     mouse.close(&p)
     expect(!mouse.pending(&p))
 }
+
+// The byte value of é is in the same range as the private key codes.
+// Keep every scalar, including supplementary planes, separate from keys.
+pub fn test_unicode() {
+    var q = zeroed(keys.Keys)
+    keys.acquire(&q, 100, 100)
+    for byte in "é\xc0\x80한€\xed\xa0\x80🪐\xf4\x90\x80\x80\xf0\x90z" { keys.serial(&q, byte) }
+    for scalar in ["é", "한", "€", "🪐"] {
+        expect_equal(keys.pop(&q), keys.TEXT)
+        expect_equal(keys.text(&q), scalar)
+    }
+    expect_equal(keys.pop(&q), 'z')
+    expect(!keys.pending(&q))
+    keys.release(&q)
+    for byte in "é한€🪐" { keys.serial(&q, byte) }
+    expect_equal(keys.pop(&q), keys.TEXT)
+    expect_equal(keys.text(&q), "한")
+    expect(!keys.pending(&q))
+}
+
+pub fn test_modifiers() {
+    var q = zeroed(keys.Keys)
+    keys.acquire(&q, 100, 100)
+    for byte in "\x1b[1;2D\x1b[5;5~\x1b[1;6C\x1b[Z\x1b[1;27A" { keys.serial(&q, byte) }
+    for code in [42, 0xe0, 72, 0xaa, 29, 35, 0x9d] { keys.scan(&q, code as u8) }
+    let codes = [keys.LEFT, keys.PAGE_UP, keys.RIGHT, 9, keys.UP, 'h']
+    let flags = [gfx.SHIFT, gfx.CTRL, gfx.CTRL | gfx.SHIFT, gfx.SHIFT, gfx.SHIFT, gfx.CTRL]
+    for i, code in codes {
+        expect_equal(keys.pop(&q), code)
+        expect_equal(keys.modifiers(&q), flags[i])
+    }
+    expect(!keys.pending(&q))
+    for code in [29, 56, 1] { keys.scan(&q, code as u8) }
+    expect(keys.abort_requested(&q))
+    keys.release(&q)
+    expect(!keys.abort_requested(&q))
+    keys.scan(&q, 31)
+    expect_equal(keys.pop(&q), 's')
+}
