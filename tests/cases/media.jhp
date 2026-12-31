@@ -159,6 +159,7 @@ pub fn test_system_cache(ctx: *Context) {
     mkdir(ctx, "out")
     mkdir(ctx, "inputs/src/client")
     mkdir(ctx, "inputs/lib")
+    expect(!pack.install_sdk(ctx, "inputs/src", "inputs/lib"))
     set_env(ctx, "JIHOOX_NO_CACHE", "")
     set_env(ctx, "JIHOOX_COMPILER", "")
     write(ctx, "inputs/src/main.jhp", `import "../lib/value.jhp" { status }
@@ -261,6 +262,74 @@ fn volume(ctx: *Context, dir: str, efi: str, mode: str) -> []Entry {
     vec.view(v.files)
 }
 
+// Cross-compile a user program with nested modules and a checked helper.
+pub fn test_sdk(ctx: *Context) {
+    fixture(ctx)
+    set_env(ctx, "JIHOOX_LIB", "")
+    set_env(ctx, "JIHOOX_COMPILER", "not needed for cross builds")
+    mkdir(ctx, "src/sdk/nested")
+    write(ctx, "src/sdk/nested/one.jihoop", "pub def one() : u64 = 1u64")
+    write(ctx, "src/sdk/nested/value.jhp", `import "../version.jhp" { ABI }
+import "one.jihoop" { one }
+pub fn answer() -> i64 = 40 + ABI + one() as i64`)
+    expect_equal(os_symlink("../../project.jhp", "src/sdk/link-to-host"), 0)
+    jihoop(ctx, ["build", "sdk", "--offline"])
+    let source = files(ctx, "src/sdk")
+    let installed = files(ctx, "out/sdk/lib/jihoox")
+    if installed.len != source.len { return expect(false) }
+    for i, file in source {
+        expect_equal(installed[i], replace(ctx.mem, file, "src/sdk/", "out/sdk/lib/jihoox/"))
+        expect_equal(read(ctx, installed[i]), read(ctx, file))
+    }
+    write(ctx, "user.jhp", `import jihoox.nested.value as value
+import libjihoop.jihoox as jx
+import std.text { contains }
+fn main() -> i64 {
+    if !contains("Jihoox", "hoo") || jx.CONSOLE == 0 { return 1 }
+    value.answer()
+}`)
+    set_env(ctx, "JIHOOP_LIB", "out/sdk/lib")
+    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "user.jhp", "-o", "user"])
+    expect_image("user", "jihoox")
+    expect_command(ctx, [ctx.compiler, "run", "--offline", "user.jhp"], 42, AnyOutput, AnyOutput)
+}
+
+// Reuse an identical SDK in a guest override. Reject conflicts atomically.
+pub fn test_sdk_collision(ctx: *Context) {
+    fixture(ctx)
+    set_env(ctx, "JIHOOX_LIB", "")
+    jihoop(ctx, ["build", "sdk", "--offline"])
+    pack.snapshot(ctx, "out/sdk/lib", "guest lib")
+    write(ctx, "guest lib/marker.jhp", "pub const MARKER = 42")
+    set_env(ctx, "JIHOOX_LIB", "guest lib")
+    jihoop(ctx, ["build", "sdk", "--offline"])
+    jihoop(ctx, ["build", "--offline", ctx.opt])
+    let original = read(ctx, "src/sdk/version.jhp")
+    let marker = read(ctx, "out/sdk/lib/marker.jhp")
+    let efi = read(ctx, "out/esp/EFI/BOOT/BOOTX64.EFI")
+    let fs = "out/esp/EFI/BOOT/JIHOOX.FS"
+    let previous = read(ctx, fs)
+    var seen = 0
+    for file in volume(ctx, "out/esp", efi, "interactive") {
+        if file.name == "/lib/marker.jhp" && file.contents == marker { seen |= 1 }
+        if file.name == "/lib/jihoox/version.jhp" && file.contents == original { seen |= 2 }
+        if file.name == "/src/sdk/version.jhp" && file.contents == original { seen |= 4 }
+    }
+    expect_equal(seen, 7)
+    replace_file(ctx, "guest lib/jihoox/version.jhp", "pub const ABI = 99")
+    expect_command(ctx, [ctx.compiler, "build", "--offline", ctx.opt],
+        1, AnyOutput, includes("Jihoox SDK conflicts"))
+    expect(read(ctx, fs) == previous)
+    expect(read(ctx, "out/esp/EFI/BOOT/BOOTX64.EFI") == efi)
+    let cmd = [ctx.compiler, "build", "sdk", "--offline"]
+    expect_command(ctx, cmd, 1, AnyOutput, includes("Jihoox SDK conflicts"))
+    replace_file(ctx, "guest lib/jihoox/version.jhp", original)
+    write(ctx, "guest lib/jihoox/stale.jhp", "removed")
+    expect_command(ctx, cmd, 1, AnyOutput, includes("Jihoox SDK conflicts"))
+    expect_equal(read(ctx, "out/sdk/lib/jihoox/version.jhp"), original)
+    expect_equal(read(ctx, "out/sdk/lib/marker.jhp"), marker)
+}
+
 // A compiler override omits the checker unless the host provides one.
 // Validate the grant on the bytes actually published in the archive.
 pub fn test_checker_image(ctx: *Context) {
@@ -343,6 +412,7 @@ pub fn test_snapshot(ctx: *Context) {
     fixture(ctx)
     let original = read(ctx, "src/main.jhp")
     let welcome = read(ctx, "root/examples/welcome.jihoop")
+    let sdk = read(ctx, "src/sdk/version.jhp")
     write(ctx, "save.jhp", `import std.task { context, jihoop, replace_file }
 import std.arena { release }
 fn main(argc: i64, argv: **u8) {
@@ -350,6 +420,7 @@ fn main(argc: i64, argv: **u8) {
     defer release(ctx.mem)
     jihoop(ctx, ctx.args)
     replace_file(ctx, "src/main.jhp", "edited after compilation")
+    replace_file(ctx, "src/sdk/version.jhp", "edited after compilation")
     replace_file(ctx, "root/examples/welcome.jihoop", "edited after compilation")
 }`)
     jihoop(ctx, ["build", "--offline", "save.jhp", "-o", "save"])
@@ -362,11 +433,15 @@ fn main(argc: i64, argv: **u8) {
     let efi = read(ctx, "out/check/EFI/BOOT/BOOTX64.EFI")
     var matched = false
     var greeting = false
+    var installed = false
+    var source = false
     for item in volume(ctx, "out/check", efi, "verify") {
         if item.name == "/src/main.jhp" { matched = item.contents == original }
         if item.name == "/examples/welcome.jihoop" { greeting = item.contents == welcome }
+        if item.name == "/src/sdk/version.jhp" { source = item.contents == sdk }
+        if item.name == "/lib/jihoox/version.jhp" { installed = item.contents == sdk }
     }
-    expect(matched && greeting)
+    expect(matched && greeting && source && installed)
 }
 
 // A direct hardware staging request requires a fresh directory immediately below out.
