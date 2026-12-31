@@ -1,0 +1,54 @@
+// A terminal window can run a child with independent input and output.
+// No device name, shell command, display transfer or physical keyboard.
+import libjihoop.jihoox as jx
+import std.process { Child }
+import "session_abi.jhp" as abi
+pub import "session_abi.jhp" { AGAIN, LIMIT }
+
+// A successful start returns 0. Use std.process.terminate to cancel,
+// then std.process.wait to release the child after draining its output.
+pub fn start_with(child: *Child, path: str, args: []str, environment: []str,
+        columns: i64, rows: i64) -> i64 {
+    if child.pid != 0 { return -16 }
+    var words = jx.Arguments { program: path, args, environment }
+    let pid = syscall(abi.NR_START, &words, columns, rows)
+    if pid < 0 { return pid }
+    child.pid = pid
+    child.group = true
+    0
+}
+
+pub fn start(child: *Child, path: str, args: []str, columns: i64, rows: i64) -> i64 {
+    start_with(child, path, args, ["PATH=/bin", "HOME=/", "TMPDIR=/tmp", "LC_ALL=C",
+        "TERM=xterm-256color"], columns, rows)
+}
+
+// Read stdout and stderr in write order. With a nonempty buffer, zero
+// means the child exited and all output was drained. AGAIN means retry.
+pub fn read(pid: i64, dest: [var]u8) -> i64 {
+    if dest.len == 0 { return 0 }
+    let n = if dest.len < LIMIT { dest.len } else { LIMIT }
+    if n <= 0 || n > dest.len { return -22 }
+    var view = dest[..n]
+    syscall(abi.NR_IO, abi.READ, pid, &view, 0)
+}
+
+// Writes may be short. Keep the remaining bytes on AGAIN. Raw input
+// preserves all bytes. Cooked reads translate CR to LF. The parent
+// handles key bindings, line editing, echo and visual presentation.
+pub fn write(pid: i64, bytes: []u8) -> i64 {
+    if bytes.len == 0 { return 0 }
+    let n = if bytes.len < LIMIT { bytes.len } else { LIMIT }
+    if n <= 0 || n > bytes.len { return -22 }
+    var view = bytes[..n]
+    syscall(abi.NR_IO, abi.WRITE, pid, &view, 0)
+}
+
+// Close only the input direction. Previously queued bytes remain readable.
+pub fn finish(pid: i64) -> i64 { syscall(abi.NR_IO, abi.FINISH, pid, 0, 0) }
+pub fn resize(pid: i64, columns: i64, rows: i64) -> i64 {
+    syscall(abi.NR_IO, abi.RESIZE, pid, columns, rows)
+}
+
+// Return 1 for raw input, 0 for cooked input or a negative error.
+pub fn mode(pid: i64) -> i64 { syscall(abi.NR_IO, abi.MODE, pid, 0, 0) }

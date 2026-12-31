@@ -8,6 +8,8 @@ import "../process/inspect.jhp" { describe }
 import "../process/compat.jhp" as compat
 import "../process/link.jhp" as links
 import "../sdk/link_abi.jhp" as link_api
+import "../process/port.jhp" as port
+import "../sdk/session_abi.jhp" as sessions
 import "../sdk/control_abi.jhp" as ctrl
 import "../process/services.jhp" as services
 import "../process/request.jhp" as request
@@ -88,6 +90,8 @@ struct Job {
     output: capture.Output
 }
 
+const PROCESS_SLOTS = 16
+
 struct Kernel {
     info: BootInfo
     pages: phys.Allocator
@@ -112,7 +116,8 @@ struct Kernel {
     polls: i64
     queue: sched.Queue
     frames: [COUNT]*trap.Frame
-    processes: [16]user.Process
+    processes: [PROCESS_SLOTS]user.Process
+    ports: [PROCESS_SLOTS]port.Port
     next_pid: i64
     waiting: i64
     foreground: i64

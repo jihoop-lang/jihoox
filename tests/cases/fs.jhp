@@ -1136,6 +1136,10 @@ pub fn test_poll(ctx: *Context) {
     expect_equal(fs.poll(&g.p, &fds[0].entry, fds.len, true).ready, 3)
     expect_equal(poll_events(fds[0]), POLLIN)
     expect(!fs.poll(&g.p, &fds[1].entry, 3, false).console)
+    let full = fs.poll_streams(&g.p, &fds[0].entry, 2, false, false)
+    expect(full.console)
+    expect_equal(full.ready, 0)
+    expect_equal(poll_events(fds[1]), 0)
 }
 // Redirect one stream atomically and keep the shared cursor alive after close.
 pub fn test_redirect(ctx: *Context) {

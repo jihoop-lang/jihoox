@@ -1,0 +1,114 @@
+import std.testing { expect, expect_equal }
+import libjihoop.jihoox as jx
+import libjihoop.termios as term
+import "../../src/kernel/tty.jhp" as tty
+import "../../src/process/services.jhp" as services
+import "../../src/process/request.jhp" { Memory }
+import "../../src/process/port.jhp" as port
+import "../../src/sdk/session_abi.jhp" as io
+
+struct Host {
+    data: [io.LIMIT]u8
+    descriptor: io.View
+    allowed: i64
+}
+
+fn access(context: *u8, address: i64, n: i64, writing: bool) -> bool {
+    let h = context as *Host
+    if address == &h.descriptor as i64 { return n == size_of(io.View) && !writing }
+    address == &h.data[0] as i64 && n <= h.allowed && n <= h.data.len
+}
+
+fn transfer(p: *port.Port, h: *Host, op: i64, n: i64, exited: bool) -> i64 {
+    let mem = Memory { context: h as *u8, access: access }
+    h.descriptor = io.View { address: &h.data[0] as i64, len: n }
+    port.call(p, mem, exited, op, &h.descriptor as i64, 0)
+}
+
+// Check grants, dimensions and every byte of a caller's buffer, including
+// when the caller asks for more data than is immediately available.
+pub fn test_ranges() {
+    expect_equal(services.required(io.NR_START, false, 0), jx.CONSOLE | jx.FILES | jx.TASKS)
+    expect_equal(services.required(io.NR_IO, false, 0), jx.CONSOLE | jx.TASKS)
+    var p = zeroed(port.Port)
+    port.open(&p, 7, 80, 24)
+    var h = zeroed(Host)
+    let mem = Memory { context: &h as *u8, access: access }
+    expect_equal(port.call(&p, mem, false, io.RESIZE, 96, 38), 0)
+    expect_equal(port.call(&p, mem, false, io.RESIZE, 200, 0), -22)
+    expect_equal(port.call(&p, mem, false, io.RESIZE, 65536, 12), -22)
+    expect_equal(p.columns, 96)
+    expect_equal(p.rows, 38)
+    expect_equal(port.call(&p, mem, false, io.FINISH, 0, 1), -22)
+    expect_equal(port.call(&p, mem, false, io.MODE, 0, 0), 0)
+    expect_equal(port.call(&p, mem, false, 99, 0, 0), -22)
+    expect_equal(port.write(&p, "safe"), 4)
+    h.allowed = 4
+    for op in [io.READ, io.WRITE] {
+        expect_equal(port.call(&p, mem, false, op, 1, 0), -14)
+        expect_equal(transfer(&p, &h, op, io.LIMIT + 1, false), -22)
+        expect_equal(transfer(&p, &h, op, 0, false), -22)
+        expect_equal(transfer(&p, &h, op, 5, false), -14)
+    }
+    expect(!port.readable(&p))
+    expect_equal(transfer(&p, &h, io.READ, 4, true), 4)
+    expect_equal(str(h.data[..4]), "safe")
+    expect_equal(transfer(&p, &h, io.READ, 4, true), 0)
+    expect_equal(transfer(&p, &h, io.WRITE, 4, true), -32)
+}
+
+// A short read, wrap and partial write must preserve stream order.
+pub fn test_pressure() {
+    var p = zeroed(port.Port)
+    port.open(&p, 7, 80, 24)
+    var h = zeroed(Host)
+    h.allowed = io.LIMIT
+    for i in 0..h.data.len { h.data[i] = (i % 251) as u8 }
+    expect_equal(port.write(&p, h.data[..]), io.LIMIT)
+    expect(!port.writable(&p))
+    expect_equal(port.write(&p, "q"), io.AGAIN)
+    expect_equal(transfer(&p, &h, io.READ, 3, false), 3)
+    expect(port.writable(&p))
+    expect_equal(port.write(&p, "xyz!"), 3)
+    expect_equal(transfer(&p, &h, io.READ, io.LIMIT, false), io.LIMIT - 3)
+    for i in 0..h.data.len - 3 { expect_equal(h.data[i], ((i+3) % 251) as u8) }
+    expect_equal(transfer(&p, &h, io.READ, io.LIMIT, false), 3)
+    expect_equal(str(h.data[..3]), "xyz")
+    expect_equal(transfer(&p, &h, io.READ, 3, false), io.AGAIN)
+    expect_equal(transfer(&p, &h, io.WRITE, io.LIMIT, false), io.LIMIT)
+    expect_equal(transfer(&p, &h, io.WRITE, 2, false), io.AGAIN)
+    expect_equal(port.read(&p, h.data[..3]), 3)
+    expect_equal(str(h.data[..3]), "xyz")
+}
+
+// EOF applies after queued input. Only cooked reads translate CR. A
+// reallocated slot must not inherit a mode, trailing data or a closed end.
+pub fn test_lifetime() {
+    var p = zeroed(port.Port)
+    port.open(&p, 7, 80, 24)
+    var h = zeroed(Host)
+    h.allowed = io.LIMIT
+    let mem = Memory { context: &h as *u8, access: access }
+    h.data[0] = 13
+    expect_equal(transfer(&p, &h, io.WRITE, 1, false), 1)
+    expect_equal(port.read(&p, h.data[..]), 1)
+    expect_equal(h.data[0], 10u8)
+    var raw = zeroed(term.Termios)
+    raw.c_cc[term.VMIN] = 1
+    expect_equal(tty.control(&p.mode, term.TCSETS, &raw as *u8, 24, 80), 0)
+    expect_equal(port.call(&p, mem, false, io.MODE, 0, 0), 1)
+    h.data[0] = 13
+    expect_equal(transfer(&p, &h, io.WRITE, 1, false), 1)
+    expect_equal(port.call(&p, mem, false, io.FINISH, 0, 0), 0)
+    expect_equal(transfer(&p, &h, io.WRITE, 1, false), -32)
+    expect_equal(port.read(&p, h.data[..]), 1)
+    expect_equal(h.data[0], 13u8)
+    expect(port.readable(&p))
+    expect_equal(port.read(&p, h.data[..]), 0)
+    expect_equal(port.write(&p, "tail"), 4)
+    port.open(&p, 19, 12, 2)
+    expect_equal(port.call(&p, mem, false, io.MODE, 0, 0), 0)
+    expect_equal(port.read(&p, h.data[..]), io.AGAIN)
+    expect_equal(transfer(&p, &h, io.READ, 4, false), io.AGAIN)
+    expect(!port.readable(&p))
+}

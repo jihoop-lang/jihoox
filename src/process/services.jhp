@@ -4,6 +4,7 @@ import "../sdk/inventory.jhp" as machine
 import "../api/replace.jhp" as replace
 import "../sdk/link_abi.jhp" as link
 import "../sdk/control_abi.jhp" as control
+import "../sdk/session_abi.jhp" as sessions
 import "../api/catalog.jhp" as catalog
 import "../sdk/gfx_types.jhp" as gfx
 import "../api/screen.jhp" as screen
@@ -30,6 +31,8 @@ pub fn required(nr: i64, console: bool, timeout: i64) -> i64 {
     if nr == jx.NR_PARK {
         return if timeout > 0 { jx.THREADS | jx.CLOCK } else { jx.THREADS }
     }
+    if nr == sessions.NR_START { return jx.CONSOLE | jx.FILES | jx.TASKS }
+    if nr == sessions.NR_IO { return jx.CONSOLE | jx.TASKS }
     if nr == jx.NR_SPAWN || nr == jx.NR_REPLACE { return jx.FILES | jx.TASKS }
     if nr == jx.NR_CANCEL || nr == link.NR_LINK { return jx.TASKS }
     if nr == jx.NR_WAIT || nr == link.NR_READY {

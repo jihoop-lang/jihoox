@@ -38,6 +38,7 @@ pub fn step(ctx: *Context, vm: *VM, message: str, reply: str) -> bool {
         let log = vm.log
         if contains(log, "[panic]") || contains(log, "[fail]") { return false }
         if start >= 0 && start <= log.len && contains(log[start..], reply) { return true }
+        if start >= 0 && start <= log.len && contains(log[start..], "\njihoox> ") { return false }
         if start >= 0 && start <= log.len && contains(log[start..], "Exit status ") && !contains(reply, "Exit status ") { return false }
     }
     false

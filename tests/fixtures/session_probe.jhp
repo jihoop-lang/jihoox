@@ -1,0 +1,111 @@
+// One executable acts as the terminal host and, in another address space,
+// its child. Only a private stream may carry these bytes.
+import "../../src/sdk/session.jhp" as io
+import libjihoop.jihoox as jx
+import std.io { write_all, put }
+import std.process
+import std.terminal as tty
+import std.time
+
+const PATH: str = "/bin/session-probe"
+const BLOCKS = 25
+const SIZE = 4103
+const TOTAL = SIZE * BLOCKS
+
+fn sized(cols: i64, rows: i64) -> bool {
+    var size = zeroed(tty.Size)
+    tty.size(1, &size) == 0 && size.cols == cols && size.rows == rows
+}
+
+fn restore(raw: *tty.RawMode) { tty.restore(raw); }
+
+fn worker() -> i64 {
+    if !sized(80, 24) || !tty.is_terminal(0) || tty.wait_input(0, 0) != 0 { return 11 }
+    if io.mode(syscall(jx.NR_GETPPID)) != -10 { return 12 }
+    var raw = zeroed(tty.RawMode)
+    if tty.raw(0, &raw) != 0 { return 13 }
+    defer restore(&raw)
+    put(2, "ready")
+    var input = zeroed([16]u8)
+    if tty.wait_input(0, 5000) <= 0 || !sized(107, 41) ||
+        tty.read_input(0, &input[0], input.len) != 6 ||
+        str(input[..6]) != "\r\x00한!" || tty.read_input(0, &input[0], 1) != 0 { return 14 }
+    var bytes = zeroed([SIZE]u8)
+    for block in 0..BLOCKS {
+        for i in 0..bytes.len { bytes[i] = ((i + block * SIZE) % 251) as u8 }
+        if !write_all(1, &bytes[0], bytes.len) { return 15 }
+    }
+    put(2, "end")
+    42
+}
+
+fn stop(c: *process.Child) {
+    if c.pid <= 0 { return }
+    var status = zeroed(process.Exit)
+    process.terminate(c, true);
+    process.wait(c, -1, &status);
+}
+
+fn collect(pid: i64, bytes: [var]u8, n: i64) -> bool {
+    if n < 1 || n > bytes.len { return false }
+    let end = time.millis() + 10000
+    var offset = 0
+    while offset >= 0 && offset < n && time.millis() < end {
+        if offset < 0 || offset >= n || n > bytes.len { return false }
+        let count = io.read(pid, bytes[offset..n])
+        if count == io.AGAIN { time.sleep_ms(1); continue }
+        if count < 1 || count > n - offset { return false }
+        offset += count
+    }
+    offset == n
+}
+
+fn roundtrip() -> i64 {
+    var c = zeroed(process.Child)
+    defer stop(&c)
+    if io.start(&c, PATH, zeroed([]str), 0, 1) != -22 || c.pid != 0 { return 1 }
+    if io.start(&c, PATH, ["worker", "", "two words"], 80, 24) != 0 { return 2 }
+    let pid = c.pid
+    var bytes = zeroed([SIZE]u8)
+    if !collect(pid, bytes[..], 5) || str(bytes[..5]) != "ready" || io.mode(pid) != 1 ||
+        io.start(&c, PATH, zeroed([]str), 80, 24) != -16 { return 3 }
+    if io.resize(pid, 107, 41) != 0 || io.write(pid, "\r\x00한!") != 6 ||
+        io.finish(pid) != 0 || io.write(pid, "x") != -32 { return 4 }
+    var status = zeroed(process.Exit)
+    // Force backpressure and verify the worker still holds its final bytes.
+    if process.wait(&c, 20, &status) != 0 { return 5 }
+    for block in 0..BLOCKS {
+        if !collect(pid, bytes[..], bytes.len) { return 6 }
+        for i in 0..bytes.len {
+            if bytes[i] != ((i + block * SIZE) % 251) as u8 { return 7 }
+        }
+    }
+    if !collect(pid, bytes[..], 3) || str(bytes[..3]) != "end" { return 8 }
+    let deadline = time.millis() + 5000
+    while io.read(pid, bytes[..]) == io.AGAIN && time.millis() < deadline { time.sleep_ms(1); }
+    if io.read(pid, bytes[..]) != 0 || process.wait(&c, 5000, &status) != 1 ||
+        status.code != 42 || status.signal != 0 || io.mode(pid) != -10 { return 9 }
+    // Reuse after wait. Cancellation must release a process blocked in read.
+    if io.start(&c, PATH, ["block"], 42, 10) != 0 || io.mode(c.pid) != 0 ||
+        !collect(c.pid, bytes[..], 5) || str(bytes[..5]) != "block" ||
+        process.terminate(&c, true) != 0 || process.wait(&c, 5000, &status) != 1 || status.signal != 9 { return 10 }
+    println("Private input, resize, EOF, cancellation and", TOTAL, "output bytes checked")
+    0
+}
+
+fn main(args: []str) -> i64 {
+    if args.len == 3 && args[0] == "worker" && args[1] == "" && args[2] == "two words" { return worker() }
+    if args.len == 1 && args[0] == "block" {
+        put(1, "block")
+        var input = 0u8
+        tty.read_input(0, &input, 1);
+        return 11
+    }
+    if args.len == 1 && args[0] == "denied" {
+        var c = zeroed(process.Child)
+        if io.start(&c, PATH, zeroed([]str), 80, 24) != -13 || io.mode(1) != -13 { return 12 }
+        println("Private console requires tasks")
+        return 0
+    }
+    roundtrip()
+}
