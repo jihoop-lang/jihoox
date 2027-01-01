@@ -1,5 +1,7 @@
 # Jihoox
 
+> **0.29 recovery development branch.** See [the pinned compiler and QEMU reproduction guide](RECOVERY.ko.md). The existing main branch is preserved.
+
 [한국어](README.ko.md) · [Website](https://jihoop-lang.github.io/jihoox/) · [Workspace](docs/workspace.md) · [Multicore](docs/smp.md) · [Boot](docs/boot.md) · [USB](docs/usb.md) · [Kernel](docs/kernel.md) · [Memory](docs/memory.md) · [Files](docs/files.md)
 
 Jihoox is an experimental x86-64 operating system written in Jihoop.
