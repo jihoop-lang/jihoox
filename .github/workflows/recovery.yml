@@ -1,0 +1,42 @@
+name: Recovery Jihoox
+on:
+  push:
+    branches: [dot/recovery-0.29]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: recovery-jihoox-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: jihoox
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: jihoop-lang/jihoop
+          ref: 72ecd0a617558ba74e8d7d291b5eb10e836d8f8f
+          path: jihoop
+          persist-credentials: false
+      - name: Bootstrap matching compiler and proof checker
+        working-directory: jihoop
+        run: |
+          ./bootstrap/stage1
+          out/jihoop build jproof --offline
+          echo "$PWD/out" >> "$GITHUB_PATH"
+          echo "JIHOOP_LIB=$PWD/lib" >> "$GITHUB_ENV"
+      - name: Check original kernel memory theorems
+        working-directory: jihoox
+        run: jihoop ci proofs --offline
+      - name: Install QEMU and OVMF in the disposable runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf
+      - name: Boot headless and rebuild the kernel inside the guest
+        working-directory: jihoox
+        run: jihoop test --offline -O0 guest/headless
