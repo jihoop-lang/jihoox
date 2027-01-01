@@ -1,5 +1,7 @@
 # Jihoox
 
+> **0.29 복구 개발 브랜치입니다.** [정확한 컴파일러 버전과 QEMU 재현 방법](RECOVERY.ko.md)을 참고하세요. 기존 main은 보존됩니다.
+
 [English](README.md) · [웹사이트](https://jihoop-lang.github.io/jihoox/ko/) · [작업 공간](docs/ko/workspace.md) · [멀티코어](docs/ko/smp.md) · [부팅](docs/ko/boot.md) · [USB](docs/ko/usb.md) · [커널](docs/ko/kernel.md) · [메모리](docs/ko/memory.md) · [파일](docs/ko/files.md)
 
 Jihoox는 Jihoop으로 만든 실험용 x86-64 운영체제입니다.
