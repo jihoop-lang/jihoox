@@ -9,14 +9,13 @@ import libjihoop.numbers as linux
 import libjihoop.poll { poll_fd, poll_events, POLLIN, POLLOUT, POLLNVAL }
 import libjihoop.jihoox as jx
 import "../../src/fs/archive.jhp" as archive
-import "../../src/fs/words.jihoop" as words
 import "../../src/fs/bounds.jhp" { bounded_end }
 import "../../src/memory/layout.jhp" { PAGE_SIZE }
 import "../../src/fs/ramfs.jhp" as fs
 import "../../tools/pack.jhp" as pack
 
 fn inputs(lib: str, root: str) -> pack.Inputs {
-    pack.Inputs { compiler: "kit/compiler", checker: "", client: "kit/client", shell: "kit/shell", lib, root, source: "src", efi: "kernel", mode: pack.Interactive, inbox: "" }
+    pack.Inputs { compiler: "kit/compiler", client: "kit/client", shell: "kit/shell", lib, root, source: "src", efi: "kernel", mode: pack.Interactive, inbox: "" }
 }
 
 // Use real task paths including a space. The mock executable and source
@@ -56,25 +55,6 @@ pub fn test_pack(ctx: *Context) {
     expect_equal(str(fs.file(v, "//examples///hello.jhp")), "hello")
     expect_equal(fs.file(v, "/absent").len, 0)
     expect_equal(fs.file(v, "/bin/jihoop/").len, 0)
-}
-
-// The greeting has the same private executable mode before and after
-// a guest build. Copies keep that mode without granting it to sources.
-pub fn test_greeting(ctx: *Context) {
-    fixture(ctx);
-    write(ctx, "root/hello", "staged")
-    write(ctx, "root/hello.jihoop", "source")
-    pack.image(ctx, "disk", inputs("kit/lib dir", "root"))
-    let image = clone(u8, ctx.mem, read(ctx, "disk"))
-    let v = fs.mount(image.data, image.len, alloc(ctx.mem, 65536), 65536)
-    expect(v != null)
-    expect_equal(fs.item(v, "/hello").mode, 0o700)
-    expect_equal(fs.item(v, "/hello.jihoop").mode, 0o644)
-    expect_equal(fs.item(v, "/bin/jihoop").mode, 0o755)
-    expect_equal(fs.make_dir(v, "/my project"), 0)
-    expect_equal(fs.transfer(v, "/hello", "/my project/answer", false), 0)
-    expect_equal(fs.item(v, "/my project/answer").mode, 0o700)
-    expect_equal(str(fs.file(v, "/my project/answer")), "staged")
 }
 
 // The guest example round-trips binary data without overwriting a caller's file.
@@ -120,50 +100,6 @@ pub fn test_limits() {
     expect_equal(bounded_end(-1, last, last), -1)
     expect_equal(bounded_end(0, -1, last), -1)
     expect_equal(bounded_end(last, 0, -9223372036854775808), -1)
-}
-
-// Exercise both sides of the checked word interface at an unaligned
-// offset. Every rejected write must leave the whole buffer intact.
-pub fn test_words() {
-    for value in [0, 1, 0x12345678, 0x7fffffff, 0x80000000, 0xffffffff] {
-        var bytes = zeroed([6]u8)
-        for i in 0..bytes.len { bytes[i] = 0xa5 }
-        for end in 1..5 {
-            expect(!words.writeWord(bytes[1..end], value as u64))
-            expect_equal(str(bytes[..]), "\xa5\xa5\xa5\xa5\xa5\xa5")
-            expect_equal(words.readWord(bytes[..end], 1) as i64, -1)
-        }
-        expect(words.writeWord(bytes[1..5], value as u64))
-        expect_equal(bytes[0], 0xa5 as u8)
-        expect_equal(bytes[5], 0xa5 as u8)
-        for i in 0..4 { expect_equal(bytes[i + 1], (value >> (8 * i)) as u8) }
-        let borrowed: []u8 = bytes[..5]
-        expect_equal(words.readWord(borrowed, 1) as i64, value)
-        expect_equal(words.readWord(borrowed, -1 as u64) as i64, -1)
-    }
-    var data = zeroed([4]u8)
-    for i in 0..data.len { data[i] = 0xa5 }
-    for value in [-1, 0x100000000, 0x7fffffffffffffff] {
-        expect(!words.writeWord(data[..], value as u64))
-        expect_equal(str(data[..]), "\xa5\xa5\xa5\xa5")
-    }
-}
-
-fn count_entry(count: *i64, path: str, payload: *u8, size: i64) -> bool {
-    *count += 1
-    true
-}
-
-// The second record cannot fit. Reject before handing out the first.
-pub fn test_count(ctx: *Context) {
-    let image = clone(u8, ctx.mem, "JXFS\x01\0\0\0\x02\0\0\0\x02\0\0\0\0\0\0\0/x")
-    var seen = 0
-    expect(!archive.unpack(i64, image.data, image.len, &seen, count_entry))
-    expect_equal(seen, 0)
-    if image.len < 12 { fail("missing archive header") }
-    image[8] = 1
-    expect(archive.unpack(i64, image.data, image.len, &seen, count_entry))
-    expect_equal(seen, 1)
 }
 
 // Reject partial archives, extra bytes, aliases, duplicate files and prefix conflicts.
@@ -1136,10 +1072,6 @@ pub fn test_poll(ctx: *Context) {
     expect_equal(fs.poll(&g.p, &fds[0].entry, fds.len, true).ready, 3)
     expect_equal(poll_events(fds[0]), POLLIN)
     expect(!fs.poll(&g.p, &fds[1].entry, 3, false).console)
-    let full = fs.poll_streams(&g.p, &fds[0].entry, 2, false, false)
-    expect(full.console)
-    expect_equal(full.ready, 0)
-    expect_equal(poll_events(fds[1]), 0)
 }
 // Redirect one stream atomically and keep the shared cursor alive after close.
 pub fn test_redirect(ctx: *Context) {

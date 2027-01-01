@@ -12,18 +12,17 @@ jihoop build boot --offline -O3 -- -smp 4 -display none
 Look for `[ok] Online CPUs   4` at startup. At the prompt, run the example
 while the guest compiler rebuilds the kernel in the background.
 
-```jihoop
-let build = kernel.rebuild()
-jihoox.run("/examples/parallel.jhp")
-jihoox.system()
-jihoox.jobs()
-build.wait().code
+```text
+:bg :kernel
+:run /examples/parallel.jhp
+:system
+:jobs
 ```
 
-The last line waits for the kernel rebuild. A result of `0` means the new
-kernel and the original EFI image match byte for byte. `jihoox.system()`
-counts user task switches on each CPU. `jihoox.jobs()` shows the last CPU
-to run each job.
+Use `:wait 6` if the rebuild started as PID 6. Substitute the PID printed
+by `:bg`. The result includes the byte comparison against the original
+EFI image. `:system` counts user task switches on each CPU. `:jobs` shows
+the last CPU to run each job.
 
 One run of the [example](../root/examples/parallel.jhp) printed
 
@@ -84,7 +83,7 @@ thread that makes no system calls. Each affected CPU reloads CR3 before
 it can touch user memory again. A pending page fault is checked against
 the updated permissions.
 
-Run [`jihoox.run("/examples/remap.jhp")`](../root/examples/remap.jhp) to see this
+Run [`:run /examples/remap.jhp`](../root/examples/remap.jhp) to see this
 in practice. Three readers check 16 pairs of values at the same two virtual
 addresses. Between rounds the writer protects and replaces both pages
 while the readers spin in user mode.

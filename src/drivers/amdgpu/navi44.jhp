@@ -6,7 +6,8 @@ import "../../boot/info.jhp" { Screen }
 import "../../memory/layout.jhp" { IDENTITY_START }
 import "../../memory/video.jhp" as video
 
-pub import "../../sdk/adapter.jhp" { RX_ID as ID, RX_REVISION as REVISION }
+pub const ID = 0x75901002
+pub const REVISION = 0xc0
 pub const WINDOW = 0x80000
 const APERTURE = 0x10000000
 

@@ -5,114 +5,28 @@
 [빌드](../../build.jhp)를 실행하면 `out/esp/EFI/BOOT`에 파일 두 개가 생깁니다.
 [실기기 빌드](usb.md)는 `out/hardware/EFI/BOOT`에 두 파일을 만듭니다.
 `BOOTX64.EFI`에는 UEFI 로더와 커널이 들어 있습니다. `JIHOOX.FS`에는 게스트에서
-실행할 셸, 편집기, 컴파일러, 증명 검사기, 라이브러리, [root](../../root/) 아래의 파일이 들어 있습니다.
+실행할 셸, 편집기, 컴파일러와 라이브러리, [root](../../root/) 아래의 파일이 들어 있습니다.
 Jihoox에서 커널을 다시 빌드해 바이트 단위로 비교할 수 있도록
 [커널 소스](../../src/)와 EFI 이미지 사본도 담습니다. 두 파일을 같은 FAT
 볼륨에 두세요. 펌웨어가 EFI 이미지를 불러오면 Jihoox가 셸과 편집기,
-컴파일러와 증명 검사기를 [JX64](jx.md) 사용자 프로그램으로 실행합니다. 빌더는 부팅 파일을
-배치하기 전에 각 프로그램의 형식을 확인합니다.
+컴파일러를 [JX64](jx.md) 사용자 프로그램으로 실행합니다. 빌더는 부팅 파일을
+배치하기 전에 세 프로그램의 형식을 확인합니다.
 
-[빌드 준비 단계](../../tools/stage.jhp)에서는 `root/`, 커널 소스와 호스트 라이브러리를
+[빌드 준비 단계](../../tools/stage.jhp)에서는 커널 소스와 호스트 라이브러리를
 별도 디렉터리에 복사한 뒤 EFI 이미지를 컴파일합니다. [패커](../../tools/pack.jhp)도
 기본적으로 같은 복사본을 사용합니다. 컴파일 직후 원본을 편집해도
-`jihoox.kernel_check()`에서 읽을 소스가 바뀌지 않습니다. 부팅 파일 두 개가 준비되면
+`:kernel`에서 읽을 소스가 바뀌지 않습니다. 부팅 파일 두 개가 준비되면
 `out/esp` 디렉터리를 교체합니다. 다시 빌드해도 유지할 게스트 파일은 `root/`에 두세요.
-이미지 타깃은 [Jihoop으로 만든 FAT16 작성기](../../tools/fat.jhp)로 같은
-디렉터리에 32MiB UEFI 디스크와 SHA-256 검증 파일도 만듭니다. 날짜와 할당
-순서가 일정해서 부팅 파일 두 개가 같으면 디스크 전체가 바이트 단위로
-일치합니다. 외부 포맷 도구는 필요하지 않습니다.
-`(cd out && sha256sum -c jihoox.img.sha256)`으로 확인하세요.
-[데스크톱 이미지](desktop.md)도 같은 구조와 커널을 사용합니다.
+이미지 타깃은 32MiB FAT 디스크까지 준비한 뒤 결과물을 교체합니다.
 
-[빌드 도구](../../tools/media.jhp)는 기본적으로 `compiler/main.jhp`와 `proof/main.jhp`를
+[빌드 도구](../../tools/media.jhp)는 기본적으로 `compiler/main.jhp`를
 `x86_64-jihoox` 대상으로 `-O3` 옵션을 써서 교차 컴파일합니다. 호스트
 컴파일러가 쓰는 라이브러리 옆에서 소스를 찾고 같은 라이브러리를 게스트에
 넣습니다. `JIHOOP_LIB`로 라이브러리 경로를 지정할 수 있습니다.
 소스가 없는 환경에서는 Jihoox용으로 빌드한 컴파일러 경로를
-`JIHOOX_COMPILER`로 지정하세요. 이때 [`jihoox.prove`](workspace.md#증명-다시-검사하기)도
-쓰려면 `--services console,files`를 지정해 같은 버전으로 빌드한 JX64
-검사기 경로를 `JIHOOX_JPROOF`로 지정하세요. 생략하면 검사기를 넣지 않습니다.
-지정한 파일의 권한이 다르면 빌드를 중단합니다. 게스트 라이브러리는 `JIHOOX_LIB`로
+`JIHOOX_COMPILER`로 지정하세요. 게스트 라이브러리는 `JIHOOX_LIB`로
 바꿀 수 있습니다. 커널 재빌드 결과가 바이트 단위로 같으려면 호스트와
 게스트의 도구를 같은 리비전으로 맞추세요.
-
-빌드할 때마다 복사한 [인사 프로그램](../../root/examples/welcome.jihoop)의
-증명을 확인하고 `-O3`으로 컴파일합니다. 빌더는 `/hello`를 예약하고 콘솔과
-파일 권한만 요청했는지 검사합니다. 일반 부팅은 이 프로그램을 바로
-실행합니다. 게스트 안에서 다시 컴파일하려면 `jihoox.hello()`를, 파일 예제를
-실행하려면 `jihoox.files()`를 입력하세요. 검증용 부팅과 하드웨어 부팅은 두
-검사를 모두 수행하고 새로 빌드한 인사 프로그램이 아카이브에 있는
-파일과 바이트 단위로 일치하는지 확인합니다.
-
-[SDK](sdk.md)는 게스트의 `/lib/jihoox`와 호스트의 `out/sdk/lib/jihoox`에
-같은 [소스](../../src/sdk/)를 설치합니다. 선택 앱은 `jihoop -C desktop fetch --locked`로
-한 번 내려받습니다. `jihoop build desktop_image --offline -O3`로 데스크톱
-디스크를 만들거나 `jihoop build gui --offline -O3`로 바로 부팅하세요.
-기본 이미지의 EFI 커널을 그대로 사용하며 앱과 글꼴은 JIHOOX.FS에 들어갑니다.
-
-## 호스트에서 Jihoox 앱 빌드하기
-
-Jihoox 저장소에서 Jihoop 0.30.0 컴파일러와 같은 버전의 라이브러리를
-사용하세요. SDK를 만들 때 커널 이미지나 컴파일러 소스, 에뮬레이터는
-필요하지 않습니다. 빌드가 성공할 때마다 `out/sdk` 디렉터리를 교체하므로
-프로그램은 그 밖에 저장하세요.
-
-```sh
-jihoop build sdk --offline
-cat > out/sdk-demo.jhp <<'JHP'
-import jihoox.version { ABI }
-
-fn main() { println("Jihoox SDK ABI", ABI) }
-JHP
-JIHOOP_LIB="$PWD/out/sdk/lib" jihoop build --offline --target jihoox \
-    --services console out/sdk-demo.jhp -o out/sdk-demo
-```
-
-`out/sdk-demo`는 콘솔 권한만 요청하는 [JX64](jx.md) 앱입니다.
-`JIHOOP_LIB`는 이 빌드 한 번에만 적용되며 호스트에 설치한 라이브러리는
-그대로 유지됩니다. Jihoox 프롬프트에서는 `import jihoox.version as sdk`를
-입력한 뒤 `sdk.ABI`를 실행해 보세요. 두 환경에서
-[같은 모듈](../../src/sdk/version.jhp)을 사용합니다.
-
-SDK 빌드는 `std`, `libjihoop`과 `src/sdk/`의 모듈을 `out/sdk/lib` 아래에
-배치합니다. 부팅 파일을 만들 때는 `/src/sdk/`와 같은 시점에 복사한 소스를
-`/lib/jihoox/`에 넣습니다. 두 빌드 모두 `JIHOOX_LIB`로 게스트 라이브러리를
-지정할 수 있습니다. 지정한 라이브러리에 이미 `jihoox/`가 있으면 파일 이름과
-내용이 SDK와 모두 일치해야 합니다. 충돌하면 기존 빌드 결과를 유지합니다.
-
-## 소스를 편집한 뒤 다시 빌드하기
-
-[빌더](../../tools/compiler.jhp)는 실행 파일 다섯 개를 따로 보관합니다.
-`root/`의 예제만 편집하거나 부팅 모드나 받은 프로젝트만 바꾸면 모두
-재사용할 수 있습니다. 아카이브에는 매번 최신 게스트 파일을 넣습니다.
-
-| 저장 경로 | 다시 빌드하는 경우 |
-| --- | --- |
-| `out/.guest-compiler` | 호스트 컴파일러나 `compiler/`, `proof/`, `lib/`가 바뀔 때 |
-| `out/.guest-jproof` | 호스트 컴파일러나 `proof/`, `lib/`가 바뀔 때 |
-| `out/.guest-kernel`, `out/.guest-editor`, `out/.guest-shell` | 호스트 컴파일러나 `src/`, `lib/`, 최적화 단계가 바뀔 때 |
-
-빌드에 사용한 복사본으로 SHA-256 키를 계산합니다. 호스트 실행 파일과
-타깃, 진입 파일, 컴파일 옵션, 정렬한 상대 경로와 파일 내용을 반영합니다.
-각 결과물은 해당 키와 이미지 해시, 파일 형식이 모두 맞아야 재사용합니다.
-JX64에서는 서비스 요청도 확인합니다. 셸과 검사기에는 콘솔과 파일만 허용합니다.
-
-캐시는 신뢰하는 작업 공간에 두는 개인용 빌드 결과물입니다.
-캐시가 없거나 손상됐거나 저장할 수 없어도 새로 빌드할 수 있습니다.
-빌더는 캐시 이름이 심볼릭 링크이면 무시하고 새 결과는 한 번의 원자적인
-이름 변경으로 교체합니다. `JIHOOX_COMPILER`를 지정하면 캐시를 거치지
-않습니다.
-
-캐시를 읽거나 갱신하지 않고 소스에서 컴파일하려면 다음을 실행하세요.
-
-```sh
-JIHOOX_NO_CACHE=1 jihoop build --offline -O3
-```
-
-캐시를 새로 만들려면 위 표에서 해당 파일만 지우세요.
-`out/`의 다른 파일에는 저장한 작업이 있을 수 있습니다.
-`jihoop test --offline -O3 media/cache media/cache_recovery media/checker_cache media/checker_image media/system_cache media/greeting`로
-소스와 옵션 변경, 권한 확인, 손상된 파일 복구와 우회 경로를 시험합니다.
 
 ## 부팅해 보기
 
@@ -184,7 +98,7 @@ QEMU와 OVMF에서 서명 없는 EFI 이미지를 테스트합니다.
 바꾸기 전에 [판독 코드](../../src/boot/smbios.jhp)가 체크섬을 검사하고
 예약된 데이터 영역 안에서만 표를 읽습니다. 유형 1, 2, 4, 16, 17에서
 제품명, CPU 모델명과 시스템 메모리 합계만 보관합니다.
-[`jihoox.fetch()`](workspace.md#시스템-정보-보기)는 펌웨어를 다시 호출하지 않고 저장한
+[`:fetch`](workspace.md#시스템-정보-보기)는 펌웨어를 다시 호출하지 않고 저장한
 값을 표시합니다. 표가 없거나 잘못된 경우 해당 항목을 생략합니다.
 
 ## 화면 읽기
@@ -193,7 +107,7 @@ QEMU와 OVMF에서 서명 없는 EFI 이미지를 테스트합니다.
 픽셀에 직접 씁니다. [그래픽 프로토콜이 알려 준 줄 간격](https://uefi.org/specs/UEFI/2.10/12_Protocols_Console_Support.html)을
 쓰므로 각 줄 끝의 여백은 건드리지 않습니다. [화면 전용 매핑](../../src/memory/video.jhp)으로
 4 GiB 위에 있는 프레임버퍼도 표시합니다. 부팅 시에는 CPU가 RAM에 저장한
-글자를 비교해 스크롤합니다. 부팅 후 `jihoox.gpu_scroll(true)`으로
+글자를 비교해 스크롤합니다. 부팅 후 `:gpu on`으로
 [스크롤과 화면 채우기 가속](gpu.md#콘솔-가속-사용하기)을 켤 수 있습니다.
 그래픽 장치가 없거나 지원하지
 않는 형식이면 COM1을 사용할 수 있습니다. 내장 글꼴은 출력 가능한 ASCII,
@@ -203,8 +117,8 @@ QEMU와 OVMF에서 서명 없는 EFI 이미지를 테스트합니다.
 다른 문자는 COM1에서 원래 바이트로 확인하세요.
 
 상단 막대에는 [작업 공간](workspace.md)이나 파일 이름과 입력 장치가 표시됩니다.
-`jihoox.log()`로 부팅 기록을 확인할 수 있습니다. Page Up과 Page Down은 입력 줄을 그대로
-두고 지난 출력 256줄까지 보여 줍니다. `jihoox.system()`을 입력하면 상단에 4 GiB 아래의
+`:log`로 부팅 기록을 확인할 수 있습니다. Page Up과 Page Down은 입력 줄을 그대로
+두고 지난 출력 256줄까지 보여 줍니다. `:system`을 입력하면 상단에 4 GiB 아래의
 마지막 일반 메모리 페이지나 로더 페이지까지 펌웨어의 메모리 배치가 나타납니다.
 민트색은 일반 RAM, 보라색은 로더 페이지, 회색은 비어 있는 주소 구간과 나머지
 예약 영역입니다. [할당기](memory.md)는 하위 16 MiB와 자체 관리 표도 제외합니다.

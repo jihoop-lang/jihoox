@@ -2,7 +2,6 @@ import std.io { fatal }
 import std.build { Context, publish, run }
 import "tools/media.jhp" as media
 import "tools/work.jhp" as work
-import "tools/desktop.jhp" as apps
 
 const ESP: str = "out/esp"
 
@@ -10,41 +9,6 @@ const ESP: str = "out/esp"
 pub fn build(ctx: *Context) {
     publish(ctx, "out", ["esp"], [ctx.compiler, "tools/stage.jhp", "esp", ctx.opt])
     println("Ready in out/esp/EFI/BOOT")
-}
-
-// Cross-compile applications without preparing a kernel, compiler or disk.
-pub fn sdk(ctx: *Context) {
-    if ctx.args.len != 0 { fatal("use jihoop build sdk --offline") }
-    publish(ctx, "out", ["sdk"], [ctx.compiler, "tools/stage.jhp", "sdk", ctx.opt])
-    println("Ready in out/sdk/lib")
-}
-
-// Cross-compile native graphical applications with the same libraries as the desktop.
-pub fn desktop_sdk(ctx: *Context) {
-    apps.fetch(ctx)
-    publish(ctx, "out", ["desktop_sdk"], [ctx.compiler, "tools/stage.jhp", "desktop_sdk", ctx.opt])
-    println("Ready in out/desktop_sdk/lib")
-}
-
-// Prepare the native desktop, editor, fonts and rebuildable applications.
-pub fn desktop(ctx: *Context) {
-    apps.fetch(ctx)
-    publish(ctx, "out", ["desktop"], [ctx.compiler, "tools/stage.jhp", "desktop", ctx.opt])
-    println("Ready in out/desktop/EFI/BOOT")
-}
-
-// Build a standalone FAT image with the native desktop.
-pub fn desktop_image(ctx: *Context) {
-    apps.fetch(ctx)
-    publish(ctx, "out", ["desktop", "jihoox-desktop.img", "jihoox-desktop.img.sha256"],
-        [ctx.compiler, "tools/stage.jhp", "desktop_image", ctx.opt])
-    println("Ready in out/jihoox-desktop.img")
-}
-
-// Start the graphical workspace. Enter jihoox.gui() at the prompt.
-pub fn gui(ctx: *Context) {
-    desktop(ctx)
-    run(ctx, media.machine(ctx, "out/desktop", "512M", ctx.args))
 }
 
 // Publish the project website separately from the boot media.
@@ -77,35 +41,29 @@ pub fn gpu(ctx: *Context) {
     run(ctx, cmd)
 }
 
-// Publish a reproducible FAT16 image with the same two boot files.
+// Publish a standalone FAT disk only after mtools has copied both files.
 pub fn image(ctx: *Context) {
-    publish(ctx, "out", ["esp", "jihoox.img", "jihoox.img.sha256"], [ctx.compiler, "tools/stage.jhp", "image", ctx.opt])
+    publish(ctx, "out", ["esp", "jihoox.img"], [ctx.compiler, "tools/stage.jhp", "image", ctx.opt])
     println("Ready in out/jihoox.img")
 }
 
 // Publish just the EFI files. A rebuild never replaces the workspace disk.
 fn workspace(ctx: *Context, target: str) -> []str {
     var extra = ctx.args
-    var kind = target
-    if extra.len > 0 && extra[0] == "--desktop" {
-        apps.fetch(ctx)
-        kind = format(ctx.mem, f"desktop_{target}")
-        extra = extra[1..]
-    }
     if extra.len > 0 && extra[0] == "--inbox" {
         if extra.len < 2 || extra[1] == "" { fatal("use --inbox followed by a directory") }
-        publish(ctx, "out", [target], [ctx.compiler, "tools/stage.jhp", kind, ctx.opt, extra[1]])
+        publish(ctx, "out", [target], [ctx.compiler, "tools/stage.jhp", target, ctx.opt, extra[1]])
         extra = extra[2..]
         println("Project available at /inbox. Copy it to /work to save edits.")
-    } else { publish(ctx, "out", [target], [ctx.compiler, "tools/stage.jhp", kind, ctx.opt]) }
+    } else { publish(ctx, "out", [target], [ctx.compiler, "tools/stage.jhp", target, ctx.opt]) }
     extra
 }
 
-// Boot with an independent workspace image. Only jihoox.sync() changes its contents.
+// Boot with an independent workspace image. Only :sync changes its contents.
 pub fn studio(ctx: *Context) {
     let extra = workspace(ctx, "studio")
     work.prepare(ctx, work.IMAGE)
-    println("Use jihoox.sync() to save /work to out/work.img")
+    println("Use :sync to save /work to out/work.img")
     run(ctx, media.studio(ctx, "out/studio", work.IMAGE, extra))
 }
 
@@ -113,7 +71,7 @@ pub fn studio(ctx: *Context) {
 pub fn nvme(ctx: *Context) {
     let extra = workspace(ctx, "nvme")
     work.prepare_nvme(ctx, work.NVME)
-    println("Use jihoox.sync() to save /work to out/nvme.img")
+    println("Use :sync to save /work to out/nvme.img")
     run(ctx, media.nvme(ctx, "out/nvme", work.NVME, extra))
 }
 

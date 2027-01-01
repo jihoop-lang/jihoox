@@ -23,28 +23,12 @@ pub fn test_pages(ctx: *Context) {
             expect(contains(html, format(ctx.mem, f"\"{root}assets/{name}\"")))
             expect(read(ctx, format(ctx.mem, f"{ctx.tmp}/assets/{name}")).len > 0)
         }
-        for name in ["workspace", "desktop", "sdk", "graphics", "editor", "boot", "kernel", "smp", "nvme", "usb"] {
+        for name in ["workspace", "editor", "boot", "kernel", "smp", "nvme", "usb"] {
             let doc = format(ctx.mem, f"docs/{path}{name}.md")
             expect(contains(html, format(ctx.mem, f"https://github.com/jihoop-lang/jihoox/blob/main/{doc}\"")))
             expect(read(ctx, doc).len > 0)
         }
-        let desktop = if ko { "desktop.ko.png" } else { "desktop.png" }
-        expect_equal(count(html, format(ctx.mem, f"\"{root}assets/{desktop}\"")), 2)
-        expect(contains(html, if ko { "jihoox.gui_ko()" } else { "jihoox.gui()" }))
-        expect(contains(html, "jihoox.shutdown()"))
-        expect(contains(html, "jihoox.fetch()"))
-        expect(contains(html, "jihoox.edit(\"/examples/greet.jhp\")"))
-        expect_equal(count(html, `name="view"`), 3)
-        expect_equal(count(html, `name="boot"`), 2)
-        expect(contains(html, `name="view" value="desktop" checked`))
-        expect(contains(html, `name="boot" value="disk" checked`))
         expect(contains(html, "jihoop build boot --offline -O3"))
-        expect(contains(html, "jihoop -C desktop fetch --locked &amp;&amp;\njihoop build gui --offline -O3"))
-        expect(contains(html, "sha256sum -c jihoox-desktop.img.sha256 &amp;&amp;\nqemu-system-x86_64"))
-        expect(contains(html, "if=virtio,format=raw,readonly=on,file=jihoox-desktop.img"))
-        for name in ["jihoox-desktop.img", "jihoox-desktop.img.sha256", "source.txt"] {
-            expect(contains(html, format(ctx.mem, f"href=\"https://jihoop-lang.github.io/jihoox/download/{name}\"")))
-        }
         expect(contains(html, "let build = kernel.rebuild()\nbuild.status()\nbuild.wait().code"))
     }
 }
@@ -57,7 +41,7 @@ pub fn test_assets(ctx: *Context) {
         let dest = format(ctx.mem, f"{ctx.tmp}/assets/{name}")
         expect(read(ctx, dest) == read(ctx, format(ctx.mem, f"site/assets/{name}")))
     }
-    for name in ["boot.png", "editor.png", "desktop.png", "desktop.ko.png"] {
+    for name in ["boot.png", "editor.png"] {
         let dest = format(ctx.mem, f"{ctx.tmp}/assets/{name}")
         expect(read(ctx, dest) == read(ctx, format(ctx.mem, f"docs/{name}")))
     }

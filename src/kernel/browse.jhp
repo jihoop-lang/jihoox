@@ -6,6 +6,7 @@ import std.repl { printable }
 import "../fs/ramfs.jhp" as fs
 import "../ui/line.jhp" as line
 import "../ui/document.jhp" as document
+import "../ui/command.jhp" as commands
 import "../ui/search.jhp" as search
 import "../text.jhp" as cells
 
@@ -37,15 +38,23 @@ struct Scan {
     path: line.Line
 }
 
-pub fn start(page: *Page, listing: bool, grep: bool, folder: str, text: str) -> bool {
+pub fn begin(page: *Page, name: str, arg: str) -> bool {
     page.count = 0
     page.more = false
     page.offset = 0
     page.folder = zeroed(line.Line)
-    page.listing = listing
-    page.grep = grep
-    if !listing && !search.compile(&page.query, text) { return false }
-    line.insert(&page.folder, if folder == "" { "/" } else { folder })
+    page.listing = name == ":ls"
+    page.grep = name == ":grep"
+    var dir: str = "/"
+    if page.listing {
+        if arg.len > 0 { dir = arg }
+    } else {
+        let pair = commands.pair(arg)
+        let text = if pair.source == "" { arg } else { pair.dest }
+        if pair.source != "" { dir = pair.source }
+        if !search.compile(&page.query, text) { return false }
+    }
+    line.insert(&page.folder, dir)
 }
 
 fn add(s: *Scan, row: i64, text: str, mark: i64) -> bool {

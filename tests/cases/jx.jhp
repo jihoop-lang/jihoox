@@ -1,122 +1,13 @@
 import std.bytes { copy_into }
-import std.testing { expect, expect_equal, expect_command, exact }
-import std.text { contains, replace }
-import "../../src/client/debug.jhp" as debug
-import "../../src/sdk/symbols.jhp" as symbols
-import std.task { Context, jihoop, read }
+import std.testing { expect, expect_equal }
 import libjihoop.numbers as linux
 import libjihoop.jihoox as abi
 import libjihoop.jx as jx
-import libjihoop.jx_debug as jx_debug
 import "../../src/memory/regions.jhp" as memory
 import "../../src/process/compat.jhp" as compat
 import "../../src/process/inspect.jhp" { describe }
 import "../../src/process/services.jhp" as services
 import "../../src/process/stack.jhp" as stack
-import "../../tools/pack.jhp" as pack
-
-// Match RIP values as printed by the kernel, including leading zeros.
-pub fn test_address() {
-    expect_equal(symbols.address("0x0000000000401234"), 0x401234)
-    expect_equal(symbols.address("0X40aBcD"), 0x40abcd)
-    expect_equal(symbols.address("0xFFFFFFFF"), 0xffffffff)
-    for bad in ["", "12", "0", "0x", "0x42z", "0x 1", "0x100000000", "0x00000000000000000"] {
-        expect_equal(symbols.address(bad), -1)
-    }
-}
-
-// Names from a debug section are data. Never let terminal controls in
-// a filename escape into the shell's copyable :edit command.
-pub fn test_debug(ctx: *Context) {
-    let file = format(ctx.mem, f"{ctx.tmp}/program")
-    let source: str = "root/examples/arguments.jhp"
-    jihoop(ctx, ["build", "--offline", "-O0", "-g", "--target", "jihoox", source, "-o", file])
-    let bytes = read(ctx, file)
-    var main = symbols.locate(file, "main")
-    expect_equal(main.error, 0)
-    expect_equal(symbols.symbol_name(&main), str("main"))
-    expect_equal(symbols.source_path(&main), source)
-    expect_equal(main.line, 3)
-    expect_equal(main.column, 4)
-    expect_equal(symbols.locate(file, "not_present").error, -2)
-    expect_equal(symbols.locate(file, "0x100000000").error, -22)
-    expect_equal(symbols.locate(format(ctx.mem, f"{file}\0after"), "main").error, -22)
-    expect_equal(symbols.lookup("abc", "main").error, -8)
-    expect_equal(symbols.source_path(null), str(""))
-    let report = debug.report(ctx.mem, bytes, "main")
-    expect(contains(report, "main+0\n:edit root/examples/arguments.jhp:3:4\n"))
-    if report.len < 10 { return expect(false) }
-    expect_equal(symbols.locate(file, report[..10]).start, main.pc)
-    expect_equal(debug.report(ctx.mem, bytes, report[..10]), report)
-    expect(contains(debug.report(ctx.mem, "abc", "main"), "Not a valid JX64"))
-    expect(contains(debug.report(ctx.mem, bytes, "0x00"), "No matching address"))
-    let control = replace(ctx.mem, bytes, "root/examples/arguments.jhp", "root/examples/argume\x1bts.jhp")
-    expect(contains(debug.report(ctx.mem, control, "main"), "Cannot display"))
-}
-
-// Original checked positions must survive extraction. Both output
-// statements are in main and the proof itself produces no instructions.
-pub fn test_checked_debug(ctx: *Context) {
-    let file = format(ctx.mem, f"{ctx.tmp}/program")
-    let source = "root/examples/welcome.jihoop"
-    jihoop(ctx, ["build", "--offline", ctx.opt, "-g", "--target", "jihoox", source, "-o", file])
-    let bytes = read(ctx, file)
-    let report = debug.report(ctx.mem, bytes, "main")
-    expect(contains(report, "main+0\n:edit root/examples/welcome.jihoop:5:5\n"))
-    if report.len < 10 { return expect(false) }
-    expect_equal(debug.report(ctx.mem, bytes, report[..10]), report)
-    let main = jx_debug.function(bytes, "main")
-    var seen = 0
-    for i in 0..main.size {
-        let site = jx_debug.lookup(bytes, main.start + i)
-        if site.path != source { continue }
-        expect(site.line != 3)
-        if site.line == 8 && site.column == 5 { seen = seen | 1 }
-        if site.line == 9 && site.column == 5 { seen = seen | 2 }
-    }
-    expect_equal(seen, 3)
-}
-
-// Inspect the very programs built at boot, including the child launcher.
-// No emulator is needed to detect a widened or missing grant.
-pub fn test_checked(ctx: *Context) {
-    let file = format(ctx.mem, f"{ctx.tmp}/program")
-    let source = "root/examples/welcome.jihoop"
-    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", source, "-o", file])
-    let direct = describe(read(ctx, file))
-    expect_equal(direct.kind, jx.ARGS)
-    expect_equal(direct.services, abi.CONSOLE)
-    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "--services", "console,files",
-            source, "-o", file])
-    expect_equal(describe(read(ctx, file)).services, abi.CONSOLE | abi.FILES)
-    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "root/examples/jobs.jihoop", "-o", file])
-    let parent = describe(read(ctx, file))
-    expect_equal(parent.kind, jx.ARGS)
-    expect_equal(parent.services, abi.CONSOLE | abi.FILES | abi.CLOCK | abi.TASKS)
-}
-
-// Prove the service policy in a checked package, then run it against
-// real images on the host and compare its own guest grant.
-pub fn test_policy(ctx: *Context) {
-    let project = format(ctx.mem, f"{ctx.tmp}/grant policy")
-    let exe = format(ctx.mem, f"{project}/out/jxinfo")
-    let wide = format(ctx.mem, f"{ctx.tmp}/wide")
-    let small = format(ctx.mem, f"{ctx.tmp}/small")
-    pack.snapshot(ctx, "root/examples/jxinfo", project)
-    jihoop(ctx, ["-C", project, "test", "--offline", ctx.opt])
-    jihoop(ctx, ["-C", project, "build", "--offline", ctx.opt, "--target", "jihoox"])
-    expect_equal(describe(read(ctx, exe)).services, abi.CONSOLE | abi.FILES)
-    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "--services", "all",
-            "root/examples/hello.jhp", "-o", wide])
-    jihoop(ctx, ["build", "--offline", ctx.opt, "--target", "jihoox", "--services", "console,files",
-            "root/examples/welcome.jihoop", "-o", small])
-    jihoop(ctx, ["-C", project, "build", "--offline", ctx.opt])
-    expect_command(ctx, [exe, small, wide], 0, exact("JX64 3 -> 31 denied\n"), exact(""))
-    expect_command(ctx, [exe, wide, small], 0, exact("JX64 31 -> 3 allowed\n"), exact(""))
-    // Even an identical subset cannot confer the missing tasks grant.
-    expect_command(ctx, [exe, small, small], 0, exact("JX64 3 -> 3 denied\n"), exact(""))
-    expect_command(ctx, [exe, wide, "project.jhp"], 1, exact(""), exact("Expected two readable JX64 images\n"))
-}
 
 // Hand-encode v1 so the test does not depend on the writer or its types.
 fn fixture() -> [48]u8 {

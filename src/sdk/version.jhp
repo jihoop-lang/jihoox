@@ -1,2 +1,0 @@
-// Version of the native Jihoox services exposed by this SDK.
-pub const ABI: i64 = 1

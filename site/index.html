@@ -29,8 +29,6 @@
     <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 5 7 7-7 7m9 0h8"/></symbol>
     <symbol id="book" viewBox="0 0 24 24"><path d="M12 6C8 4 5 4 2 5v14c3-1 6-1 10 1 4-2 7-2 10-1V5c-3-1-6-1-10 1Zm0 0v14"/></symbol>
     <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
-    <symbol id="display" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-5 0h10M12 3v14m0-7h10"/></symbol>
-    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
     <symbol id="pencil" viewBox="0 0 24 24"><path d="m4 15-1 6 6-1L21 8l-5-5Zm9-9 5 5"/></symbol>
     <symbol id="expand" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></symbol>
     <symbol id="copy" viewBox="0 0 24 24"><path d="M8 8h12v13H8zM15 5V3H3v13h2"/></symbol>
@@ -63,16 +61,8 @@
       <div>
         <h2 id="workspace-title">{{workspace}}</h2>
         <div class="views" role="radiogroup" aria-labelledby="workspace-title">
-          <label><input type="radio" name="view" value="desktop" checked><svg aria-hidden="true"><use href="#display"/></svg>{{desktop}}</label>
-          <label><input type="radio" name="view" value="prompt"><svg aria-hidden="true"><use href="#terminal"/></svg>{{prompt}}</label>
+          <label><input type="radio" name="view" value="prompt" checked><svg aria-hidden="true"><use href="#terminal"/></svg>{{prompt}}</label>
           <label><input type="radio" name="view" value="editor"><svg aria-hidden="true"><use href="#pencil"/></svg>{{editor}}</label>
-        </div>
-        <div class="desktop">
-          <p>{{openDesktop}}</p>
-          <pre><code>jihoox.fetch()
-{{openJwc}}</code></pre>
-          <p class="keys"><kbd>Ctrl+G</kbd> {{newTerminal}}<br><kbd>Ctrl+B</kbd> {{checkCode}}</p>
-          <a class="guide" href="https://github.com/jihoop-lang/jihoox/blob/main/docs/{{loc}}desktop.md">{{desktopGuide}} <svg aria-hidden="true"><use href="#external"/></svg></a>
         </div>
         <div class="prompt">
           <p>{{rebuild}}</p>
@@ -84,15 +74,11 @@ build.wait().code</code></pre>
         </div>
         <div class="editor">
           <p>{{edit}}</p>
-          <pre><code>jihoox.edit("/examples/greet.jhp")</code></pre>
+          <pre><code>:edit /examples/greet.jhp</code></pre>
           <p class="keys"><kbd>Ctrl+R</kbd> {{run}}<br><kbd>Esc</kbd> {{back}}</p>
           <a class="guide" href="https://github.com/jihoop-lang/jihoox/blob/main/docs/{{loc}}editor.md">{{editorGuide}} <svg aria-hidden="true"><use href="#external"/></svg></a>
         </div>
       </div>
-      <a class="capture desktop" href="{{root}}assets/{{desktopFile}}" title="{{expand}}">
-        <img src="{{root}}assets/{{desktopFile}}" width="1680" height="1050" alt="{{desktopImage}}">
-        <svg aria-hidden="true"><use href="#expand"/></svg>
-      </a>
       <a class="capture prompt" href="{{root}}assets/boot.png" title="{{expand}}">
         <img src="{{root}}assets/boot.png" width="1280" height="800" alt="{{promptImage}}">
         <svg aria-hidden="true"><use href="#expand"/></svg>
@@ -106,47 +92,23 @@ build.wait().code</code></pre>
       <div class="wrap section">
         <div>
           <h2 id="boot-title">{{boot}}</h2>
-          <p class="disk">{{setup}}</p>
-          <p class="source">{{sourceSetup}}</p>
-          <div class="downloads disk">
-            <a href="https://jihoop-lang.github.io/jihoox/download/jihoox-desktop.img" download><svg aria-hidden="true"><use href="#download"/></svg>{{download}}</a>
-            <a href="https://jihoop-lang.github.io/jihoox/download/jihoox-desktop.img.sha256" download>SHA-256</a>
-            <a href="https://jihoop-lang.github.io/jihoox/download/source.txt">{{revision}}</a>
-          </div>
-          <p class="source">{{base}} <code>jihoop build boot --offline -O3</code></p>
+          <p>{{setup}}</p>
           <p>{{ram}}</p>
           <a class="guide" href="https://github.com/jihoop-lang/jihoox/blob/main/docs/{{loc}}boot.md">{{bootGuide}} <svg aria-hidden="true"><use href="#external"/></svg></a>
         </div>
         <div class="commands">
           <div class="bar">
-            <div class="methods" role="radiogroup" aria-label="{{terminal}}">
-              <label><input type="radio" name="boot" value="disk" checked>{{diskMode}}</label>
-              <label><input type="radio" name="boot" value="source">{{sourceMode}}</label>
-            </div>
+            <svg aria-hidden="true"><use href="#terminal"/></svg>{{terminal}}
             <button hidden data-copied="{{copied}}" data-manual="{{manual}}">
               <svg aria-hidden="true"><use href="#copy"/></svg><span aria-live="polite">{{copy}}</span>
             </button>
           </div>
-          <pre class="disk" tabindex="0"><code>base=https://jihoop-lang.github.io/jihoox/download
-fw=/usr/share/OVMF
-curl -fLO "$base/jihoox-desktop.img" &amp;&amp;
-curl -fLO "$base/jihoox-desktop.img.sha256" &amp;&amp;
-sha256sum -c jihoox-desktop.img.sha256 &amp;&amp;
-qemu-system-x86_64 -machine q35,accel=tcg \
-  -cpu qemu64 -m 512M -smp 2 -nic none \
-  -drive if=pflash,format=raw,readonly=on,file="$fw/OVMF_CODE_4M.fd" \
-  -drive if=pflash,format=raw,snapshot=on,file="$fw/OVMF_VARS_4M.fd" \
-  -drive if=virtio,format=raw,readonly=on,file=jihoox-desktop.img \
-  -no-reboot -serial stdio -monitor none</code></pre>
-          <pre class="source" tabindex="0"><code>git clone --depth 1 --branch v0.30.0 \
-  https://github.com/jihoop-lang/jihoop.git &amp;&amp;
-git clone --depth 1 \
-  https://github.com/jihoop-lang/jihoox.git &amp;&amp;
-./jihoop/bootstrap/stage1 &amp;&amp;
-export PATH="$PWD/jihoop/out:$PATH" &amp;&amp;
-cd jihoox &amp;&amp;
-jihoop -C desktop fetch --locked &amp;&amp;
-jihoop build gui --offline -O3</code></pre>
+          <pre tabindex="0"><code>git clone https://github.com/jihoop-lang/jihoop.git
+git clone https://github.com/jihoop-lang/jihoox.git
+./jihoop/bootstrap/stage1
+export PATH="$PWD/jihoop/out:$PATH"
+cd jihoox
+jihoop build boot --offline -O3</code></pre>
           <p role="status"></p>
         </div>
       </div>
@@ -155,8 +117,6 @@ jihoop build gui --offline -O3</code></pre>
   <footer>
     <div class="wrap">
       <a href="https://jihoop-lang.github.io/{{loc}}#projects">{{project}} <svg aria-hidden="true"><use href="#external"/></svg></a>
-      <a href="https://github.com/jihoop-lang/jihoox/blob/main/docs/{{loc}}sdk.md">Jihoox API</a>
-      <a href="https://github.com/jihoop-lang/jihoox/blob/main/docs/{{loc}}graphics.md">{{graphics}}</a>
       <a href="https://github.com/jihoop-lang/jihoox/blob/main/docs/{{loc}}kernel.md">{{kernel}}</a>
       <a href="https://github.com/jihoop-lang/jihoox/blob/main/docs/{{loc}}smp.md">{{smp}}</a>
       <a href="https://github.com/jihoop-lang/jihoox/blob/main/docs/{{loc}}nvme.md">{{disk}}</a>

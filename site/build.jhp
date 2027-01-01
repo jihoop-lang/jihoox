@@ -51,7 +51,7 @@ pub fn build(ctx: *Context, dir: str) {
     for name in entries(ctx, "site/assets") {
         publish_file(ctx, format(mem, f"{dir}/assets/{name}"), read(ctx, format(mem, f"site/assets/{name}")))
     }
-    for name in ["boot.png", "editor.png", "desktop.png", "desktop.ko.png"] {
+    for name in ["boot.png", "editor.png"] {
         publish_file(ctx, format(mem, f"{dir}/assets/{name}"), read(ctx, format(mem, f"docs/{name}")))
     }
     publish_file(ctx, format(mem, f"{dir}/.nojekyll"), "")

@@ -127,12 +127,8 @@ pub fn init(p: *Process, volume: *Volume, exe: str) {
     p.volume = volume
     p.cwd = retain(&volume.root)
     p.exe = retain(walk(p.cwd, exe, null).node)
-    standard_streams(p)
-}
-
-fn standard_streams(p: *Process) {
     for fd in 0..3 {
-        p.handles[fd].node = retain(&p.volume.console)
+        p.handles[fd].node = retain(&volume.console)
         if fd != 0 { p.handles[fd].flags = 1 }
     }
 }
@@ -221,16 +217,6 @@ pub fn inherit(p: *Process, parent: *Process, program: i64, cwd: i64, stdio: [3]
 // has already checked both paths and copied all three descriptor numbers.
 // In particular a CLOEXEC memfd used for capture must survive here.
 pub fn inherit_path(p: *Process, parent: *Process, path: str, cwd: str, stdio: [3]i64) -> i64 {
-    return child_files(p, parent, path, cwd, stdio, false)
-}
-
-// A session has its own stdin, stdout and stderr, even when the parent
-// redirected a stream or closed a descriptor. No file is implicitly shared.
-pub fn session(p: *Process, parent: *Process, path: str) -> i64 {
-    child_files(p, parent, path, "", zeroed([3]i64), true)
-}
-
-fn child_files(p: *Process, parent: *Process, path: str, cwd: str, stdio: [3]i64, fresh: bool) -> i64 {
     let v = parent.volume
     var dir = parent.cwd
     if cwd.len > 0 {
@@ -245,17 +231,14 @@ fn child_files(p: *Process, parent: *Process, path: str, cwd: str, stdio: [3]i64
     if exe.error != 0 { return exe.error }
     if exe.node == null { return -2 }
     if !regular_node(exe.node) || (exe.node.mode & 0o111) == 0 { return -13 }
-    if !fresh {
-        for fd in stdio {
-            let h = handle(parent, fd)
-            if h == null || (h.flags & O_PATH) != 0 { return -9 }
-        }
+    for fd in stdio {
+        let h = handle(parent, fd)
+        if h == null || (h.flags & O_PATH) != 0 { return -9 }
     }
     *p = zeroed(Process)
     p.volume = v
     p.cwd = retain(dir)
     p.exe = retain(exe.node)
-    if fresh { standard_streams(p); return 0 }
     for i, fd in stdio {
         let h = handle(parent, fd)
         if h == null { finish(p); return -9 }
@@ -660,10 +643,6 @@ pub struct PollResult { ready: i64, console: bool }
 // The caller has validated the complete writable vector. Determine
 // whether to wake on input from the same sample that sets revents.
 pub fn poll(p: *Process, entries: *PollEntry, count: i64, input_ready: bool) -> PollResult {
-    poll_streams(p, entries, count, input_ready, true)
-}
-
-pub fn poll_streams(p: *Process, entries: *PollEntry, count: i64, input_ready: bool, output_ready: bool) -> PollResult {
     var result = zeroed(PollResult)
     for i in 0..count {
         let fd = entries[i].fd as i64
@@ -675,8 +654,7 @@ pub fn poll_streams(p: *Process, entries: *PollEntry, count: i64, input_ready: b
             else {
                 if h.node == &p.volume.console && (requested & POLLIN) != 0 { result.console = true }
                 if h.node != &p.volume.console || input_ready { events = requested & POLLIN }
-                if h.node != &p.volume.console || output_ready { events = events | (requested & POLLOUT) }
-                else if (requested & POLLOUT) != 0 { result.console = true }
+                events = events | (requested & POLLOUT)
             }
         }
         if events != 0 { result.ready += 1 }

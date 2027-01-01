@@ -5,28 +5,12 @@ import "../../src/drivers/block.jhp" as block
 
 // Check doorbell bounds, page size, queue depth and NVM command support.
 pub fn test_capabilities() {
-    expect_equal(nvme.stride(0x12348086, 0x0f0107ff, 0x00400020, 0x10400), 4)
-    expect_equal(nvme.stride(0x12348086, 15, 0x00000828, 0x20000), 1024)
+    expect_equal(nvme.stride(0x0f0107ff, 0x00400020, 0x10400), 4)
+    expect_equal(nvme.stride(15, 0x00000828, 0x20000), 1024)
     for bad in [[14, 32, 0x10400], [0xffffffff, 32, 0x10400], [15, 0, 0x10400],
         [15, 0x10020, 0x10400], [15, 0x1020, 0x10400], [15, 0x29, 0x10400],
         [15, 0x2f, 0x10400], [15, 32, 0], [15, 32, 0xffffffff]] {
-        expect_equal(nvme.stride(0x12348086, bad[0], bad[1], bad[2]), 0)
-    }
-}
-
-// The exact QEMU 8.2 and 10.0 controller register dumps from Q35.
-pub fn test_qemu() {
-    let device = 0x00101b36
-    let low = 0x0f0107ff
-    let high = 0x00401820
-    expect_equal(nvme.stride(device, low, high, 0x10400), 4)
-    expect_equal(nvme.stride(device, low, 0x00400820, 0x10400), 4)
-    for other in [0x00011b36, 0x00108086, 0xffffffff] {
-        expect_equal(nvme.stride(other, low, high, 0x10400), 0)
-    }
-    for bad in [[low, high, 0x20000], [low - 1, high, 0x10400],
-        [low, 0x00401800, 0x10400], [low, 0x00401020, 0x10400], [low, high + 1, 0x10400]] {
-        expect_equal(nvme.stride(device, bad[0], bad[1], bad[2]), 0)
+        expect_equal(nvme.stride(bad[0], bad[1], bad[2]), 0)
     }
 }
 

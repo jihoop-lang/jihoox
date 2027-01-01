@@ -1,3 +1,0 @@
-import std.checked.package *
-
-pub def project : Package = package("jxinfo", "0.1.0", "src/main.jihoop")

@@ -1,27 +1,14 @@
 // The kernel lock protects this shared input queue. PS/2 and USB
 // keyboards share the US layout and Caps Lock but track their own held keys.
 import std.utf8 as utf8
-import "mouse.jhp" as mouse
 import "../text.jhp" as cells
 
 pub import "../api/keys.jhp" { LEFT, RIGHT, UP, DOWN, HOME, END, DELETE, PAGE_UP, PAGE_DOWN, TEXT }
 
 pub const CAPACITY = 256
 
-// Reserve the low 21 bits for a scalar. A marker keeps U+0080..00FF
-// distinct from the navigation byte range. Modifiers belong to a queued
-// event, not the state of the keyboard at the time of a later read.
-const UNICODE: u32 = 0x200000
-const CTRL: u32 = 0x400000
-const SHIFT: u32 = 0x800000
-
 pub struct Keys {
-    pointer: mouse.Pointer
-    private data: [CAPACITY]u32
-    private graphical: bool
-    private mods: i64
-    private abort: bool
-    private alts: u8
+    private data: [CAPACITY]u16
     private first: i64
     private count: i64
     private shifts: u8
@@ -31,37 +18,13 @@ pub struct Keys {
     private cr: bool
     private escape: u8
     private parameter: u8
-    private modifier: u8
     private idle: u8
     private serial_active: bool
-    private sequence: [4]u8
+    private sequence: [3]u8
     private used: i64
     private encoded: [4]u8
     private size: i64
 }
-
-pub fn acquire(q: *Keys, width: i64, height: i64) {
-    mouse.open(&q.pointer, width, height)
-    q.graphical = true
-}
-
-pub fn release(q: *Keys) {
-    mouse.close(&q.pointer)
-    q.graphical = false
-    // A queued application shortcut must never become a shell command.
-    q.first = 0
-    q.count = 0
-    q.controls = 0
-    q.shifts = 0
-    q.alts = 0
-    q.extended = false
-    q.escape = 0
-    q.used = 0
-    q.abort = false
-}
-
-pub fn abort_requested(q: *Keys) -> bool { q.abort }
-pub fn modifiers(q: *Keys) -> i64 { q.mods }
 
 fn navigation(final: u8, parameter: u8) -> u8 {
     if final == '~' {
@@ -95,49 +58,37 @@ pub fn serial(keys: *Keys, byte: u8) {
     if prefix == 27 && (byte == '[' || byte == 'O') {
         keys.escape = byte
         keys.parameter = 0
-        keys.modifier = 0
         return
     }
     if prefix == '[' && byte >= 0x20 && byte <= 0x3f {
-        // Accept one parameter and the standard xterm modifier suffix
-        // in graphics mode. Consume unsupported CSI through its final byte.
-        if keys.parameter == 0 { keys.parameter = byte }
-        else if keys.graphical && keys.modifier == 0 && byte == ';' { keys.modifier = byte }
-        else if keys.modifier == ';' && (byte == '2' || byte == '5' || byte == '6') { keys.modifier = byte }
-        else { keys.parameter = 255 }
+        // Only one digit is supported. Consume longer sequences through
+        // their final byte without leaking a partial command as text.
+        keys.parameter = if keys.parameter == 0 { byte } else { 255u8 }
         return
     }
     keys.escape = 0
     if (prefix == '[' || prefix == 'O') && byte >= 0x40 && byte <= 0x7e {
-        let m = keys.modifier
-        if keys.graphical && prefix == '[' && byte == 'Z' && keys.parameter == 0 {
-            press(keys, 9, true, false)
-        } else if m != ';' {
-            press(keys, navigation(byte, keys.parameter), m == '2' || m == '6', m == '5' || m == '6')
-        }
+        push(keys, navigation(byte, keys.parameter))
         return
     }
     if prefix == 27 { push(keys, 27) }
     if byte == 27 { keys.escape = 27; return }
     if byte >= 128 {
-        // A new lead or ASCII byte resynchronizes an incomplete prefix.
+        // All supported non-ASCII characters are three bytes. A new lead
+        // or ASCII byte resynchronizes after a truncated or invalid prefix.
         if (byte & 0xc0) != 0x80 {
             keys.sequence[0] = byte
-            keys.used = if byte >= 0xc2 && byte <= 0xf4 { 1 } else { 0 }
+            keys.used = if byte == 0xe3 || (byte >= 0xea && byte <= 0xed) { 1 } else { 0 }
             return
         }
         let i = keys.used
         if i < 1 || i >= keys.sequence.len { return }
         keys.sequence[i] = byte
         keys.used += 1
-        let lead = keys.sequence[0]
-        let need = if lead < 0xe0 { 2 } else if lead < 0xf0 { 3 } else { 4 }
-        if keys.used == need {
+        if keys.used == keys.sequence.len {
             keys.used = 0
             let s = utf8.decode_slice(keys.sequence[..])
-            if s.valid && (keys.graphical || cells.hangul(s.code)) {
-                enqueue(keys, UNICODE | s.code as u32)
-            }
+            if s.valid && cells.hangul(s.code) { enqueue(keys, s.code as u16) }
         }
         return
     }
@@ -159,10 +110,10 @@ pub fn serial_tick(keys: *Keys) {
 
 pub fn push(keys: *Keys, byte: u8) {
     if byte == 0 || byte == TEXT { return }
-    enqueue(keys, byte as u32)
+    enqueue(keys, byte as u16)
 }
 
-fn enqueue(keys: *Keys, byte: u32) {
+fn enqueue(keys: *Keys, byte: u16) {
     if keys.count == keys.data.len {
         if byte != 27 && byte != 3 { return }
         keys.count -= 1
@@ -173,14 +124,12 @@ fn enqueue(keys: *Keys, byte: u32) {
 
 pub fn pop(keys: *Keys) -> u8 {
     keys.size = 0
-    keys.mods = 0
     if keys.count == 0 { return 0 }
     let value = keys.data[keys.first & (CAPACITY - 1)]
     keys.first = (keys.first + 1) & (CAPACITY - 1)
     keys.count -= 1
-    keys.mods = (value >> 22) as i64
-    if (value & UNICODE) == 0 { return value as u8 }
-    keys.size = utf8.encode((value & 0x1fffff) as i64, &keys.encoded)
+    if value <= 255 { return value as u8 }
+    keys.size = utf8.encode(value as i64, &keys.encoded)
     TEXT
 }
 
@@ -208,38 +157,18 @@ pub fn interrupted(keys: *Keys) -> bool {
 pub fn caps_lock(keys: *Keys) { keys.caps = !keys.caps }
 
 // Both keyboard drivers translate the physical key to its unshifted byte.
-// Keep the emergency chord in the input worker, even for an application
-// which never reads its events.
-pub fn chord(q: *Keys, ch: u8, shift: bool, control: bool, alt: bool) {
-    if q.graphical && ch == 27 && control && alt { q.abort = true; return }
-    press(q, ch, shift, control)
-}
-
-fn emit(keys: *Keys, ch: u8, shift: bool, control: bool) {
-    if ch == 0 || ch == TEXT { return }
-    if !keys.graphical { push(keys, ch); return }
-    var value = ch as u32
-    if control { value = value | CTRL }
-    if shift { value = value | SHIFT }
-    enqueue(keys, value)
-}
-
 pub fn press(keys: *Keys, ch: u8, shift: bool, control: bool) {
     if ch >= 'a' && ch <= 'z' {
-        if control {
-            if keys.graphical { emit(keys, ch, shift, true) }
-            else { push(keys, ch - 'a' + 1) }
-            return
-        }
-        if shift != keys.caps { emit(keys, ch - 'a' + 'A', shift, false); return }
+        if control { push(keys, ch - 'a' + 1); return }
+        if shift != keys.caps { push(keys, ch - 'a' + 'A'); return }
     } else if shift {
         let plain: str = "1234567890-=[]\\;'\x60,./"
         let upper: str = "!@#$%^&*()_+{}|:\"~<>?"
         for i, key in plain {
-            if ch == key && i < upper.len { emit(keys, upper[i], shift, control); return }
+            if ch == key && i < upper.len { push(keys, upper[i]); return }
         }
     }
-    emit(keys, ch, shift, control)
+    push(keys, ch)
 }
 
 // Decode the translated set-1 scan codes of a PC keyboard.
@@ -254,19 +183,13 @@ pub fn scan(keys: *Keys, code: u8) {
         else { keys.controls = keys.controls & (bit ^ 255) }
         return
     }
-    if index == 56 {
-        let bit = if extended { 2u8 } else { 1u8 }
-        if code < 128 { keys.alts = keys.alts | bit }
-        else { keys.alts = keys.alts & (bit ^ 255) }
-        return
-    }
     if extended {
-        if code == 28 { press(keys, 10, keys.shifts != 0, keys.controls != 0) }
+        if code == 28 { push(keys, 10) }
         // Only E0 make codes. The same base codes on the keypad have
         // no E0 prefix, and break codes have the high bit set.
         let nav = [HOME, UP, PAGE_UP, 0, LEFT, 0, RIGHT, 0, END, DOWN, PAGE_DOWN, 0, DELETE]
         let at = code as i64 - 0x47
-        if at >= 0 && at < nav.len { press(keys, nav[at], keys.shifts != 0, keys.controls != 0) }
+        if at >= 0 && at < nav.len { push(keys, nav[at]) }
         return
     }
     if index == 42 || index == 54 {
@@ -278,7 +201,7 @@ pub fn scan(keys: *Keys, code: u8) {
     if code >= 128 { return }
     if code == 58 { caps_lock(keys); return }
     let plain: str = "\0\x1b1234567890-=\x08\tqwertyuiop[]\n\0asdfghjkl;'\x60\0\\zxcvbnm,./\0*\0 "
-    if index >= 0 && index < plain.len { chord(keys, plain[index], keys.shifts != 0, keys.controls != 0, keys.alts != 0) }
+    if index >= 0 && index < plain.len { press(keys, plain[index], keys.shifts != 0, keys.controls != 0) }
 }
 
 pub fn pending(keys: *Keys) -> bool { keys.count != 0 }

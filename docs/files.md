@@ -8,7 +8,7 @@ from the same volume as the kernel before it exits boot services.
 The [RAM filesystem](../src/fs/ramfs.jhp) then owns the guest's directory
 tree. Files written by one program are visible to later programs in the
 same boot. [NVMe](nvme.md) and [studio](studio.md) restore a saved
-`/work` on reboot. In either mode, run `jihoox.sync()` to persist changes.
+`/work` on reboot. In either mode, run `:sync` to persist changes.
 
 ## Add a file
 
@@ -16,29 +16,28 @@ Place a regular file under [root](../root/) and run `jihoop build`.
 For example, [root/examples/hello.jhp](../root/examples/hello.jhp)
 appears as `/examples/hello.jhp`. The [packer](../tools/pack.jhp) reserves
 `/bin/jihoop` for the `x86_64-jihoox` compiler, `/bin/shell` for the prompt,
-`/bin/edit` for the editor, `/hello` for the checked greeting, `/lib` for the libraries,
+`/bin/edit` for the editor, `/lib` for the libraries,
 `/src` for the [kernel sources](../src/) and `/boot` for boot metadata.
 It visits regular files in byte order, skips symlinks and omits empty
 directories. Changes to timestamps alone leave the archive unchanged.
 The kernel prepares `/tmp` at mount time and sets `TMPDIR=/tmp`.
 It keeps the [package version](../project.jhp) from `/boot/version`,
-the mode and the optimization level for [`jihoox.fetch()`](workspace.md#system-summary)
+the mode and the optimization level for [`:fetch`](workspace.md#system-summary)
 even if you later edit the files in RAM.
 
-Use `jihoox.run("/examples/memory.jhp")` to pass a source path as a single
-argument to `jihoop run --offline`.
-This example tests page reuse across a timer tick.
-The [greeting](../root/examples/greet.jhp) uses standard input.
+Use `:run path` to pass a guest path as one argument to `jihoop run --offline`.
+For example, `/examples/memory.jhp` tests page reuse across a timer tick.
+The default [greeting](../root/examples/greet.jhp) uses standard input.
 It reads one byte at a time, so the kernel retains the rest of each
 submitted line until the program asks for more.
 
-The [workspace](workspace.md) lists guest paths with `jihoox.list("/")`. `:save`
+The [workspace](workspace.md) lists guest paths with `:ls`. `:save`
 creates a new file containing the current declarations. The editor stages
 a complete replacement in RAM before publishing a save. Open handles
 still refer to the old inode. On failure the existing name is unchanged.
 
-`jihoox.kernel_check()` uses `/boot/opt` to match the host optimization level.
-It writes `/rebuilt.efi`. A background rebuild with `jihoox.rebuild()` writes
+`:kernel` uses `/boot/opt` to match the host optimization level.
+It writes `/rebuilt.efi`. A background rebuild with `:bg :kernel` writes
 `/background.efi`. Each compares its result with the boot-time copy at
 `/boot/original.efi`. The test volume sets `/boot/mode` to `verify`.
 Interactive volumes use `interactive`. The [USB build](usb.md) selects
@@ -55,7 +54,7 @@ fails, reads back the bytes and removes its file. It also checks that an
 ordinary file cannot have children. A successful run prints
 `Jihoox read back 12 bytes`.
 
-Run `jihoox.run("/examples/directory.jhp")` to create, enumerate and remove
+Run `:run /examples/directory.jhp` to create, enumerate and remove
 8,192 small files. The [directory example](../root/examples/directory.jhp)
 checks each name exactly once regardless of listing order. It refuses
 to reuse an existing directory. With no argument it uses
@@ -77,17 +76,16 @@ to reuse an existing directory. With no argument it uses
 
 ## Save only if the file still matches
 
-Run `jihoox.run("/examples/replace.jhp")`. The [example](../root/examples/replace.jhp)
+Run `:run /examples/replace.jhp`. The [example](../root/examples/replace.jhp)
 tries two edits based on the same original text. A successful run prints
 `First save kept, stale edits rejected` and removes its temporary files.
 
-Use `import jihoox.file` with the JX64 `files` grant. The [SDK](../src/sdk/file.jhp)
-accepts absolute paths shorter than `file.PATH_MAX` (4,096 bytes). Use
+The [JX64 client](../src/client/file.jhp) accepts absolute paths. Use
 `read(path, dest)` to get the byte count or `-2` for a missing file.
 Keep a copy of those bytes. Pass `save(path, exists, original, next)`
 the existence flag and original bytes from that read. A missing file
 uses `false` and `""`. An existing empty file uses `true` and `""`.
-Each version can contain up to `file.LIMIT` (65,536 bytes) including embedded NULs.
+Each version can contain up to 65,536 bytes including embedded NULs.
 
 A save returns 0 on success or `-11` if the file appeared, disappeared
 or changed contents. Even a save with unchanged text checks the original.
@@ -97,7 +95,7 @@ matches. A changed file keeps its mode, and open readers retain the old
 inode. An unchanged file keeps its inode. Use `current(path, exists, original)`
 to check without writing. Another writer can act after that check.
 
-The [request](../src/sdk/replace_abi.jhp) is a Jihoox extension to the JX64
+The [request](../src/api/replace.jhp) is a Jihoox extension to the JX64
 `files` service. Call `0x4a580038` with the address of an eight-byte-aligned
 `Request` in RDI. The three counted strings are followed by a flags word.
 `EXISTS` (1) expects a regular file. `CHECK` (2) requires an empty `next` and
@@ -148,7 +146,7 @@ passes input and collects both output streams.
 
 The [terminal](../src/kernel/tty.jhp) keeps settings per process. Use
 `std.terminal.raw` for a one-byte read or normal line input for editing
-and echo. A detached job waits for `jihoox.foreground(pid)` before taking console input.
+and echo. A detached job waits for `:fg` before taking console input.
 The [key example](../root/examples/keys.jhp) prints the bytes of an arrow key.
 
 A process can hold 64 descriptors. File access uses one identity. There is no multi-user permission
@@ -272,14 +270,6 @@ the version number and file count. Each record contains the path length,
 file length, path bytes and file bytes, in that order. Every integer is an
 unsigned 32-bit little-endian word. There is no padding or terminator.
 
-The kernel and the host packer import the same
-[checked word operations](../src/fs/words.jihoop). The kernel lends the mapped image
-as `&Bytes` for unaligned reads. A short read becomes `-1`, outside the
-range of all valid words. The packer lends four writable bytes and
-rejects values that would lose bits. Two scalar proofs establish these
-range properties. The host tests also check byte order and that a failed
-write leaves all bytes unchanged.
-
 Paths are absolute, with at most 4095 bytes and 255 bytes per component.
 The mount rejects NUL, empty components, `.`, `..`, duplicate names, file
 and directory conflicts, incomplete records and trailing bytes.
@@ -290,13 +280,9 @@ accepted byte ranges fit their limit and have exactly the requested
 length. The caller remains responsible for memory mappings and ownership.
 
 Run the host checks from the repository root.
-The proof case needs `jproof` on `PATH` or the path to the checker in `JPROOF`.
 
 ```sh
 jihoop check --target uefi --lib --explain src/fs/bounds.jhp
-jihoop check --offline --target uefi --lib --static-safety src/fs/archive.jhp
-jihoop test --offline -O3 fs/words fs/count fs/archive fs/pack
-jihoop test --offline memory_proof/archive_word
 jihoop test fs/guest fs/compiler fs/exec fs/inherit fs/duplicate fs/poll
 jihoop test --offline -O3 fs replace catalog
 ```

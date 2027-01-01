@@ -44,7 +44,7 @@ fn run_program(p: *Panel) -> bool {
 fn check_buffer(p: *Panel) -> bool {
     let b = &p.buffer
     p.check = zeroed(Check)
-    if editor.plain(b) { p.message = "Only .jhp and .jihoop files can be checked."; return true }
+    if editor.plain(b) { p.message = "Only .jhp files can be checked."; return true }
     if !save_buffer(p) { return true }
     close_panel(p)
     println("Checking", p.path)
@@ -78,9 +78,6 @@ fn check_buffer(p: *Panel) -> bool {
         if diagnostic.suggestion(report) != "" {
             p.check.revision = editor.revision(b)
             message(p, [p.message, "   Ctrl+T fix"])
-        } else if diagnostic.note(report) != "" {
-            p.check.revision = editor.revision(b)
-            message(p, [p.message, "   Ctrl+T note"])
         }
     }
     true
@@ -89,23 +86,11 @@ fn check_buffer(p: *Panel) -> bool {
 fn offer(p: *Panel, b: *editor.Buffer) {
     let c = &p.check
     let report = &c.report
-    if c.revision == 0 || c.revision != editor.revision(b) {
+    let next = diagnostic.preview(diagnostic.suggestion(report))
+    if c.revision == 0 || c.revision != editor.revision(b) || next == "" {
         p.message = "Press Ctrl+K to check this version for a suggestion."
         return
     }
-    let note = diagnostic.note(report)
-    if note != "" {
-        let back = editor.cursor(b) == report.related
-        let at = if back { report.offset } else { report.related }
-        let size = if back { report.length } else { report.related_length }
-        if !editor.seek(b, at) { return }
-        p.prompt.highlight = diagnostic.mark(editor.text(b), at, size)
-        if back { message(p, [diagnostic.summary(report), "   Ctrl+T note"]) }
-        else { message(p, [note, "   Ctrl+T back"]) }
-        return
-    }
-    let next = diagnostic.preview(diagnostic.suggestion(report))
-    if next == "" { return }
     c.origin = editor.bookmark(b)
     c.serial = p.scroll
     if !editor.seek(b, report.first) { return }

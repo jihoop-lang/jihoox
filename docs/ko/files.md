@@ -7,7 +7,7 @@
 종료하기 전에 커널을 불러온 볼륨에서 아카이브를 읽습니다. 그 뒤에는
 [RAM 파일 시스템](../../src/fs/ramfs.jhp)이 게스트의 디렉터리 트리를 관리합니다.
 한 프로그램이 쓴 파일을 같은 부팅 세션에서 실행하는 다음 프로그램이 읽을 수
-있습니다. [NVMe](nvme.md)와 [studio](studio.md) 모드에서는 `jihoox.sync()`로 저장한
+있습니다. [NVMe](nvme.md)와 [studio](studio.md) 모드에서는 `:sync`로 저장한
 `/work`를 다음 부팅에 복원합니다.
 
 ## 파일 추가하기
@@ -16,29 +16,28 @@
 예를 들어 [root/examples/hello.jhp](../../root/examples/hello.jhp)는
 게스트의 `/examples/hello.jhp`가 됩니다. [패커](../../tools/pack.jhp)는
 `/bin/jihoop`에 `x86_64-jihoox`용 컴파일러를, `/bin/shell`에 셸을,
-`/bin/edit`에 편집기를, `/hello`에 인사 프로그램을, `/lib`에 라이브러리를
-넣습니다. `/src`에는 [커널 소스](../../src/)를, `/boot`에는
+`/bin/edit`에 편집기를, `/lib`에 라이브러리를 넣습니다. `/src`에는 [커널 소스](../../src/)를, `/boot`에는
 부팅 정보를 넣습니다. 이 경로들은 패커가 예약해 둡니다. 파일은 경로의 바이트
 순서대로 담고 심볼릭 링크와 빈 디렉터리는 건너뜁니다. 파일의 수정 시각만
 바뀌면 아카이브 내용은 그대로입니다. 커널은 마운트할 때 `/tmp`를 준비하고
 `TMPDIR=/tmp`를 설정합니다.
 커널은 `/boot/version`의 [패키지 버전](../../project.jhp)과 부팅 모드, 최적화
 수준을 마운트할 때 저장합니다. RAM에서 파일을 편집해도
-[`jihoox.fetch()`](workspace.md#시스템-정보-보기)는 부팅 당시 값을 보여 줍니다.
+[`:fetch`](workspace.md#시스템-정보-보기)는 부팅 당시 값을 보여 줍니다.
 
-`jihoox.run("/examples/memory.jhp")`를 입력하면 소스 파일 경로가
-`jihoop run --offline`의 인수 하나로 전달됩니다. 이 예제는 타이머 인터럽트 전후의
-페이지 재사용을 검사합니다. [인사 예제](../../root/examples/greet.jhp)는
+`:run 경로`를 입력하면 게스트 파일 경로가 `jihoop run --offline`의 인수 하나로
+전달됩니다. 예를 들어 `/examples/memory.jhp`는 타이머 인터럽트 전후의
+페이지 재사용을 검사합니다. 기본 [인사 예제](../../root/examples/greet.jhp)는
 표준 입력을 한 바이트씩 읽습니다. 커널은 입력한 줄에서 읽지 않은 부분을
 다음 읽기 요청까지 보관합니다.
 
-[작업 공간](workspace.md)에서 `jihoox.list("/")`로 파일을 확인하고 `:save`로 현재 선언을
+[작업 공간](workspace.md)에서 `:ls`로 파일을 확인하고 `:save`로 현재 선언을
 새 파일에 담을 수 있습니다. 편집기는 교체할 내용을 RAM에 모두 쓴 뒤 파일
 이름에 연결합니다. 이미 열린 파일은 기존 inode를 계속 사용합니다.
 저장에 실패하면 이전 파일이 그대로 남습니다.
 
-`jihoox.kernel_check()`를 호출하면 `/boot/opt`에서 호스트의 최적화 수준을 읽고 커널을
-`/rebuilt.efi`로 빌드합니다. `jihoox.rebuild()`의 백그라운드 빌드는
+`:kernel`을 입력하면 `/boot/opt`에서 호스트의 최적화 수준을 읽고 커널을
+`/rebuilt.efi`로 빌드합니다. `:bg :kernel`의 백그라운드 빌드는
 `/background.efi`를 사용합니다. 두 명령 모두 결과 파일을 부팅 이미지
 사본인 `/boot/original.efi`와 비교합니다. 테스트용 볼륨은 `/boot/mode`에
 `verify`를, 일반 볼륨은 `interactive`를 넣습니다. [USB 빌드](usb.md)는
@@ -54,7 +53,7 @@
 없는지도 검사한 뒤, 만든 파일을 삭제합니다. 성공하면
 `Jihoox read back 12 bytes`를 출력합니다.
 
-`jihoox.run("/examples/directory.jhp")`를 실행하면 작은 파일 8,192개를 만들고 목록을
+`:run /examples/directory.jhp`를 실행하면 작은 파일 8,192개를 만들고 목록을
 읽은 뒤 삭제합니다. [디렉터리 예제](../../root/examples/directory.jhp)는
 순서와 상관없이 각 이름이 정확히 한 번씩 나타나는지 확인합니다.
 이미 있는 디렉터리는 사용하지 않습니다. 인수를 생략하면
@@ -74,18 +73,17 @@
 
 ## 원본이 그대로일 때만 저장하기
 
-`jihoox.run("/examples/replace.jhp")`를 실행해 보세요.
+`:run /examples/replace.jhp`를 실행해 보세요.
 [예제](../../root/examples/replace.jhp)는 같은 원본에서 시작한 두 편집 결과를
 차례로 저장해 봅니다. 성공하면 임시 파일을 지우고
 `First save kept, stale edits rejected`를 출력합니다.
 
-JX64 `files` 권한으로 `import jihoox.file`을 사용하세요. [SDK](../../src/sdk/file.jhp)는
-`file.PATH_MAX`(4,096바이트)보다 짧은 절대 경로를 받습니다.
+[JX64 클라이언트](../../src/client/file.jhp)는 절대 경로를 받습니다.
 `read(path, dest)`는 읽은 바이트 수를 반환합니다. 파일이 없으면 `-2`를
 반환합니다. 읽어 둔 원본을 보관하고, `save(path, exists, original, next)`에
 읽을 당시의 파일 존재 여부와 원본 바이트를 넘깁니다. 파일이 없었으면
 `false`와 `""`를, 빈 파일이 있었으면 `true`와 `""`를 사용합니다.
-원본과 새 내용은 각각 NUL을 포함해 최대 `file.LIMIT`(65,536바이트)입니다.
+원본과 새 내용은 각각 NUL을 포함해 최대 65,536바이트입니다.
 
 저장에 성공하면 0을, 파일이 새로 생겼거나 사라졌거나 내용이 달라졌으면
 `-11`을 반환합니다. 편집한 내용이 없어도 원본을 확인합니다.
@@ -96,7 +94,7 @@ JX64 `files` 권한으로 `import jihoox.file`을 사용하세요. [SDK](../../s
 `current(path, exists, original)`로 저장 없이 확인할 수도 있습니다.
 확인 직후에 다른 프로그램이 파일을 바꿀 수 있습니다.
 
-[요청](../../src/sdk/replace_abi.jhp)은 Jihoox가 JX64 `files` 서비스에 추가한
+[요청](../../src/api/replace.jhp)은 Jihoox가 JX64 `files` 서비스에 추가한
 기능입니다. 8바이트 경계에 정렬한 `Request`의 주소를 RDI에 넣고
 `0x4a580038`을 호출합니다. 길이를 포함한 문자열 세 개 뒤에 플래그 한 워드가
 옵니다. `EXISTS`(1)는 기존 일반 파일을 기대합니다. `CHECK`(2)는 `next`를
@@ -147,7 +145,7 @@ init은 프로그램에 콘솔 디스크립터 3개를 전달합니다. `std.pro
 
 [터미널](../../src/kernel/tty.jhp)은 설정을 프로세스마다 따로 보관합니다.
 `std.terminal.raw`로 한 바이트씩 읽거나 일반 줄 입력으로 편집하고 입력을
-화면에 표시할 수 있습니다. 백그라운드 작업은 `jihoox.foreground(pid)`를 실행할 때까지 콘솔
+화면에 표시할 수 있습니다. 백그라운드 작업은 `:fg`를 실행할 때까지 콘솔
 입력을 기다립니다. [키 예제](../../root/examples/keys.jhp)는 방향키의
 입력 바이트를 출력합니다.
 
@@ -275,14 +273,6 @@ COM1에서 `:run /examples/directory.jhp`를 실행하면 게스트 내 컴파�
 바이트 순서로 구성됩니다. 모든 정수는 리틀 엔디언 부호 없는 32비트
 값입니다. 패딩이나 끝을 표시하는 문자는 없습니다.
 
-커널과 호스트 패커는 같은 [워드 연산 모듈](../../src/fs/words.jihoop)을
-가져옵니다. 커널은 매핑한 이미지를 읽기 전용 `&Bytes`로 빌려주므로
-정렬되지 않은 위치에서도 복사 없이 읽습니다. 읽을 바이트가 부족하면
-유효한 워드의 범위 밖인 `-1`을 반환합니다. 패커는 쓸 수 있는 4바이트를
-빌려주고, 변환할 때 비트가 사라지는 값은 거부합니다. 두 정리는
-각 정수 범위의 성질을 증명합니다. 호스트 테스트로 바이트 순서와 쓰기 실패 시
-모든 바이트가 그대로 유지되는지도 확인합니다.
-
 절대 경로는 4095바이트까지, 각 경로 구성 요소는 255바이트까지 허용합니다.
 NUL, 빈 구성 요소, `.`, `..`, 중복 이름, 파일과 디렉터리 간 이름 충돌,
 잘린 레코드나 마지막 레코드 뒤에 남는 바이트가 있으면 마운트에 실패합니다.
@@ -293,13 +283,9 @@ Jihoop은 이 함수가 허용한 바이트 범위가 상한을 넘지 않고 �
 일치함을 증명합니다. 메모리 매핑과 소유권은 호출하는 쪽에서 관리합니다.
 
 저장소 루트에서 호스트 검사를 실행합니다.
-증명 테스트에는 `PATH`에 있는 `jproof`나 `JPROOF`로 지정한 검사기가 필요합니다.
 
 ```sh
 jihoop check --target uefi --lib --explain src/fs/bounds.jhp
-jihoop check --offline --target uefi --lib --static-safety src/fs/archive.jhp
-jihoop test --offline -O3 fs/words fs/count fs/archive fs/pack
-jihoop test --offline memory_proof/archive_word
 jihoop test fs/guest fs/compiler fs/exec fs/inherit fs/duplicate fs/poll
 jihoop test --offline -O3 fs replace catalog
 ```

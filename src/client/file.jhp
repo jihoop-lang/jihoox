@@ -1,1 +1,52 @@
-pub import "../sdk/file.jhp" *
+// Bounded whole-file reads and conditional publication for JX64 programs.
+import libjihoop.platform { os_open_private, os_fd_info, os_read, os_close, OS_REGULAR }
+import std.bytes { copy_into }
+import "../api/replace.jhp" as replace
+
+// Return the byte count. Only -2 denotes a missing file. Keep the same
+// descriptor throughout so a concurrent rename cannot splice two versions.
+pub fn read(path: str, dest: [var]u8) -> i64 {
+    let status = replace.path_status(path)
+    if status != 0 { return status }
+    var name = zeroed([replace.PATH_MAX]u8)
+    if !copy_into(name[..], path) { return -36 }
+    let fd = os_open_private(&name[0])
+    if fd < 0 { return fd }
+    let result = read_fd(fd, dest)
+    let closed = os_close(fd)
+    if result >= 0 && closed < 0 { return closed }
+    result
+}
+
+fn read_fd(fd: i64, dest: [var]u8) -> i64 {
+    let info = os_fd_info(fd)
+    if info.status != 0 { return info.status }
+    if info.kind != OS_REGULAR { return -21 }
+    if info.size > dest.len || info.size > replace.LIMIT { return -27 }
+    let n = os_read(fd, dest.data, info.size)
+    if n < 0 { return n }
+    if n != info.size { return -11 }
+    // Detect an in-place append between stat and read, even at the limit.
+    var extra: u8 = 0
+    let tail = os_read(fd, &extra, 1)
+    if tail < 0 { return tail }
+    if tail != 0 { return -11 }
+    n
+}
+
+fn submit(path: str, exists: bool, original: str, next: str, check: bool) -> i64 {
+    var flags = if exists { replace.EXISTS } else { 0 }
+    if check { flags = flags | replace.CHECK }
+    var request = replace.Request { path, original, next, flags }
+    syscall(replace.NR, &request)
+}
+
+// Check unchanged saves too. A new empty file still needs to be created.
+pub fn save(path: str, exists: bool, original: str, next: str) -> i64 {
+    if exists && original == next { return submit(path, true, original, "", true) }
+    submit(path, exists, original, next, false)
+}
+
+pub fn current(path: str, exists: bool, original: str) -> bool {
+    submit(path, exists, original, "", true) == 0
+}

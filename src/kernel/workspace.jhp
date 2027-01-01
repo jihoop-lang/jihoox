@@ -9,7 +9,6 @@ struct Workspace {
     devices: str
     ps2: bool
     overview: bool
-    shutdown_requested: bool
 }
 
 fn note(log: *Log, text: str) { styled(log, text, fb.MUTED) }
@@ -51,16 +50,26 @@ fn executable(k: *Kernel, path: str) -> bool {
     describe(fs.file(k.disk, path)).entry != 0
 }
 
-// The command parser lives in the shell. An SDK launch reaches this
-// function with its original argument boundaries, including empty words.
-fn run_args(k: *Kernel, path: str, args: []str) -> i64 {
+fn run_command(k: *Kernel, text: str, background: bool) {
+    var input = zeroed(invocation.Input)
+    if fs.regular(k.disk, text) { input.path = text }
+    else if !invocation.parse(&input, text) {
+        problem(&k.log, "Check argument count, quotes and escapes after --.\n")
+        return
+    }
+    if background { start_job(k, Program, input.path, input.args, true); return }
+    let path = if input.path == "" { "/examples/greet.jhp" } else { input.path }
+    run_args(k, path, input.args)
+}
+
+fn run_args(k: *Kernel, path: str, args: []str) {
     var full = zeroed(line.Line)
-    if !program_path(k, &full, path) { return -2 }
+    if !program_path(k, &full, path) { return }
     let name = line.text(&full)
     var argv = zeroed([jx.LAUNCH_WORDS]str)
     let words = invocation.vector(argv[..], name, executable(k, name), args)
-    if words.len == 0 { problem(&k.log, "Too many arguments for this program.\n"); return -7 }
-    run(k, words)
+    if words.len == 0 { problem(&k.log, "Too many arguments for this program.\n"); return }
+    report_exit(k, run(k, words))
 }
 
 fn report_exit(k: *Kernel, status: i64) {
@@ -72,7 +81,7 @@ fn report_exit(k: *Kernel, status: i64) {
     }
 }
 
-fn project_command(k: *Kernel, command: i64, path: str) {
+fn project_command(k: *Kernel, command: str, path: str) {
     let item = fs.item(k.disk, path)
     if item.inode == 0 { problem(&k.log, "Path not found.\n"); return }
     var absolute = zeroed(line.Line)
@@ -81,17 +90,40 @@ fn project_command(k: *Kernel, command: i64, path: str) {
     let target = line.text(&absolute)
     var status = 0
     if item.directory {
-        let op = if command == ctrl.CHECK { "check" } else if command == ctrl.BUILD { "build" } else { "test" }
+        let op = if command == ":check" { "check" } else if command == ":build" { "build" } else { "test" }
         status = run(k, ["/bin/jihoop", "-C", target, op, "--offline"])
-    } else if command == ctrl.CHECK {
+    } else if command == ":check" {
         status = run(k, ["/bin/jihoop", "check", "--offline", target])
     } else {
         problem(&k.log, "Choose a project directory.\n")
         return
     }
     if status != 0 { report_exit(k, status) }
-    else if command == ctrl.CHECK { styled(&k.log, "Check passed.\n", fb.OKAY) }
-    else if command == ctrl.BUILD { styled(&k.log, "Build complete.\n", fb.OKAY) }
+    else if command == ":check" { styled(&k.log, "Check passed.\n", fb.OKAY) }
+    else if command == ":build" { styled(&k.log, "Build complete.\n", fb.OKAY) }
+}
+
+// Read the inventory captured at boot and the live counters. This
+// command never probes devices, starts the compiler or syncs a disk.
+fn fetch_info(k: *Kernel, w: *Workspace, plain: bool) {
+    let log = &k.log
+    let screen = fb.surface(&log.console)
+    let storage = if k.storage.phase == block.Online {
+        if k.storage.mode == NvmeDisk { "NVMe /work" } else { "VirtIO /work" }
+    } else if k.storage.mode == RamOnly { "RAM only" } else { "RAM only (disk offline)" }
+    var info = fetch.Info {
+        version: k.boot_version, mode: k.boot_mode, opt: k.boot_opt,
+        product: smbios.product(&k.inventory), board: smbios.board(&k.inventory), cpu: smbios.processor(&k.inventory),
+        seconds: k.ticks / pic.HZ, online: k.machine.count,
+        cards: gpu.adapters(&k.graphics), renderer: gpu.renderer(&k.graphics, &log.console),
+        width: screen.width as i64, height: screen.height as i64,
+        installed_mib: k.inventory.installed_mib, total: k.pages.total, available: k.pages.available,
+        input: if xhci.online(k.usb) { "USB keyboard" } else if w.ps2 { "PS/2 keyboard" } else { "COM1" },
+        storage,
+    }
+    fb.begin_batch(&log.console)
+    defer fb.end_batch(&log.console)
+    fetch.render(&info, fb.width(&log.console), plain, fn(text, style) => styled(log, text, style))
 }
 
 fn system_info(k: *Kernel, w: *Workspace) {
@@ -112,7 +144,7 @@ fn system_info(k: *Kernel, w: *Workspace) {
     job_info(k)
     if acpi.available(&k.power) { write(log, "ACPI power off available\n") }
     else { note(log, "ACPI power off unavailable\n") }
-    note(log, "Use jihoox.log() for boot details.\n")
+    note(log, "Use :log for boot details.\n")
 }
 
 // Yield on the init stack during a bounded wait. The timer wakes init
@@ -124,55 +156,50 @@ fn sleep_init(k: *Kernel, ms: i64) {
     cpu.schedule()
 }
 
-// Only init calls this function, after the kernel has copied and checked
-// the exact number of words for this operation. No shell text reaches it.
-fn perform_control(k: *Kernel, w: *Workspace, op: i64, argv: []str) -> i64 {
+fn command(k: *Kernel, w: *Workspace, cmd: commands.Command) {
     let log = &k.log
-    if op == ctrl.RUN || op == ctrl.BACKGROUND {
-        if argv.len < 1 { return -22 }
-        if op == ctrl.BACKGROUND { return start_job(k, Program, argv[0], argv[1..], true) }
-        return run_args(k, argv[0], argv[1..])
+    let name = cmd.name
+    if job_command(k, name, cmd.arg) { return }
+    if commands.file_arg(name) { file_command(k, w, name, cmd.arg); return }
+    if name == ":fetch" {
+        if cmd.arg == "" || cmd.arg == "plain" { fetch_info(k, w, cmd.arg == "plain") }
+        else { problem(log, "Use :fetch or :fetch plain.\n") }
+        return
     }
-    if op >= ctrl.LIST {
-        if argv.len < 1 { return -22 }
-        if op >= ctrl.FOREGROUND && op <= ctrl.CANCEL { job_command(k, op, argv[0]); return 0 }
-        let second = if argv.len == 2 { argv[1] } else { "" }
-        file_command(k, w, op, argv[0], second)
-        return 0
+    if name == ":gpu" {
+        if cmd.arg == "" || cmd.arg == "probe" {
+            // The diagnostic's own output must not start another GPU
+            // command or change the counters while they are printed.
+            let held = fb.accelerated(&log.console) && fb.suspend(&log.console)
+            if cmd.arg == "" { gpu.report(&k.graphics, log) }
+            else { gpu.probe(&k.graphics, log) }
+            if held { fb.resume(&log.console) }
+        } else if cmd.arg == "on" { gpu.enable(&k.graphics, log, w.devices) }
+        else if cmd.arg == "off" { gpu.disable(&k.graphics, log) }
+        else if cmd.arg == "test" { w.overview = gpu.test(&k.graphics, log) }
+        else if cmd.arg == "sdma" { w.overview = gpu.test_sdma(&k.graphics, log) }
+        else { problem(log, "Use :gpu, :gpu on, :gpu off, :gpu probe, :gpu test or :gpu sdma.\n") }
+        return
     }
-    if op == ctrl.CHECKED || op == ctrl.CHECKED_KO {
-        let language = if op == ctrl.CHECKED_KO { "--ko" } else { "--en" }
-        report_exit(k, run(k, ["/bin/jihoop", "repl", "--checked", language]))
-    } else if op == ctrl.GPU || op == ctrl.GPU_PROBE {
-        // The diagnostic's own output must not change the counters while
-        // they are printed or start another GPU command.
-        let held = fb.accelerated(&log.console) && fb.suspend(&log.console)
-        if op == ctrl.GPU { gpu.report(&k.graphics, log) }
-        else { gpu.probe(&k.graphics, log) }
-        if held { fb.resume(&log.console) }
-    } else if op == ctrl.GPU_ON { gpu.enable(&k.graphics, log, w.devices) }
-    else if op == ctrl.GPU_OFF { gpu.disable(&k.graphics, log) }
-    else if op == ctrl.GPU_TEST { w.overview = gpu.test(&k.graphics, log) }
-    else if op == ctrl.GPU_SDMA { w.overview = gpu.test_sdma(&k.graphics, log) }
-    else if op == ctrl.NETWORK || op == ctrl.LINK_UP {
-        rtl8125.link(&k.ethernet, log, op == ctrl.LINK_UP, k.info.tsc_per_tick, fn(ms) => sleep_init(k, ms))
-    } else if op == ctrl.MORE { next_results(k, w) }
-    else if op == ctrl.SHUTDOWN { turn_off(k) }
-    else if op == ctrl.DISK || op == ctrl.SYNC {
-        let clean = storage_info(k, op == ctrl.SYNC)
+    if name == ":link" {
+        if cmd.arg != "" && cmd.arg != "up" { problem(log, "Use :link or :link up.\n"); return }
+        rtl8125.link(&k.ethernet, log, cmd.arg == "up", k.info.tsc_per_tick, fn(ms) => sleep_init(k, ms))
+        return
+    }
+    if cmd.arg.len > 0 { problem(log, "Unexpected argument. Try :help.\n"); return }
+    if name == ":more" { next_results(k, w) }
+    else if name == ":shutdown" { turn_off(k) }
+    else if name == ":disk" || name == ":sync" {
+        storage_info(k, name == ":sync");
         if k.storage.phase == block.Failed { refresh_devices(k) }
-        if op == ctrl.SYNC && !clean { return 1 }
     }
-    else if op == ctrl.SYSTEM { system_info(k, w) }
-    else if op == ctrl.LOG { write(log, transcript(log)) }
-    else if op == ctrl.VERSION { version(k); }
-    else if op == ctrl.KERNEL { if !rebuild(k) { problem(log, "Rebuild failed.\n") } }
-    else if op == ctrl.HELLO { if !compile(k) || !greeting(k) { problem(log, "Build failed.\n") } }
-    else if op == ctrl.FILES { if !files(k) { problem(log, "File example failed.\n") } }
-    else if op == ctrl.JOBS { show_jobs(k, false) }
-    else if op == ctrl.REBUILD { start_job(k, KernelBuild, REBUILD_NAME, zeroed([]str), true); }
-    else { return -22 }
-    0
+    else if name == ":system" { system_info(k, w) }
+    else if name == ":log" { write(log, transcript(log)) }
+    else if name == ":version" { version(k); }
+    else if name == ":kernel" { if !rebuild(k) { problem(log, "Rebuild failed.\n") } }
+    else if name == ":hello" { if !compile(k) { problem(log, "Build failed.\n") } }
+    else if name == ":files" { if !files(k) { problem(log, "File example failed.\n") } }
+    else { problem(log, "Unknown command. Try :help.\n") }
 }
 
 fn update_devices(k: *Kernel, w: *Workspace, usb: bool) {
@@ -180,9 +207,9 @@ fn update_devices(k: *Kernel, w: *Workspace, usb: bool) {
     else if w.ps2 { "PS/2 keyboard   /   RAM only" }
     else { "COM1   /   RAM only" }
     if k.storage.phase == block.Online {
-        w.devices = if usb { "USB keyboard   /   jihoox.sync()" }
-        else if w.ps2 { "PS/2 keyboard   /   jihoox.sync()" }
-        else { "COM1   /   jihoox.sync()" }
+        w.devices = if usb { "USB keyboard   /   :sync /work" }
+        else if w.ps2 { "PS/2 keyboard   /   :sync /work" }
+        else { "COM1   /   :sync /work" }
     }
     k.screen_status = w.devices
 }
@@ -201,43 +228,45 @@ fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
     log.recording = false
     fb.clear(&log.console)
     fb.title(&log.console, "Workspace", w.devices)
-    if !checked { problem(log, "Startup check failed. See jihoox.log() for details.\n") }
+    if !checked { problem(log, "Startup check failed. See :log for details.\n") }
     if !usb && !ps2 { problem(log, "No local keyboard detected. Use COM1 for input.\n") }
     styled(log, "Jihoop is ready.   Jihoox / JX64\n", fb.RUN)
-    styled(log, "  jihoox.fetch()", fb.VALUE)
-    note(log, "                    See system information\n")
+    styled(log, "  kernel.inspect(\"/hello\").entry", fb.VALUE)
+    note(log, "    See how a program starts\n")
     styled(log, "  let build = kernel.rebuild()", fb.VALUE)
     note(log, "      Rebuild Jihoox in the background\n")
     styled(log, "  build.wait()", fb.VALUE)
     note(log, "                      Compare it with this kernel\n\n")
-    write(log, "Try Tab after ")
-    styled(log, "jihoox.", fb.VALUE)
-    write(log, ", ")
+    write(log, "Type ")
+    styled(log, "p", fb.VALUE)
+    write(log, " then press Tab for ")
+    styled(log, "print", fb.VALUE)
+    write(log, ". Try Tab after ")
     styled(log, "kernel.", fb.VALUE)
     write(log, " or ")
     styled(log, "build.", fb.VALUE)
     write(log, " to explore.\n")
-    styled(log, if mounted { "jihoox.edit(\"/work/main.jhp\")" } else { "jihoox.edit(\"main.jhp\")" }, fb.RUN)
-    note(log, if mounted { "   Open a file   " } else { "         Open a file   " })
+    styled(log, if mounted { ":edit /work/main.jhp" } else { ":edit main.jhp" }, fb.RUN)
+    note(log, if mounted { "   Open a file     " } else { "         Open a file     " })
     styled(log, ":help", fb.RUN)
-    note(log, "  Examples and shortcuts\n")
-    styled(log, "jihoox.find(\"/\", \"greet\")", fb.RUN)
-    note(log, "      Search files   ")
-    styled(log, "jihoox.open_result(1)", fb.RUN)
-    note(log, "  Edit a match\n")
+    note(log, "   Examples and commands\n")
+    styled(log, ":find greet", fb.RUN)
+    note(log, "            Search files    ")
+    styled(log, ":open 1", fb.RUN)
+    note(log, "   Edit the first match\n")
     styled(log, "Ctrl+O", fb.RUN)
-    note(log, "                         Korean input   ")
+    note(log, "                 Korean input    ")
     styled(log, ":help ko", fb.RUN)
     note(log, "  한글 사용법\n\n")
     if mounted && fs.item(k.disk, "/inbox").directory {
-        styled(log, "jihoox.copy(\"/inbox\", \"/work/demo\")", fb.RUN)
-        note(log, "   Copy the project before editing\n")
+        styled(log, ":cp /inbox -> /work/demo", fb.RUN)
+        note(log, "   Copy the imported project before editing\n")
     }
     if mounted {
         if k.storage.state.recovered || (k.storage.mount != null && k.storage.mount.recovered) {
             styled(log, "Recovered a valid workspace snapshot.\n", fb.VALUE)
         }
-        styled(log, "jihoox.sync()", fb.RUN)
+        styled(log, ":sync", fb.RUN)
         note(log, " saves /work to disk. Other files stay in RAM. ")
     } else {
         if k.storage.mode != RamOnly { problem(log, "Workspace disk unavailable. Continuing in RAM.\n") }
@@ -245,7 +274,7 @@ fn workspace(k: *Kernel, usb: bool, ps2: bool, checked: bool) -> never {
     }
     if acpi.available(&k.power) {
         note(log, "Use ")
-        styled(log, "jihoox.shutdown()", fb.RUN)
+        styled(log, ":shutdown", fb.RUN)
         note(log, " to power off.\n\n")
     } else { note(log, "ACPI power off unavailable.\n\n") }
     k.workspace = w
@@ -284,11 +313,8 @@ fn supervise(k: *Kernel, w: *Workspace) -> never {
             if terminal.edit(log, &k.input, &reply) != 10 { continue }
             let cmd = commands.parse(line.text(&reply))
             if cmd.name == ":retry" { failed = false; break }
-            if cmd.arg != "" { continue }
-            let op = if cmd.name == ":jobs" { ctrl.JOBS } else if cmd.name == ":disk" { ctrl.DISK }
-            else if cmd.name == ":sync" { ctrl.SYNC } else if cmd.name == ":shutdown" { ctrl.SHUTDOWN }
-            else if cmd.name == ":system" { ctrl.SYSTEM } else { 0 }
-            if op != 0 { perform_control(k, w, op, zeroed([]str)); }
+            if cmd.name == ":jobs" || cmd.name == ":disk" || cmd.name == ":sync" ||
+                cmd.name == ":shutdown" || cmd.name == ":system" { command(k, w, cmd) }
         }
     }
 }

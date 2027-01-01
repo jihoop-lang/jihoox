@@ -6,14 +6,8 @@ import libjihoop.jihoox as jx
 import libjihoop.jx as image
 import "../process/inspect.jhp" { describe }
 import "../process/compat.jhp" as compat
-import "../process/link.jhp" as links
-import "../sdk/link_abi.jhp" as link_api
-import "../process/port.jhp" as port
-import "../sdk/session_abi.jhp" as sessions
-import "../sdk/control_abi.jhp" as ctrl
 import "../process/services.jhp" as services
 import "../process/request.jhp" as request
-import "../sdk/gfx_types.jhp" as gfx
 import "../api/screen.jhp" as screen_api
 import "../api/console.jhp" { NR_CONSOLE, FINISH as FINISH_LINE }
 import "screen.jhp" as screen
@@ -57,8 +51,7 @@ import "schedule.jhp" as sched
 import "terminal.jhp" as terminal
 import "../ui/line.jhp" as line
 import "../ui/command.jhp" as commands
-import "../sdk/inventory.jhp" as machine_api
-import "inventory.jhp" as inventory
+import "../ui/fetch.jhp" as fetch
 import "browse.jhp" as browse
 import "../ui/invocation.jhp" as invocation
 import "../ui/bindings.jhp" { JOB_SLOTS }
@@ -90,8 +83,6 @@ struct Job {
     output: capture.Output
 }
 
-const PROCESS_SLOTS = 16
-
 struct Kernel {
     info: BootInfo
     pages: phys.Allocator
@@ -116,8 +107,7 @@ struct Kernel {
     polls: i64
     queue: sched.Queue
     frames: [COUNT]*trap.Frame
-    processes: [PROCESS_SLOTS]user.Process
-    ports: [PROCESS_SLOTS]port.Port
+    processes: [16]user.Process
     next_pid: i64
     waiting: i64
     foreground: i64
@@ -144,7 +134,6 @@ include "init.jhp"
 include "jobs.jhp"
 include "job_service.jhp"
 include "shell_service.jhp"
-include "machine.jhp"
 include "workspace.jhp"
 include "files.jhp"
 include "storage.jhp"
@@ -204,7 +193,7 @@ fn kernel_main(context: *u8) -> never {
     frame.rcx = context as i64
     frame.flags = 2
     k.frames[sched.INPUT] = frame
-    let ps2 = keyboard.init(&k.input)
+    let ps2 = keyboard.init()
     if !pic.init(&boot.timer, &k.ticks, k.info.tsc_per_tick) || k.polls == 0 {
         panic(log, "No timer interrupt")
     }

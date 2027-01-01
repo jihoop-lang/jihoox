@@ -4,7 +4,6 @@ import std.bytes { copy_into }
 import std.testing { expect, expect_equal }
 import libjihoop.jihoox as jx
 import "../../src/api/shell.jhp" as api
-import "../../src/sdk/control_abi.jhp" as ctrl
 import "../../src/kernel/channel.jhp" as channel
 import "../../src/process/request.jhp" { Memory }
 import "../../src/process/services.jhp" as services
@@ -34,33 +33,33 @@ pub fn test_owner() {
     expect(!channel.owns(6, 6, 6, 1, true))
 }
 
-// The source remains in the kernel until one matching retry consumes
+// The command remains in the kernel until one matching retry consumes
 // its status. Neither a nested request nor a stale wake can replace it.
 pub fn test_handoff(ctx: *Context) {
     let c = alloc_one(Caller, ctx.mem)
     let q = alloc_one(channel.Request, ctx.mem)
-    let text: str = "jihoox.edit(\"/work/안녕.jhp\")"
+    let text: str = ":edit /work/안녕.jhp"
     expect(copy_into(c.bytes[..], text))
     let data = &c.bytes[0] as i64
-    expect_equal(channel.post(q, memory(c), 2, api.CHECK, data, text.len), 0)
+    expect_equal(channel.post(q, memory(c), 2, api.COMMAND, data, text.len), 0)
     c.bytes[0] = 'x'
     expect_equal(channel.text(q), text)
     expect_equal(channel.post(q, memory(c), 2, api.EVAL, data, 1), -16)
-    expect_equal(channel.take(q, 2, api.CHECK), -4)
+    expect_equal(channel.take(q, 2, api.COMMAND), -4)
     q.status = 42
     q.complete = true
-    expect_equal(channel.take(q, 3, api.CHECK), -4)
+    expect_equal(channel.take(q, 3, api.COMMAND), -4)
     expect_equal(channel.take(q, 2, api.EVAL), -4)
-    expect_equal(channel.take(q, 2, api.CHECK), 42)
-    expect_equal(channel.take(q, 2, api.CHECK), -4)
+    expect_equal(channel.take(q, 2, api.COMMAND), 42)
+    expect_equal(channel.take(q, 2, api.COMMAND), -4)
     expect_equal(channel.text(q), "")
     c.bytes[api.JOINED - 1] = 'y'
     expect_equal(channel.post(q, memory(c), 1, api.TYPE, data, api.JOINED), 0)
     expect_equal(channel.text(q), str(c.bytes[..]))
 }
 
-// Reject unknown operations and invalid ranges. The original unparsed
-// command number is retired. Only compiler input can span lines here.
+// Reject unknown operations, invalid ranges and command control bytes
+// before queueing. Source can span lines, a command cannot.
 pub fn test_limits(ctx: *Context) {
     let c = alloc_one(Caller, ctx.mem)
     let q = alloc_one(channel.Request, ctx.mem)
@@ -71,13 +70,13 @@ pub fn test_limits(ctx: *Context) {
     for n in [-1, 0, api.JOINED + 1, 0x7fffffffffffffff] {
         expect_equal(channel.post(q, memory(c), 2, api.EVAL, data, n), -22)
     }
-    expect_equal(channel.post(q, memory(c), 2, 2, data, 513), -22)
+    expect_equal(channel.post(q, memory(c), 2, api.COMMAND, data, 513), -22)
     expect_equal(channel.post(q, memory(c), 2, api.JOBS, data, 1), -22)
     expect_equal(channel.post(q, memory(c), 2, 99, data, 1), -22)
-    for bad in [":shutdown", "hello", ":log\n", ":x\x1b", ":\xea\xb0"] {
+    for bad in ["hello", ":log\n", ":x\x1b", ":\xea\xb0"] {
         let input = str(bad)
         expect(copy_into(c.bytes[..], input))
-        expect_equal(channel.post(q, memory(c), 2, 2, data, input.len), -22)
+        expect_equal(channel.post(q, memory(c), 2, api.COMMAND, data, input.len), -22)
     }
     expect_equal(channel.text(q), "")
     expect(copy_into(c.bytes[..], "x\n"))
@@ -100,58 +99,4 @@ pub fn test_jobs(ctx: *Context) {
     jobs.jobs[0].name[0] = 'X'
     expect_equal(c.snapshot.jobs[0].pid, 123)
     expect_equal(str(c.snapshot.jobs[0].name[..4]), "demo")
-}
-
-struct Input {
-    args: jx.Arguments
-    names: [2]str
-    data: [1024]u8
-}
-
-fn visible(ctx: *u8, address: i64, n: i64, writing: bool) -> bool {
-    let base = ctx as i64
-    !writing && n > 0 && address >= base && address <= base + size_of(Input) - n
-}
-
-// Never interpret delimiters inside a path. Keep counted arguments alive
-// across a context switch, forbid extra arguments and unrequested grants.
-pub fn test_control(ctx: *Context) {
-    expect_equal(services.required(ctrl.NR, false, 0), jx.CONSOLE | jx.FILES)
-    let q = alloc_one(channel.Request, ctx.mem)
-    var src = zeroed(Input)
-    let m = Memory { context: &src as *u8, access: visible }
-    let address = &src.args as i64
-    let path: str = "/tmp/a -> b"
-    expect(copy_into(src.data[..], path))
-    src.args.program = str(src.data[..path.len])
-    src.names[0] = str(src.data[..path.len])
-    src.names[1] = ""
-    src.args.args = src.names[..]
-    for op in [0, 2, ctrl.SYSTEM - 1, ctrl.REBUILD + 1, ctrl.CANCEL + 1, ctrl.GREP + 1, ctrl.BACKGROUND + 1] {
-        expect_equal(channel.post_control(q, m, 2, op, address, 0), -22)
-    }
-    expect_equal(channel.post_control(q, m, 2, ctrl.SHUTDOWN, address, 0), -22)
-    expect_equal(channel.post_control(q, m, 2, ctrl.RUN, address, 1), -22)
-    expect_equal(channel.post_control(q, m, 2, ctrl.EDIT, address, 0), -22)
-    expect_equal(channel.post_control(q, m, 2, ctrl.COPY, address, 0), -22)
-    src.args.environment = src.names[..1]
-    expect_equal(channel.post_control(q, m, 2, ctrl.RUN, address, 0), -22)
-    src.args.environment = zeroed([]str)
-    src.data[0] = 10
-    expect_equal(channel.post_control(q, m, 2, ctrl.RUN, address, 0), -22)
-    src.data[0] = '/'
-    expect_equal(channel.post_control(q, m, 2, ctrl.RUN, address, 0), 0)
-    src.data[0] = 'x'
-    let argv = q.words.argv
-    expect_equal(argv.len, 3)
-    if argv.len != 3 { return }
-    expect_equal(argv[0], path)
-    expect_equal(argv[1], path)
-    expect_equal(argv[2], "")
-    expect_equal(channel.post_control(q, m, 2, ctrl.SHUTDOWN, 0, 0), -16)
-    q.complete = true
-    expect_equal(channel.take(q, 2, ctrl.SHUTDOWN), -4)
-    expect_equal(channel.take(q, 2, ctrl.RUN), 0)
-    expect_equal(channel.post_control(q, m, 2, ctrl.SYSTEM, 0, 0), 0)
-    expect_equal(q.words.argv.len, 0)
 }

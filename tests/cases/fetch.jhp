@@ -1,14 +1,9 @@
 import std.testing { expect, expect_equal }
-import libjihoop.jihoox as jx
-import "../../src/sdk/inventory.jhp" as machine
-import "../../src/kernel/inventory.jhp" as snapshot
-import "../../src/process/request.jhp" { Memory }
-import "../../src/process/services.jhp" as services
 import std.bytes { copy_into }
 import std.text { contains, starts_with }
 import "../../src/api/styles.jhp" as style
 import "../../src/drivers/adapter.jhp" { Adapter }
-import "../../src/sdk/summary.jhp" as fetch
+import "../../src/ui/fetch.jhp" as fetch
 
 struct Output { bytes: [4096]u8, len: i64, colors: i64 }
 
@@ -142,51 +137,4 @@ pub fn test_counters() {
     expect(contains(render(&out, &info, 80, true), "512 / 512 MiB managed (100%)"))
     info.total = 0
     expect(!contains(render(&out, &info, 80, true), "Memory"))
-}
-
-fn writable(context: *u8, address: i64, size: i64, writing: bool) -> bool {
-    writing && address == context as i64 && size == size_of(machine.Info)
-}
-
-// An invalid ABI, wrong size or destination can never partially update
-// the result. The successful result remains valid after the source changes.
-pub fn test_copy() {
-    var data = zeroed(machine.Info)
-    var result = zeroed(machine.Info)
-    let memory = Memory { context: (&result) as *u8, access: writable }
-    let address = (&result) as i64
-    let version = machine.VERSION
-    let bytes = size_of(machine.Info)
-    data.width = 1024
-    data.product = snapshot.label("Jihoox test board")
-    expect_equal(services.required(machine.NR, false, 0), jx.CONSOLE)
-    for bad in [0, -1, bytes - 1, bytes + 1] {
-        expect_equal(snapshot.deliver(memory, version, address, bad, &data), -22)
-    }
-    for bad in [0, -1, address + 1, address - 8, 0x7ffffffffffffff8] {
-        expect_equal(snapshot.deliver(memory, version, bad, bytes, &data), -14)
-    }
-    expect_equal(snapshot.deliver(memory, version + 1, address, bytes, &data), -22)
-    expect_equal(result.width, 0)
-    expect_equal(snapshot.deliver(memory, version, address, bytes, &data), 0)
-    data = zeroed(machine.Info)
-    expect_equal(result.width, 1024)
-    expect_equal(machine.text(&result.product), "Jihoox test board")
-}
-
-// Discard terminal control codes and reject corrupt lengths.
-pub fn test_labels() {
-    let full: str = "1234567890123456789012345678901234567890123456789012345678901234"
-    var name = snapshot.label(full)
-    expect_equal(machine.text(&name), full)
-    for bad in ["bad\x1b[2J", "new\nline", "tab\tid", "end\x7f",
-            "12345678901234567890123456789012345678901234567890123456789012345"] {
-        name = snapshot.label(bad)
-        expect_equal(machine.text(&name), "")
-    }
-    for n in [-1, 65] {
-        name.len = n
-        expect_equal(machine.text(&name), "")
-    }
-    expect_equal(machine.text(null), "")
 }

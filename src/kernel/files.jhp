@@ -12,7 +12,7 @@ fn directory(k: *Kernel, w: *Workspace) {
     for i in 0..n - offset {
         if i >= entries.len {
             page.more = true
-            note(log, "Use jihoox.more() for the next page.\n")
+            note(log, "Use :more for the next page.\n")
             break
         }
         let entry = entries[i]
@@ -22,92 +22,37 @@ fn directory(k: *Kernel, w: *Workspace) {
     }
 }
 
-// Pass the two paths as separate arguments. Use absolute names so a
-// leading dash cannot become an option, and require a new destination.
-fn new_output(k: *Kernel, dest: *line.Line, name: str, suffix: str) -> bool {
-    if name.len > 0 && name[0] != '/' { line.insert(dest, "/"); }
-    if name == "" || !line.insert(dest, name) || !line.insert(dest, suffix) {
-        problem(&k.log, "Path is too long.\n")
-        return false
-    }
-    if fs.item(k.disk, line.text(dest)).inode != 0 {
-        problem(&k.log, "Choose a new output path.\n")
-        return false
-    }
-    true
-}
-
-fn debug_command(k: *Kernel, pair: commands.Pair) {
-    if pair.source == "" || pair.dest == "" {
-        problem(&k.log, "Use jihoox.debug(\"source.jhp\", \"program\").\n")
-        return
-    }
-    var source = zeroed(line.Line)
-    var dest = zeroed(line.Line)
-    if !program_path(k, &source, pair.source) || !new_output(k, &dest, pair.dest, "") { return }
-    let status = run(k, ["/bin/jihoop", "build", "--offline", "-O0", "-g", line.text(&source), "-o", line.text(&dest)])
-    if status != 0 { report_exit(k, status) }
-    else { styled(&k.log, "Debug build complete.\n", fb.OKAY) }
-}
-
-// Keep both artifacts so the caller can inspect the statement or replay
-// it against an independently supplied goal. Never run the source itself.
-fn prove_command(k: *Kernel, pair: commands.Pair) {
-    if pair.source == "" || pair.dest == "" {
-        problem(&k.log, "Use jihoox.prove(\"source.jihoop\", \"name\").\n")
-        return
-    }
-    if !fs.regular(k.disk, "/bin/jproof") {
-        problem(&k.log, "Install /bin/jproof in the guest image first.\n")
-        return
-    }
-    var file = zeroed(line.Line)
-    var proof = zeroed(line.Line)
-    var goals = zeroed(line.Line)
-    if !program_path(k, &file, pair.source) || !new_output(k, &proof, pair.dest, ".jcube") ||
-        !new_output(k, &goals, pair.dest, ".jgoals") { return }
-    let source = line.text(&file)
-    let certificate = line.text(&proof)
-    let expected = line.text(&goals)
-    let first = run(k, ["/bin/jihoop", "check", "--offline", "--lib", "--cubical-proof", certificate, source])
-    if first != 0 { report_exit(k, first); return }
-    let second = run(k, ["/bin/jihoop", "check", "--offline", "--lib", "--cubical-goals", expected, source])
-    if second != 0 { report_exit(k, second); return }
-    report_exit(k, run(k, ["/bin/jproof", certificate, expected]))
-}
-
-fn file_command(k: *Kernel, w: *Workspace, op: i64, path: str, second: str) {
-    let pair = commands.Pair { source: path, dest: second }
+fn file_command(k: *Kernel, w: *Workspace, name: str, path: str) {
     let log = &k.log
-    if op == ctrl.LIST || op == ctrl.FIND || op == ctrl.GREP {
-        if !browse.start(&w.results, op == ctrl.LIST, op == ctrl.GREP, path, second) { problem(log, "Try jihoox.find(\"/\", \"greet\") or jihoox.grep(\"/src\", \"fn boot\").\n"); return }
+    if name == ":ls" || name == ":find" || name == ":grep" {
+        if !browse.begin(&w.results, name, path) { problem(log, "Try :find greet or :grep /src -> fn boot\n"); return }
         if w.results.listing { directory(k, w) } else { show_results(k, w) }
         return
     }
-    if op == ctrl.OPEN { open_result(k, w, path); return }
-    if op == ctrl.PROVE { prove_command(k, pair); return }
-    if op == ctrl.DEBUG { debug_command(k, pair); return }
-    if op == ctrl.BUILD || op == ctrl.TEST || op == ctrl.CHECK {
+    if name == ":open" { open_result(k, w, path); return }
+    if name == ":run" { run_command(k, path, false); return }
+    if name == ":build" || name == ":test" || name == ":check" {
         if path == "" { problem(log, "Choose a path. Try /examples/project.\n") }
-        else { project_command(k, op, path) }
+        else { project_command(k, name, path) }
         return
     }
     if path == "" { problem(log, "Enter a file name after the command.\n"); return }
-    if op == ctrl.STAT { show_item(k, path); return }
-    if op == ctrl.MKDIR { file_result(log, fs.make_dir(k.disk, path), "Directory created.\n"); return }
-    if op == ctrl.REMOVE { remove_item(k, path); return }
-    if op == ctrl.COPY || op == ctrl.MOVE {
-        if pair.source == "" || pair.dest == "" {
-            problem(log, "Use jihoox.copy(src, dst) or jihoox.move(src, dst).\n")
+    if name == ":stat" { show_item(k, path); return }
+    if name == ":mkdir" { file_result(log, fs.make_dir(k.disk, path), "Directory created.\n"); return }
+    if name == ":rm" { remove_item(k, path); return }
+    if name == ":cp" || name == ":mv" {
+        let paths = commands.pair(path)
+        if paths.source == "" || paths.dest == "" {
+            problem(log, "Use :cp source -> destination or :mv source -> destination.\n")
             return
         }
-        let status = fs.transfer(k.disk, pair.source, pair.dest, op == ctrl.MOVE)
-        file_result(log, status, if op == ctrl.MOVE { "Moved.\n" } else { "Copied.\n" })
+        let status = fs.transfer(k.disk, paths.source, paths.dest, name == ":mv")
+        file_result(log, status, if name == ":mv" { "Moved.\n" } else { "Copied.\n" })
         return
     }
-    if op == ctrl.EDIT { edit_file(k, edit_target.resolve(k.disk, path)); return }
+    if name == ":edit" { edit_file(k, edit_target.resolve(k.disk, path)); return }
     if !fs.regular(k.disk, path) { problem(log, "File not found.\n"); return }
-    if op == ctrl.INSPECT { inspect_image(log, fs.file(k.disk, path)); return }
+    if name == ":inspect" { inspect_image(log, fs.file(k.disk, path)); return }
     let text = str(fs.file(k.disk, path))
     if text.len > 65536 { problem(log, "File is larger than 64 KiB.\n"); return }
     for byte in text {
@@ -116,7 +61,7 @@ fn file_command(k: *Kernel, w: *Workspace, op: i64, path: str, second: str) {
             return
         }
     }
-    if op == ctrl.CAT { write(log, text) }
+    if name == ":cat" { write(log, text) }
 }
 
 fn file_result(log: *Log, status: i64, success: str) {
@@ -194,8 +139,8 @@ fn show_results(k: *Kernel, w: *Workspace) {
         }
         write(log, "\n")
     }
-    note(log, "Use jihoox.open_result(1) to edit the first match on this page.")
-    if page.more { note(log, "\nUse jihoox.more() for the next page.") }
+    note(log, "Use :open N to edit a match.")
+    if page.more { note(log, " Use :more for the next page.") }
     write(log, "\n")
 }
 
@@ -213,7 +158,7 @@ fn next_results(k: *Kernel, w: *Workspace) {
 
 fn open_result(k: *Kernel, w: *Workspace, arg: str) {
     let hit = browse.select(&w.results, arg)
-    if hit == null { problem(&k.log, "Choose a result from jihoox.find or jihoox.grep.\n"); return }
+    if hit == null { problem(&k.log, "Choose a result from :find or :grep.\n"); return }
     let path = line.text(&hit.path)
     if fs.item(k.disk, path).inode != hit.inode {
         problem(&k.log, "File changed. Repeat the search.\n")
@@ -233,7 +178,7 @@ fn open_result(k: *Kernel, w: *Workspace, arg: str) {
 // normal launch record and cannot keep a reference to a kernel inode.
 fn edit_file(k: *Kernel, file: edit_target.Target) {
     if !file.exists && !fs.creatable(k.disk, file.path) {
-        problem(&k.log, "Cannot create a file here. Use jihoox.list(\"/\") to check the path.\n")
+        problem(&k.log, "Cannot create a file here. Use :ls to check the directory.\n")
         return
     }
     let status = run(k, ["/bin/edit", file.path, file.location])

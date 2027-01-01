@@ -15,8 +15,6 @@ import "../kernel/tty.jhp" as tty
 import "../drivers/framebuffer.jhp" as fb
 import "../drivers/keys.jhp" as keys
 import "loader.jhp" as loader
-import "link.jhp" as link
-import "port.jhp" as port
 import "request.jhp" as request
 
 pub struct Process {
@@ -25,8 +23,6 @@ pub struct Process {
     services: i64
     workspace: bool
     parent: i64
-    parent_link: link.Pair
-    session: *port.Port
     group: i64
     threads: i64
     last_cpu: i64
@@ -55,13 +51,12 @@ fn allowed(ctx: *u8, address: i64, bytes: i64, writing: bool) -> bool {
 }
 
 pub fn attached(p: *Process) -> bool {
-    p.session == null && (p.transcript == null || p.transcript.attached)
+    p.transcript == null || p.transcript.attached
 }
 
 pub fn signals(p: *Process) -> bool { tty.signals(&p.stdin.mode) }
 
 pub fn readable(p: *Process) -> bool {
-    if p.session != null { return port.readable(p.session) }
     if p.source.len != 0 && !p.replaced { return true }
     attached(p) && terminal.readable(&p.stdin)
 }
@@ -71,30 +66,23 @@ fn ioctl(p: *Process, fd: i64, op: i64, address: i64) -> i64 {
     if op != term.TCGETS && op != term.TCSETS && op != term.TIOCGWINSZ { return -25 }
     let n = if op == term.TIOCGWINSZ { size_of(term.WinSize) } else { size_of(term.Termios) }
     if !vm.access(&p.space, address, n, op != term.TCSETS) { return -14 }
-    if p.session != null {
-        let s = p.session
-        return tty.control(&s.mode, op, address as *u8, s.rows, s.columns)
-    }
     let console = &p.log.console
     tty.control(&p.stdin.mode, op, address as *u8, fb.height(console), fb.width(console))
 }
 
 pub fn emit(p: *Process, text: str) {
-    if p.session != null { port.write(p.session, text); return }
     if attached(p) { write(p.log, text) }
     else { capture.append(p.transcript, text) }
 }
 
 fn output(ctx: *u8, fd: i64, data: []u8) -> i64 {
     let p = ctx as *Process
-    if p.session != null { return port.write(p.session, data) }
     emit(p, str(data))
     data.len
 }
 
 fn input(ctx: *u8, dest: [var]u8) -> i64 {
     let p = ctx as *Process
-    if p.session != null { return port.read(p.session, dest) }
     if p.source.len != 0 && !p.replaced {
         return terminal.source(&p.stdin, p.source, dest)
     }
@@ -154,17 +142,10 @@ pub fn memory(p: *Process) -> request.Memory {
 // Copy arguments and descriptors while the parent's pages are active.
 // Until the image and initial stack are ready there is no child PID
 // for a waiter to observe. Every failure releases inherited handles.
-pub fn spawn(p: *Process, parent: *Process, pid: i64, f: *trap.Frame, top: i64, session: *port.Port) -> i64 {
+pub fn spawn(p: *Process, parent: *Process, pid: i64, f: *trap.Frame, top: i64) -> i64 {
     var words = zeroed(request.Words)
     var job = zeroed(request.Start)
-    if session != null {
-        if !port.dimensions(f.rsi, f.rdx) { return -22 }
-        let status = request.arguments(memory(parent), f.rdi, &words)
-        if status != 0 { return status }
-        if words.argv.len < 1 { return -22 }
-        job.path = words.argv[0]
-        job.group = true
-    } else if parent.legacy {
+    if parent.legacy {
         let status = request.legacy(memory(parent), f.rsi, f.rdx, &words)
         if status != 0 { return status }
         if !vm.access(&parent.space, f.r8, size_of([3]i64), false) { return -14 }
@@ -175,8 +156,7 @@ pub fn spawn(p: *Process, parent: *Process, pid: i64, f: *trap.Frame, top: i64, 
         if status != 0 { return status }
     }
     *p = zeroed(Process)
-    let status = if session != null { fs.session(&p.files, &parent.files, job.path) }
-    else if parent.legacy { fs.inherit(&p.files, &parent.files, f.rdi, f.r10, job.streams) }
+    let status = if parent.legacy { fs.inherit(&p.files, &parent.files, f.rdi, f.r10, job.streams) }
     else { fs.inherit_path(&p.files, &parent.files, job.path, job.cwd, job.streams) }
     if status != 0 { return status }
     let file = fs.program_bytes(&p.files)
@@ -188,11 +168,6 @@ pub fn spawn(p: *Process, parent: *Process, pid: i64, f: *trap.Frame, top: i64, 
     p.parent = parent.pid
     p.group = if job.group { pid } else { parent.group }
     p.transcript = parent.transcript
-    p.session = parent.session
-    if session != null {
-        port.open(session, pid, f.rsi, f.rdx)
-        p.session = session
-    }
     trap.new_frame(top, start.pc, start.sp, true);
     pid
 }

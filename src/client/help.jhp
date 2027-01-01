@@ -4,21 +4,22 @@ fn help(topic: str) {
     if topic == "" {
         console.styled("Jihoox   /   Quick reference\n\n", console.RUN)
         note("  Type an expression, e.g. 6 * 7. Use Tab for names, paths and signatures.\n\n")
-        print(`  jihoox.fetch()             See system information
-  jihoox.list("/examples")   List example programs
-  jihoox.edit("hello.jhp")   Open a file   Ctrl+S save   Esc close
-  jihoox.run("/examples/greet.jhp")
-  jihoox.checked()           Try proofs and effects   :quit returns
-  jihoox.gui()               Start the optional desktop
-  jihoox.disk()              Check storage   jihoox.sync() saves /work
-  jihoox.shutdown()          Confirm to stop jobs and power off
+        print(`  :help code       :type   :show   :undo   :save   :load   :reset
+  :help files      :ls     :cat    :find   :grep   :open   :more
+                   :mkdir  :cp     :mv     :rm     :stat   :disk   :sync
+  :help editor     :edit   Ctrl+F find   Ctrl+G go to   Ctrl+S save
+  :help projects   :check  :test   :build  :run    :inspect
+  :help jobs       :bg     :jobs   :fg     :output :wait   :kill
 
-  :help api        More Jihoox calls       :help ko    한글 사용법
-  :help code       :type   :show   :undo   :save   :load   :reset
-  :help files      Browse, find and edit files
-  :help editor     Navigate, check and fix code
-  :help projects   Build, run, test and debug
-  :help jobs       Manage background work
+  :help ko         한글 사용법     Ctrl+O Korean input
+  :fetch           System summary with logo. :fetch plain for text only
+  :system   System details    :log   Boot messages    :clear   Clear screen
+  :link            Read Ethernet status. Use :link up to negotiate.
+  :gpu             Show GPU use. :gpu on / :gpu off   Toggle GPU scrolling
+  :gpu probe       Check a native RX 9060 XT before enabling acceleration
+  :gpu test        Verify fill and copy. :gpu sdma   Test AMD SDMA in QEMU
+  :version :hello  :files  :kernel   Run compiler and system checks
+  :shutdown        Confirm to stop jobs and power off. Save /work with :sync.
 
 `)
         note(`  Ctrl+R search history    Up/Down recall    Right accept suggestion
@@ -28,123 +29,75 @@ fn help(topic: str) {
         console.styled("Jihoox   /   한글 사용법\n\n", console.RUN)
         print("  Ctrl+O   한글과 영문 전환      Tab   이름과 경로 자동 완성\n")
         note("  두벌식에서 gksrmf를 누르면 한글이 입력됩니다.\n\n")
-        console.styled("  jihoox.run(\"/examples/korean.jhp\")    ", console.VALUE)
+        console.styled("  :run /examples/korean.jhp     ", console.VALUE)
         print("예제 실행 후 이름 입력\n")
-        console.styled("  jihoox.edit(\"/examples/korean.jhp\")   ", console.VALUE)
+        console.styled("  :edit /examples/korean.jhp    ", console.VALUE)
         print(`소스 열기
   Ctrl+F   찾기       Tab   바꿀 내용 입력     Ctrl+T   모두 바꾸기
-  Ctrl+K 검사  Ctrl+T 수정 제안 확인 또는 관련 위치로 이동  Ctrl+Z 실행 취소
+  Ctrl+K   코드 검사  Ctrl+T   수정 제안 확인  Ctrl+Z   실행 취소
   Ctrl+S   RAM에 저장    Ctrl+R   저장 후 실행    Esc   편집기 닫기
 
-  jihoox.list("/examples")                파일 목록
-  jihoox.grep("/examples", "안녕하세요")    글 찾기
-  jihoox.open_result(1)                   첫 결과 열기
-  jihoox.test("/examples/project")        프로젝트 테스트
-  jihoox.checked_ko()                     증명과 효과 검사   :quit 돌아오기
-  jihoox.fetch()                          시스템 요약   jihoox.info() 값 읽기
-  jihoox.gui_ko()                         한글 데스크톱
-  jihoox.jem_ko("a.jhp")                  Jem으로 편집
-  jihoox.jterm_ko()                       터미널   jihoox.jsh_ko() 셸
+  :ls /examples                 파일 목록
+  :grep /examples -> 안녕하세요   글 찾기    :open 1   첫 결과 열기
+  :test /examples/project       프로젝트 테스트
+  :fetch                        시스템 정보 요약  :fetch plain   글자만 보기
+  :link                         이더넷 상태 확인  :link up   자동 협상
+  :gpu                          그래픽 장치와 가속 상태 확인
+  :gpu on / :gpu off            스크롤과 화면 채우기 가속 켜기 / 끄기
+  :gpu probe                    실기 RX 9060 XT 화면과 엔진 상태 읽기
+  :gpu test   채우기와 복사 검증    :gpu sdma   QEMU에서 AMD SDMA 검사
+  :bg :kernel                   커널 다시 빌드    :jobs   작업 목록
 
 `)
-        note(`  nvme와 studio에서는 jihoox.sync()로 /work를 디스크에 저장하세요.
-  jihoox.shutdown()을 확인하면 작업이 중단되며 RAM에만 있던 파일은 사라집니다.
+        note(`  nvme와 studio 모드에서는 :sync로 /work를 디스크에 저장하세요.
+  :shutdown을 확인하면 작업이 중단되고 RAM에만 있던 파일은 사라집니다.
 `)
-    } else if topic == "api" {
-        console.styled("Jihoox API   /   Try these expressions\n\n", console.RUN)
-        print(`  jihoox.info().online            Read the active CPU count
-  jihoox.fetch()                  Show system information
-  jihoox.inspect("/hello").entry  Inspect a program without running it
-  jihoox.launch("/hello", ["Ada Lovelace"])
-  jihoox.run("/examples/system.jhp")
-  jihoox.list("/examples")
-  jihoox.grep("/examples", "println")
-  jihoox.open_result(1)           Open a match in the text editor
-  jihoox.disk()   jihoox.sync()   Check and save /work on a mounted volume
-  jihoox.gpu()    jihoox.network()
-  jihoox.locate("/app", "main").line   Look up a debug build
-  jihoox.shutdown()               Confirm before powering off
-
-  jihoox.has_desktop()            Check for the optional desktop
-  jihoox.gui()    jihoox.gui_ko() Start JWC with Jem and System info
-  jihoox.jem("/examples/greet.jhp")
-  jihoox.jterm()  jihoox.jsh()    Start a terminal or a foreground shell
-
-`)
-        note("  Use import jihoox in a file. Workspace control belongs to the prompt.\n")
     } else if topic == "code" {
         console.styled("Jihoop declarations and expressions\n\n", console.RUN)
         print("  let x = 6\n  fn twice(n) = n + n\n  twice(x)\n  :type twice(x)\n\n")
         print("  :begin  :end  :cancel     Group, submit or cancel several lines\n")
         print("  :show   :undo  :reset     View, undo or clear declarations\n")
-        print("  jihoox.checked()          Check proofs in a new prompt. :quit returns.\n")
         print("  :save vars.jhp            Save declarations to a new RAM file\n")
         print("  :load vars.jhp            Check and add saved declarations\n\n")
         note("  Each expression runs in a fresh process. Use a block for local variables.\n")
     } else if topic == "files" {
         console.styled("Browse and organize files\n\n", console.RUN)
-        print(`  jihoox.list("/examples")
-  jihoox.cat("/examples/greet.jhp")
-  jihoox.find("/", "greet")
-  jihoox.grep("/src", "fn boot")
-  jihoox.open_result(1)            Open a match
-  jihoox.more()                    See the next page
-  jihoox.mkdir("demo")
-  jihoox.copy("/examples/greet.jhp", "/demo/hello.jhp")
-  jihoox.move("/demo/hello.jhp", "/demo/main.jhp")
-  jihoox.stat("/demo/main.jhp")
-  jihoox.remove("/demo/main.jhp")  Confirm before removing
-
-`)
-        note("  In nvme and studio modes jihoox.disk() checks /work and jihoox.sync() saves it.\n")
+        print("  :ls /examples             List a directory\n")
+        print("  :cat /examples/greet.jhp  Read a text file\n")
+        print("  :find greet               Search paths\n")
+        print("  :grep /src -> fn boot     Find text under a directory\n")
+        print("  :open 1   :more           Edit result 1 or show the next page\n")
+        print("  :mkdir dir  :stat path    Create a directory or inspect a name\n")
+        print("  :cp old -> new            Copy a file or directory\n")
+        print("  :mv old -> new            Move a file or directory\n")
+        print("  :rm path                  Confirm removal of a file or empty directory\n\n")
+        note("  In nvme and studio modes use :disk to check /work and :sync to save it.\n")
     } else if topic == "editor" {
         console.styled("Edit a file\n\n", console.RUN)
-        print("  jihoox.edit(\"/examples/greet.jhp:7:11\")  Open at a line and column\n")
-        print("  jihoox.edit(\"notes.txt\")                 Create or edit text\n\n")
-        print("  Ctrl+S save    Ctrl+R save and run .jhp or .jihoop    Esc close\n")
-        print("  Ctrl+K save and check   Ctrl+T preview fix or visit note   Ctrl+O Korean\n")
+        print("  :edit /examples/greet.jhp:7:11   Open a file at a line and column\n")
+        print("  :edit notes.txt                  Create or edit plain text\n\n")
+        print("  Ctrl+S save    Ctrl+R save and run .jhp    Esc close\n")
+        print("  Ctrl+K save and check    Ctrl+T preview fix    Ctrl+O Korean input\n")
         print("  Ctrl+Z undo    Ctrl+Y redo                 Ctrl+G go to line[:column]\n")
         print("  Ctrl+F find    Ctrl+N next match           Ctrl+P previous match\n")
         print("  While searching, use Tab for replacement and Ctrl+T for replace all.\n\n")
-        note("  Ctrl+S saves to RAM. In nvme and studio modes jihoox.sync() saves /work.\n")
+        note("  Ctrl+S saves to RAM. In nvme and studio modes :sync saves /work to disk.\n")
     } else if topic == "projects" {
         console.styled("Build a project\n\n", console.RUN)
-        print(`  jihoox.copy("/examples/project", "/demo")
-  jihoox.check("/demo")
-  jihoox.test("/demo")
-  jihoox.build("/demo")
-  jihoox.inspect("/demo/out/bin/answer").services
-  jihoox.run("/demo/out/bin/answer")
-
-  jihoox.launch("/hello", ["Ada Lovelace"])
-  jihoox.launch("/examples/arguments.jhp", ["two words", "", "42"])
-
-  jihoox.prove("/examples/jxinfo/tests/main.jihoop", "/grant")
-  jihoox.launch("/bin/jproof", ["/grant.jcube", "/grant.jgoals"])
-
-  jihoox.debug("/examples/arguments.jhp", "/app")
-  jihoox.locate("/app", "main").line
-
-`)
-        note("  Shortcuts include :test demo and :where app -- 0xADDRESS for a saved RIP.\n")
+        print("  :cp /examples/project -> demo\n  :check demo\n  :test demo\n")
+        print("  :build demo\n  :inspect demo/out/bin/answer\n  :run demo/out/bin/answer\n\n")
+        print("  :run /hello -- \"Ada Lovelace\"\n")
+        print("  :run /examples/arguments.jhp -- \"two words\" \"\" 42\n\n")
+        note("  Use :check file.jhp for one program. For background work try\n")
+        note("  let app = kernel.build(\"/examples/project\")  then  app.wait().code\n")
     } else if topic == "jobs" {
         console.styled("Background jobs\n\n", console.RUN)
-        print(`  let demo = kernel.run("/examples/greet.jhp")
-  demo.status()
-  demo.output()
-  demo.foreground()
-
-  let build = kernel.rebuild()
-  build.status()
-  build.wait().code
-
-  jihoox.jobs()                  List all jobs
-  jihoox.output(pid)             Read a job's output
-  jihoox.foreground(pid)         Bring a job to the foreground
-  jihoox.wait(pid)               Wait for completion
-  jihoox.cancel(pid)             Stop a job
-
-`)
-        note("  Press Tab after jihoox.wait( to complete a PID, or after build. for methods.\n")
-    } else { problem("Try :help api, code, files, editor, projects, jobs or ko.\n") }
+        print("  :bg file.jhp  :bg :kernel    Start a program or a kernel rebuild\n")
+        print("  :jobs   :output PID          List jobs or read their output\n")
+        print("  :wait PID  :fg PID  :kill PID   Wait, bring forward or stop\n\n")
+        print("  let demo = kernel.run(\"/examples/greet.jhp\")\n")
+        print("  demo.status()\n  demo.output()\n  demo.foreground()\n\n")
+        print("  let build = kernel.rebuild()\n  build.status()\n  build.wait()\n\n")
+        note("  Use kernel.jobs() to see handles. Press Tab after kernel. or build.\n")
+    } else { problem("Try :help code, files, editor, projects, jobs or ko.\n") }
 }

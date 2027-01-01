@@ -11,18 +11,12 @@ pub const CHUNK = 16 * PAGE_SIZE
 
 // CC selects the NVM command set and 4 KiB memory pages. Bound all four
 // doorbells (admin and I/O queues) within the second mapped register page.
-pub fn stride(pci_id: i64, low: i64, high: i64, version: i64) -> i64 {
+pub fn stride(low: i64, high: i64, version: i64) -> i64 {
     let step = 4 << (high & 15)
     let command_sets = (high >> 5) & 255
     let min_page = (high >> 16) & 15
-    // QEMU 8.2 reports both NVM and admin-only support in CAP.CSS.
-    // Accept that combination only on the known emulated NVMe 1.4 device.
-    // Select NVM as usual and still identify the controller and namespace.
-    let qemu82 = pci_id == 0x00101b36 && version == 0x10400 &&
-        low == 0x0f0107ff && high == 0x00401820
     if version < 0x10000 || version >= 0x30000 || low == 0xffffffff ||
-        (low & 0xffff) < ENTRIES - 1 || min_page != 0 ||
-        ((command_sets & 0x81) != 1 && !qemu82) ||
+        (low & 0xffff) < ENTRIES - 1 || (command_sets & 0x81) != 1 || min_page != 0 ||
         PAGE_SIZE + 3 * step > REGISTERS - 4 { return 0 }
     step
 }

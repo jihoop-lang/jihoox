@@ -34,18 +34,14 @@ fn replay(ctx: *Context, source: str, count: i64) {
     let tool = checker(ctx)
     let vc = format(ctx.mem, f"{ctx.tmp}/allocation.jvc")
     let core = format(ctx.mem, f"{ctx.tmp}/allocation.jvir")
+    let proof = format(ctx.mem, f"{ctx.tmp}/allocation.jcube")
+    let goals = format(ctx.mem, f"{ctx.tmp}/allocation.jgoals")
     export_proof(ctx, "--vc-proof", vc, source)
     export_proof(ctx, "--vc-core", core, source)
     expect_command(ctx, [tool, vc, core], 0, includes("matched expected Core"), exact(""))
-    replay_goals(ctx, source, count)
-}
-
-fn replay_goals(ctx: *Context, source: str, count: i64) {
-    let proof = format(ctx.mem, f"{ctx.tmp}/allocation.jcube")
-    let goals = format(ctx.mem, f"{ctx.tmp}/allocation.jgoals")
     export_proof(ctx, "--cubical-proof", proof, source)
     export_proof(ctx, "--cubical-goals", goals, source)
-    expect_command(ctx, [checker(ctx), proof, goals], 0,
+    expect_command(ctx, [tool, proof, goals], 0,
         exact(format(ctx.mem, f"checked cubical theorems: {count}\nmatched expected cubical goals\n")), exact(""))
 }
 
@@ -57,12 +53,6 @@ pub fn test_replay(ctx: *Context) {
 // The disk allocator skips live blocks and cannot mark a block twice.
 pub fn test_disk(ctx: *Context) {
     replay(ctx, "src/fs/disk/blocks.jhp", 2)
-}
-
-// The archive writer accepts exactly the values preserved by a u32
-// round trip. No valid read can be mistaken for the failure sentinel.
-pub fn test_archive_word(ctx: *Context) {
-    replay_goals(ctx, "src/fs/words.jihoop", 2)
 }
 
 // The optimized identity-window predicate agrees for every pair of u64 words.

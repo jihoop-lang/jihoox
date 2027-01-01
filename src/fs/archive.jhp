@@ -1,5 +1,4 @@
 import "bounds.jhp" { bounded_end }
-import "words.jihoop" { readWord }
 
 // JIHOOX.FS uses little-endian u32 words and counted byte strings. The
 // header holds "JXFS", version and entry count. Each file follows as two
@@ -29,9 +28,8 @@ pub fn canonical(path: str) -> bool {
     leaf != "." && leaf != ".."
 }
 
-// Every u32 widens to a nonnegative i64. A short read alone returns -1.
-readonly fn word(data: []u8, offset: i64) -> i64 {
-    readWord(data, offset as u64) as i64
+fn word(p: *u8) -> i64 {
+    (p[0] as i64) | (p[1] as i64 << 8) | (p[2] as i64 << 16) | (p[3] as i64 << 24)
 }
 
 // The caller lends the image to every inserted file for the lifetime of
@@ -39,17 +37,14 @@ readonly fn word(data: []u8, offset: i64) -> i64 {
 pub fn unpack(comptime T: type, data: *u8, size: i64, context: *T,
     comptime insert: fn(*T, str, *u8, i64) -> bool) -> bool {
     if data == null || size < 12 || size > MAX_IMAGE { return false }
-    let image: []u8 = slice_from(data, size)
-    if word(image, 0) != MAGIC || word(image, 4) != VERSION { return false }
-    let count = word(image, 8)
-    // Every entry needs its two words and at least the two bytes of /x.
-    if count < 0 || count > (size - 12) / 10 { return false }
+    if word(data) != MAGIC || word(data + 4) != VERSION { return false }
+    let count = word(data + 8)
     var pos = 12
     for i in 0..count {
         let start = bounded_end(pos, 8, size)
         if start < 0 { return false }
-        let names = word(image, pos)
-        let bytes = word(image, pos + 4)
+        let names = word(data + pos)
+        let bytes = word(data + pos + 4)
         let payload = bounded_end(start, names, size)
         let end = bounded_end(payload, bytes, size)
         let p = data + start

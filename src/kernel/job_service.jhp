@@ -37,11 +37,7 @@ fn workspace_call(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, 
         return status
     }
     if q.owner != 0 { return -16 }
-    if op == ctrl.NR {
-        let status = channel.control(user.memory(p), f.rdi, f.rsi, f.rdx, &q.words)
-        if status != 0 { return status }
-        q.token = f.rdi
-    } else if op == jx.NR_JOB_RUN {
+    if op == jx.NR_JOB_RUN {
         let status = request.arguments(user.memory(p), f.rdi, &q.words)
         if status != 0 { return status }
         if q.words.env.len != 0 { return -22 }
@@ -75,19 +71,9 @@ fn lookup_job(k: *Kernel, name: str) -> i64 {
 
 fn perform_job(k: *Kernel, q: *JobRequest) -> i64 {
     let op = q.operation
-    if op == ctrl.NR {
-        let w = k.workspace
-        if w == null || w.request.operation != shell.EVAL { return -13 }
-        // init now owns the console. wait_program restores the evaluator
-        // after any synchronous launch, before the syscall resumes.
-        k.waiting = 0
-        k.foreground = 0
-        if q.token == ctrl.SHUTDOWN { w.shutdown_requested = true; return 0 }
-        return perform_control(k, w, q.token, q.words.argv)
-    }
     let text = line.text(&q.text)
     if op == jx.NR_JOBS { show_jobs(k, true); return 0 }
-    if op == jx.NR_REBUILD { return start_job(k, KernelBuild, REBUILD_NAME, zeroed([]str), false) }
+    if op == jx.NR_REBUILD { return start_job(k, KernelBuild, ":kernel", zeroed([]str), false) }
     if op == jx.NR_JOB_RUN {
         let argv = q.words.argv
         if argv.len < 1 { return -22 }

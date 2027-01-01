@@ -18,13 +18,6 @@ Jihoox 프롬프트에서 [예제](../../root/examples/arguments.jhp)에 직접 
 넘겨 보세요. 한 줄씩 입력하고 Enter를 누르세요.
 
 ```jihoop
-jihoox.launch("/examples/arguments.jhp", ["two words", "", "42"])
-```
-
-[작업 공간 API](sdk.md)는 프로그램 실행이 끝날 때까지 기다리고 종료
-코드를 돌려줍니다. 백그라운드 작업 핸들을 쓰려면 다음과 같이 실행하세요.
-
-```jihoop
 let demo = kernel.launch("/examples/arguments.jhp", ["two words", "", "42"])
 demo.wait().code
 ```
@@ -33,7 +26,7 @@ demo.wait().code
 실행하려면 `kernel.run("/examples/arguments.jhp").wait()`를 쓰세요.
 
 다른 프로그램에서 세 인수를 넘기려면 아래 코드를 `caller.jhp`로 저장하고
-`jihoox.run("caller.jhp")`를 입력하세요. `--` 뒤에는 실행할 프로그램의 인수를 씁니다.
+`:run caller.jhp`를 입력하세요. `--` 뒤에는 실행할 프로그램의 인수를 씁니다.
 
 ```jihoop
 import std.arena { release }

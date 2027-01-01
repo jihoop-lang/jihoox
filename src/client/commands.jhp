@@ -3,7 +3,6 @@
 import std.bytes { IntBuffer, format_int_text }
 import std.arena { Arena, alloc_one }
 import std.repl as repl
-import std.text { contains }
 import std.slice { clone }
 import "../ui/session.jhp" as session
 import "../ui/line.jhp" as line
@@ -17,7 +16,7 @@ import "catalog.jhp" { Entry, LIMIT }
 
 fn takes_argument(name: str) -> bool {
     file_arg(name) || name == ":type" || name == ":bg" || name == ":link" ||
-        name == ":gpu" || name == ":fetch" || name == ":checked" || pid_command(name)
+        name == ":gpu" || name == ":fetch" || pid_command(name)
 }
 
 pub struct Matches {
@@ -45,32 +44,16 @@ fn choices(m: *Matches, input: str, names: []str) {
 }
 
 fn command_names(m: *Matches, input: str) {
-    choices(m, input, [":begin", ":bg", ":build", ":cancel", ":cat", ":check", ":checked", ":clear", ":cp",
-            ":debug", ":disk", ":edit", ":end", ":fetch", ":fg", ":files", ":find", ":gpu", ":grep", ":gui", ":hello", ":help", ":inspect",
-            ":jem", ":jobs", ":kernel", ":kill", ":link", ":load", ":log", ":ls", ":mkdir", ":more", ":mv", ":open",
-            ":output", ":prove", ":reset", ":rm", ":run", ":save", ":show", ":shutdown", ":stat", ":sync",
-            ":system", ":test", ":type", ":undo", ":version", ":wait", ":where"])
-}
-
-fn process_ids(m: *Matches, arg: str) {
-    for i, pid in m.jobs {
-        if pid <= 0 { continue }
-        let label = format_int_text(&m.labels[i], pid)
-        let at = m.count
-        if at >= 0 && at < m.items.len && starts(label, arg) {
-            m.items[at] = Entry { name: label, directory: false }
-            m.count += 1
-        }
-    }
+    choices(m, input, [":begin", ":bg", ":build", ":cancel", ":cat", ":check", ":clear", ":cp",
+            ":disk", ":edit", ":end", ":fetch", ":fg", ":files", ":find", ":gpu", ":grep", ":hello", ":help", ":inspect",
+            ":jobs", ":kernel", ":kill", ":link", ":load", ":log", ":ls", ":mkdir", ":more", ":mv", ":open",
+            ":output", ":reset", ":rm", ":run", ":save", ":show", ":shutdown", ":stat", ":sync",
+            ":system", ":test", ":type", ":undo", ":version", ":wait"])
 }
 
 // Commands with a closed set of arguments never complete a path.
 fn argument_choices(m: *Matches, cmd: Command) -> bool {
     let arg = cmd.arg
-    if cmd.name == ":checked" {
-        choices(m, arg, ["en", "ko"])
-        return true
-    }
     if cmd.name == ":fetch" {
         choices(m, arg, ["plain"])
         return true
@@ -84,11 +67,19 @@ fn argument_choices(m: *Matches, cmd: Command) -> bool {
         return true
     }
     if cmd.name == ":help" {
-        choices(m, arg, ["api", "code", "editor", "files", "jobs", "ko", "projects"])
+        choices(m, arg, ["code", "editor", "files", "jobs", "ko", "projects"])
         return true
     }
     if pid_command(cmd.name) {
-        process_ids(m, arg)
+        for i, pid in m.jobs {
+            if pid <= 0 { continue }
+            let label = format_int_text(&m.labels[i], pid)
+            let at = m.count
+            if at >= 0 && at < m.items.len && starts(label, arg) {
+                m.items[at] = Entry { name: label, directory: false }
+                m.count += 1
+            }
+        }
         return true
     }
     false
@@ -111,13 +102,13 @@ fn candidates(mem: *Arena, m: *Matches, text: str,
         m.count = 1
         return arg
     }
-    if cmd.name == ":cp" || cmd.name == ":mv" || cmd.name == ":debug" || cmd.name == ":prove" {
+    if cmd.name == ":cp" || cmd.name == ":mv" {
         if cmd.name.len > input.len { return "" }
         let names = pair(left(input[cmd.name.len..]))
         if names.source != "" { return paths(mem, m, names.dest, false, true, list) }
     }
     if cmd.name == ":open" { return "" }
-    if (cmd.name == ":bg" || cmd.name == ":run" || cmd.name == ":where") && separator(arg) >= 0 { return "" }
+    if (cmd.name == ":bg" || cmd.name == ":run") && separator(arg) >= 0 { return "" }
     if cmd.name == ":find" || cmd.name == ":grep" {
         if pair(arg).source != "" { return "" }
         return paths(mem, m, arg, false, true, list)
@@ -188,20 +179,12 @@ fn declared(files: *completion.Lookup, s: *session.Session, addition: str, name:
 }
 
 fn kernel_available(files: *completion.Lookup, s: *session.Session) -> bool {
-    !declared(files, s, "", "kernel") || bindings.imported(session.saved(s), "kernel")
+    !declared(files, s, "", "kernel") || bindings.imported(session.saved(s))
 }
 
-// Load the SDK only for code which references it. A user's explicit
-// import, local declaration or live job retains its original meaning.
-fn needs_sdk(s: *session.Session, code: str) -> bool {
-    let saved = session.saved(s)
-    (contains(code, "jihoox") && bindings.mentions(code, "jihoox")) ||
-        (contains(saved, "jihoox") && bindings.mentions(saved, "jihoox"))
-}
+pub struct Submission { source: str, error: str }
 
-pub struct Submission { source: str, error: str, expression: bool }
-
-fn reject(message: str) -> Submission { Submission { source: "", error: message, expression: false } }
+fn reject(message: str) -> Submission { Submission { source: "", error: message } }
 
 // Check exactly the source that eval will receive. Keep the implicit
 // module out of the way of user declarations, including a user "kernel".
@@ -222,12 +205,9 @@ pub fn prepare(mem: *Arena, s: *session.Session, text: str, loaded: bool, live: 
     }
     let global = loaded || (!s.type_only && name.len == 0 && bindings.declaration(text, single))
     if global && scope.kernel && declared(files, s, text, "kernel") { scope.kernel = false }
-    scope.jihoox = name != "jihoox" && needs_sdk(s, text) &&
-        !declared(files, s, if global { text } else { "" }, "jihoox")
     for i, job in live {
         if job.len == 0 || i >= scope.jobs.len || !bindings.identifier(job) { continue }
         if name == job { return reject(conflict) }
-        if job == "jihoox" { scope.jihoox = false }
         if !global && (!scope.kernel || !bindings.mentions(text, job)) { continue }
         if declared(files, s, "", job) { continue }
         if global {
@@ -237,13 +217,9 @@ pub fn prepare(mem: *Arena, s: *session.Session, text: str, loaded: bool, live: 
             if single && trim(text) == job { scope.list = true }
         }
     }
-    // The ordinary eval compiler checks expressions before running
-    // them. Keep the check-only classifier for all possible declarations,
-    // including :load, compound input and explicitly grouped submissions.
-    scope.transient = single && !global
     let source = session.scoped(s, text, loaded, &scope)
     if source.len == 0 { return reject("Source is too large.\n") }
-    Submission { source, error: "", expression: scope.transient }
+    Submission { source, error: "" }
 }
 
 // The host can supply a staged library and an in-memory catalog. Both
@@ -267,36 +243,25 @@ pub fn complete_with(mem: *Arena, library: str, s: *session.Session, l: *line.Li
     var scope = zeroed(bindings.Scope)
     scope.kernel = kernel_available(files, s)
     let draft = if session.editing(s) { session.draft(s) } else { part }
-    scope.jihoox = (needs_sdk(s, draft) || contains(part, "jih")) && !declared(files, s, "", "jihoox")
-    var sdk = scope.jihoox || bindings.imported(session.saved(s), "jihoox")
-    let jobs = scope.kernel && !bindings.declaration(draft, false)
-    for i, name in m.live {
-        if name == "jihoox" { scope.jihoox = false; sdk = false }
-        if jobs && bindings.identifier(name) && !declared(files, s, "", name) { scope.jobs[i] = name }
+    if scope.kernel && !bindings.declaration(draft, false) {
+        for i, name in m.live {
+            if bindings.identifier(name) && !declared(files, s, "", name) { scope.jobs[i] = name }
+        }
     }
     let source = session.preview(s, part, &scope)
     let cursor = source.len - input.len + l.cursor
-    complete_source(files, mem, l, m, source, cursor, scope.kernel, sdk, list)
+    complete_source(files, mem, l, m, source, cursor, scope.kernel, list)
 }
 
 fn complete_source(files: *completion.Lookup, mem: *Arena, l: *line.Line, m: *Matches,
-    source: str, cursor: i64, kernel: bool, sdk: bool, comptime list: fn(str, str, i64, [var]Entry) -> i64) {
+    source: str, cursor: i64, kernel: bool, comptime list: fn(str, str, i64, [var]Entry) -> i64) {
     if cursor < 0 || cursor > source.len { return }
-    if (kernel || sdk) && (cursor == source.len || source[cursor] == 34 || source[cursor] == ')') {
-        let arg = bindings.argument(source[..cursor], kernel, sdk)
-        let at = arg.start
+    if kernel && (cursor == source.len || source[cursor] == 34) {
+        let path = bindings.path_context(source[..cursor])
+        let at = path.start
         if at >= 0 && at <= cursor {
-            let prefix = source[at..cursor]
-            if arg.kind == bindings.ProcessId {
-                if cursor == source.len || source[cursor] == ')' {
-                    process_ids(m, prefix)
-                    if m.count > 0 { extend(l, m, prefix); return }
-                    if prefix.len > 0 { m.hint = "No matching job."; return }
-                }
-            } else if cursor == source.len || source[cursor] == 34 {
-                extend(l, m, paths(mem, m, prefix, true, arg.kind == bindings.Directory, list))
-                return
-            }
+            extend(l, m, paths(mem, m, source[at..cursor], true, path.directory, list))
+            return
         }
     }
     let edit = completion.prompt(files, source, cursor)

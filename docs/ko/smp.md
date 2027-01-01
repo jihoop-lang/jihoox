@@ -12,18 +12,17 @@ jihoop build boot --offline -O3 -- -smp 4 -display none
 부팅 로그에 `[ok] Online CPUs   4`가 있는지 확인하세요. 프롬프트에서
 게스트 컴파일러로 커널을 다시 빌드하는 동안 병렬 실행 예제를 돌려 봅니다.
 
-```jihoop
-let build = kernel.rebuild()
-jihoox.run("/examples/parallel.jhp")
-jihoox.system()
-jihoox.jobs()
-build.wait().code
+```text
+:bg :kernel
+:run /examples/parallel.jhp
+:system
+:jobs
 ```
 
-마지막 줄은 커널 빌드가 끝날 때까지 기다립니다. 결과가 `0`이면 새 커널이
-부팅한 EFI 이미지와 바이트 단위로 일치합니다. `jihoox.system()`은 CPU별
-사용자 태스크 전환 횟수를, `jihoox.jobs()`는 각 작업이 마지막으로 실행된
-CPU를 보여 줍니다.
+커널 빌드의 PID가 6이면 `:wait 6`을 입력합니다. 다른 번호라면 `:bg`가
+출력한 PID를 쓰세요. 빌드 결과에는 원래 EFI 이미지와 바이트 단위로 비교한
+결과도 표시됩니다. `:system`은 CPU별 사용자 태스크 전환 횟수를, `:jobs`는
+각 작업이 마지막으로 실행된 CPU를 보여 줍니다.
 
 [예제](../../root/examples/parallel.jhp)를 한 번 실행했을 때의 출력입니다.
 
@@ -85,7 +84,7 @@ Parallel OK on 4 CPUs, mask 15, count 512
 메모리에 다시 접근하기 전에 CR3를 다시 로드합니다. 대기 중이던 페이지
 폴트는 변경된 권한으로 다시 검사합니다.
 
-[`jihoox.run("/examples/remap.jhp")`](../../root/examples/remap.jhp)로 이 동작을
+[`:run /examples/remap.jhp`](../../root/examples/remap.jhp)로 이 동작을
 확인할 수 있습니다. 읽기 스레드 세 개가 같은 두 가상 주소에서 값의 쌍을
 열여섯 번 검사합니다. 각 검사 사이에 읽기 스레드가 사용자 모드에서
 기다리는 동안 쓰기 스레드는 두 페이지를 접근 금지 상태로 바꾼 뒤 교체합니다.

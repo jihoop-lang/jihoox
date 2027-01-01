@@ -1,43 +1,32 @@
-// Build in a fresh private directory and publish only complete boot media.
+// Prepare both boot files before replacing any previous output. mformat
+// only sees a new image in a private directory on the host filesystem.
 import std.build { context, fresh_directory }
 import std.arena { release }
 import std.io { fatal }
-import "desktop.jhp" as desktop
-import "media.jhp" { prepare_volume, sdk, disk, Hardware, Interactive, Studio, Nvme }
+import "media.jhp" { prepare_from, disk, Hardware, Interactive, Studio, Nvme }
 
 fn main(argc: i64, argv: **u8) {
     let ctx = context(argc, argv)
     defer release(ctx.mem)
     let args = ctx.args
     if args.len < 3 || args.len > 4 { fatal("expected target, optimization level and staging directory") }
-    let kind = args[0]
-    let graphical = kind == "desktop" || kind == "desktop_image" || kind == "desktop_sdk" ||
-        kind == "desktop_studio" || kind == "desktop_nvme"
-    let target = if kind == "desktop_sdk" { "sdk" } else if kind == "desktop_studio" { "studio" }
-        else if kind == "desktop_nvme" { "nvme" } else { kind }
+    let target = args[0]
     let opt = args[1]
     let stage = args[args.len - 1]
     let inbox = if args.len == 4 { args[2] } else { "" }
     let workspace = target == "studio" || target == "nvme"
     if args.len == 4 && (!workspace || inbox == "") { fatal("expected a workspace inbox directory") }
-    if (target != "esp" && target != "image" && target != "hardware" && target != "sdk" && !workspace && !graphical) ||
+    if (target != "esp" && target != "image" && target != "hardware" && !workspace) ||
         (opt != "-O0" && opt != "-O3") || !fresh_directory(ctx, "out", stage) {
-        fatal("expected a valid target, optimization level and fresh output directory")
+        fatal("expected esp, image, studio, nvme or hardware, an optimization level and a fresh output directory")
     }
     ctx.opt = opt
-    if target == "sdk" {
-        let lib = format(ctx.mem, f"{stage}/{kind}/lib")
-        sdk(ctx, lib)
-        if graphical { desktop.library(ctx, lib) }
-        return
-    }
-    let volume = if target == "image" { "esp" } else if target == "desktop_image" { "desktop" } else { target }
+    let volume = if target == "image" { "esp" } else { target }
     let esp = format(ctx.mem, f"{stage}/{volume}")
     let mode = if target == "hardware" { Hardware }
     else if target == "studio" { Studio }
     else if target == "nvme" { Nvme }
     else { Interactive }
-    prepare_volume(ctx, esp, mode, inbox, graphical)
-    if target == "desktop_image" { disk(ctx, esp, format(ctx.mem, f"{stage}/jihoox-desktop.img")) }
+    prepare_from(ctx, esp, mode, inbox)
     if target == "image" { disk(ctx, esp, format(ctx.mem, f"{stage}/jihoox.img")) }
 }

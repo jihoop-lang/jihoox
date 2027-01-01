@@ -1,3 +1,0 @@
-import jsh.jihoox as app
-
-fn main(argc: i64, argv: **u8) -> i64 { app.run(argc, argv) }

@@ -7,8 +7,7 @@ import std.slice { clone }
 import "../../tools/work.jhp" as work
 import "../../src/fs/disk.jhp" as volume
 import std.string { to_c, view }
-import std.text { contains, replace, split, starts_with, index_of }
-import std.option { value_or }
+import std.text { contains, replace, split, starts_with }
 import std.testing { expect, expect_equal, fail }
 import std.file as file
 import std.process as process
@@ -192,7 +191,6 @@ fn jobs(ctx: *Context, vm: *Session) -> bool {
             ["kernel.jobs()\r", "No background jobs.\njihoox> "],
             ["let build = kernel.reb\t()\r", "Bound build.\njihoox> "],
             ["build\r", "build = kernel.rebuild()"],
-            ["jihoox.jobs()\r", "build = kernel.rebuild()"],
             [":type bui\t.st\t()\r", "\nJobState\njihoox> "],
             ["let build = kernel.rebuild()\r", "Name already in use."],
             ["build.\t", "status  output  wait  foreground  cancel\njihoox> build."],
@@ -210,16 +208,16 @@ fn jobs(ctx: *Context, vm: *Session) -> bool {
     let greet = start_job(ctx, vm, "/exa\tgr\t")
     if greet == "" || !serial(ctx, vm, [
             ["kernel.jobs()\r", format(ctx.mem, f"kernel.job({greet})")],
-            ["jihoox.wait(\t)\r", format(ctx.mem, f"Job needs input. Use jihoox.foreground({greet}).")],
-            ["let greeting = kernel.job(\t)\r", "Bound greeting.\njihoox> "],
+            [format(ctx.mem, f":wait {greet}\r"), "Job needs input. Use :fg PID."],
+            [format(ctx.mem, f"let greeting = kernel.job({greet})\r"), "Bound greeting.\njihoox> "],
             [format(ctx.mem, f":wait {greet}\r"), "Job needs input. Use greeting.foreground()."],
             ["greeting.status()\r", "\nInput\njihoox> "],
             [":jobs\r", format(ctx.mem, f"{greet}   Input")],
-            ["jihoox.output(\t)\r", "Name> \njihoox> "],
+            [format(ctx.mem, f":output {greet}\r"), "Name> \njihoox> "],
             ["twice(9)\r", "\n18\njihoox> "],
             [":fg \t\r", "Name> "], ["Jihoo\r", "Welcome to Jihoox, Jihoo"],
             ["kernel.named(\"greeting\").status()\r", "\nMissing\njihoox> "],
-            [format(ctx.mem, f":fg {greet}\r"), "Choose a PID from jihoox.jobs()."]]) { return false }
+            [format(ctx.mem, f":fg {greet}\r"), "Choose a PID from :jobs."]]) { return false }
     let timer = start_job(ctx, vm, "/examples/counter.jhp")
     if timer == "" || !serial(ctx, vm, [
             [":run /examples/processes.jhp\r", "Child timeout recovered\njihoox> "],
@@ -235,131 +233,6 @@ fn jobs(ctx: *Context, vm: *Session) -> bool {
             ["twice(4)\r", "\n8\njihoox> "],
             [":system\r", "2 CPU(s) online"], [":shutdown\r", "[y/N] "]]) { return false }
     send(ctx, vm, "y\r")
-}
-
-// Enter a program, build it with debug data, recover from a deliberate
-// user trap, then use the actual RIP from the guest to reopen the source.
-fn debug_prompt(ctx: *Context, vm: *Session) -> bool {
-    if !await_text(ctx, vm, "jihoox> ") { return false }
-    if !serial(ctx, vm, [
-            [":where /hello\r", "No debug data."],
-            [":debug /examples/welcome.jihoop -> checked app\r", "Debug build complete."],
-            ["jihoox.locate(\"/checked app\", \"main\").line\r", "\n5\njihoox> "],
-            ["jihoox.locate(\"/hello\", \"main\").error\r", "\n-61\njihoox> "],
-            [":where checked app\r", "main+0\n:edit /examples/welcome.jihoop:5:5\n"],
-            [":edit /examples/welcome.jihoop:5:5\r", "Ln 5:5"],
-            ["\x1b", "jihoox> "],
-            [":run checked app -- debug\r", "Hello from debug\n6 * 6 + 6 = 42\nExit status 42"],
-            [":edit fault test.jhp\r", "Ctrl+S save"],
-            ["fn main() -> i64 {\rasm { ud2 }\r}\x13", "Saved in RAM."],
-            ["\x1b", "jihoox> "],
-            [":debug fault test.jhp -> /hello\r", "Choose a new output path."],
-            [":de\tfault test.jhp -> test app\r", "Debug build complete."],
-            [":wh\ttest app -- main\r", ":edit /fault test.jhp:2:5\n"],
-            [":where test app -- 0x123456789\r", "Use :where file"],
-            [":where test app -- absent\r", "No matching address"]]) { return false }
-    let start = vm.log.len
-    if !serial(ctx, vm, [[":run test app\r", "Exit status 134\njihoox> "]]) { return false }
-    let log = vm.log
-    if start < 0 || start >= log.len { return false }
-    let prefix: str = "Exception 6 RIP "
-    let at = value_or(index_of(log[start..], prefix), -1)
-    let first = start + at + prefix.len
-    let last = first + 18
-    if at < 0 || first < 0 || last < first || last > log.len { return false }
-    let address = log[first..last]
-    if !serial(ctx, vm, [
-            [format(ctx.mem, f":where test app -- {address}\r"), "main+0\n:edit /fault test.jhp:2:5\n"],
-            [":edit /fault test.jhp:2:5\r", "Ln 2:5"],
-            ["\x1b", "jihoox> "],
-            ["6 * 7\r", "\n42\njihoox> "],
-            [":shutdown\r", "[y/N] "]]) { return false }
-    send(ctx, vm, "y\r")
-}
-
-fn checked_prompt(ctx: *Context, vm: *Session) -> bool {
-    if !await_text(ctx, vm, "jihoox> ") { return false }
-    if !serial(ctx, vm, [
-            ["let score = 21\r", "Defined.\njihoox> "],
-            ["6 / 0\r", "divisor is nonzero"],
-            ["score * 2\r", "\n42\njihoox> "],
-            [":checked bad\r", "Use :checked, :checked en or :checked ko."],
-            [":checke\t\r", "jihoop> "],
-            ["def score : u64 = 6u64 * 7u64\r", "Saved."],
-            ["score\r", "42u64"],
-            ["pub def proof : Path(u64, score, 42u64) by refl\r", "Saved."],
-            [":save score.jihoop\r", "Wrote a new file."],
-            [":quit\r", "jihoox> "],
-            ["score\r", "\n21\njihoox> "],
-            [":check score.jihoop\r", "Check passed."],
-            [":checked k\t\r", "도움말"],
-            [":load score.jihoop\r", "선언을 불러왔어요."],
-            ["score\r", "42u64"],
-            [":quit\r", "jihoox> "],
-            [":test /examples/jxinfo\r", "2 passed, 0 failed"],
-            [":inspect /bin/jproof\r", "services: console files\n"],
-            [":prove\r", "Use jihoox.prove(\"source.jihoop\", \"name\")."],
-            [":pro\t/examples/jxinfo/tests/main.jihoop -> my grant\r",
-                "checked cubical theorems: 2\nmatched expected cubical goals\njihoox> "],
-            [":prove score.jihoop -> my grant\r", "Choose a new output path."],
-            [":run /bin/jproof -- \"/my grant.jcube\" \"/my grant.jgoals\"\r", "matched expected cubical goals\njihoox> "],
-            [":prove score.jihoop -> local\r", "matched expected cubical goals\njihoox> "],
-            [":run /bin/jproof -- /local.jcube \"/my grant.jgoals\"\r", "cubical statements do not match expected goals"],
-            [":build /examples/jxinfo\r", "Build complete."],
-            [":run /examples/jxinfo/out/jxinfo\r", "JX64 3 -> 31 denied"],
-            [":run /examples/jxinfo/out/jxinfo -- /bin/jihoop /hello\r", "JX64 31 -> 3 allowed"],
-            [":shutdown\r", "[y/N] "]]) { return false }
-    send(ctx, vm, "y\r")
-}
-
-// The installed checker also handles the real kernel allocator. Keep
-// independent expected files for the theorems and unoptimized UEFI Core.
-fn frame_proof(ctx: *Context, vm: *Session) -> bool {
-    if !await_text(ctx, vm, "jihoox> ") { return false }
-    if !contains(vm.log, "Process exited with 42") || contains(vm.log, "Compiled inside Jihoox") ||
-        contains(vm.log, "Jihoox read back 12 bytes") { return false }
-    if !serial(ctx, vm, [
-            [":hello\r", "[ok] Process exited with 42\njihoox> "],
-            [":files\r", "Jihoox read back 12 bytes\njihoox> "],
-            [":prove /src/fs/words.jihoop -> words\r",
-                "checked cubical theorems: 2\nmatched expected cubical goals\njihoox> "],
-            [":prove /src/memory/frames.jhp -> frames\r",
-                "checked cubical theorems: 4\nmatched expected cubical goals\njihoox> "],
-            [":run /bin/jihoop -- check --offline --lib --target uefi -O0 --vc-proof /frames.jvc /src/memory/frames.jhp\r",
-                "jihoox> "],
-            [":run /bin/jihoop -- check --offline --lib --target uefi -O0 --vc-core /frames.jvir /src/memory/frames.jhp\r",
-                "jihoox> "],
-            [":run /bin/jproof -- /frames.jvc /frames.jvir\r", "matched expected Core\njihoox> "],
-            [":shutdown\r", "[y/N] "]]) { return false }
-    send(ctx, vm, "y\r")
-}
-
-fn sdk(ctx: *Context, vm: *Session) -> bool {
-    if !await_text(ctx, vm, "jihoox> ") { return false }
-    if !serial(ctx, vm, [
-            ["import jihoox.version as sdk\r", "Defined.\njihoox> "],
-            ["sdk.ABI\r", "\n1\njihoox> "],
-            [":edit sdk-demo.jhp\r", "Ctrl+S save"],
-            ["import jihoox.version { ABI }\rfn main() { println(\"Jihoox SDK ABI\", ABI) }\x13", "Saved in RAM."],
-            ["\x1b", "jihoox> "],
-            [":debug sdk-demo.jhp -> sdk-demo\r", "Debug build complete."],
-            [":run sdk-demo\r", "Jihoox SDK ABI 1\njihoox> "],
-            ["jihoox.launch(\"/hello\", [\"Ada Lovelace\"])\r", "Hello from Ada Lovelace\n6 * 6 + 6 = 42\n42\njihoox> "],
-            ["jihoox.launch(\"/examples/arguments.jhp\", [\"two words\", \"\", \"42\"])\r", "Three Jihoox arguments"],
-            ["jihoox.run(\"/examples/system.jhp\")\r", "Workspace control stays with the prompt\n0\njihoox> "],
-            ["jihoox.copy(\"/hello\", \"/tm\tsource -> target\")\r", "Copied.\njihoox> "],
-            ["jihoox.run(\"/tmp/source -> target\")\r", "42\njihoox> "],
-            ["jihoox.network()\r", "No supported Ethernet adapter.\njihoox> "],
-            ["jihoox.disk()\r", "RAM only. Boot with"],
-            ["jihoox.gui()\r", "Desktop application unavailable. Boot the desktop image.\n-2\njihoox> "],
-            ["jihoox.shutdown()\r", "[y/N] "], ["n\r", "Shutdown cancelled.\njihoox> "],
-            [":shutdown\r", "[y/N] "]]) { return false }
-    send(ctx, vm, "y\r")
-}
-
-// Import an installed module in the prompt and build a fresh application.
-pub fn test_sdk(ctx: *Context) {
-    boot(ctx, media.Ps2, Sdk)
 }
 
 fn project(ctx: *Context, vm: *Session) -> bool {
@@ -413,7 +286,7 @@ fn files(ctx: *Context, vm: *Session) -> bool {
             [":grep my project -> // println\r", "my project/demo.jhp:10:13"],
             [":rm my project/demo.jhp\r", "[y/N] "], ["y\r", "Removed."],
             [":cp /hello -> my pr\tanswer\r", "Copied."],
-            [":stat my project/answer\r", "mode 700"],
+            [":stat my project/answer\r", "mode 7"],
             [":mv my project -> demo\r", "Moved."],
             [":run demo/answer\r", "Exit status 42"],
             [":cp /hello -> demo/answer\r", "Destination exists."],
@@ -439,18 +312,9 @@ fn editor(ctx: *Context, vm: *Session) -> bool {
             ["\x066", "\x1b[7m6\x1b[27m"],
             ["\x1b[A", "2/2"], ["\t7", "With: 7"], ["\r", "Replaced."],
             ["\x06+\t*\r", "Replaced."], ["\x12", "Running draft.jhp\n42\n"],
-            ["\x1b", "jihoox> "], [":edit delay.jihoop\r", "Ctrl+S save"],
-            ["def main() : Unit ! {IO} {\rlet ok = sleepMill\t", "sleepMillis"],
-            ["(2)\rprintln(ok)\r}\x0b", "JH1047   missing Clock effect in this def   Ctrl+T note"],
-            ["\x14", "if intended, use ! {IO, Clock} here   Ctrl+T back"],
-            ["\x14", "Ln 2:14"], ["\x14", "Ln 1:19"],
-            ["\x06IO}\tIO, Clock}\r", "Replaced."],
-            ["\x14", "Press Ctrl+K to check this version"],
-            ["\x0b", "Check passed. Ctrl+R"],
-            ["\x12", "Running delay.jihoop\ntrue\n"],
             ["\x1b", "jihoox> "], [":edit notes.txt\r", "Tab insert tab"],
-            ["\x0b", "Only .jhp and .jihoop files can be checked."],
-            ["draft draft\r\tdraft\x12", "Only .jhp and .jihoop files can run."],
+            ["\x0b", "Only .jhp files can be checked."],
+            ["draft draft\r\tdraft\x12", "Only .jhp files can run."],
             ["\x06draft\tfinal\x14", "Replace all?"], ["n", "Ctrl+T replace all"],
             ["\x14y", "Replaced all."], ["\x1a", "draft draft"], ["\x19", "final final"],
             ["\x07", "Go to: "], ["99\r", "Outside file."], ["\x152:2\rnote: \x13", "Saved in RAM."],
@@ -462,8 +326,8 @@ fn editor(ctx: *Context, vm: *Session) -> bool {
     send(ctx, vm, "y\r")
 }
 
-type Script = Keyboard | Summary | Jobs | Debug | Checked | FrameProof | Project | Files | Editor | Korean | Isolation | Shell | Save | Restore | Recover |
-    Offline | Foreign | Virgl | Acceleration | NoVirgl | AmdDrm | Shutdown | RecoveryShutdown | Sdk
+type Script = Keyboard | Summary | Jobs | Project | Files | Editor | Korean | Isolation | Shell | Save | Restore | Recover |
+    Offline | Foreign | Virgl | Acceleration | NoVirgl | AmdDrm | Shutdown | RecoveryShutdown
 
 const NVME_MOUNT: str = "[ok] NVMe workspace mounted at /work"
 
@@ -586,7 +450,6 @@ fn replay(ctx: *Context, devices: media.Devices, script: Script, serial: str, vi
     os_close(cmd.stdout)
     let passed = if uses_workspace(script) { persistence(ctx, &vm, script) }
     else if script == Summary { summary(ctx, &vm) }
-    else if script == Sdk { sdk(ctx, &vm) }
     else if script == Shutdown { shutdown(ctx, &vm) }
     else if script == RecoveryShutdown { recovery_shutdown(ctx, &vm) }
     else if script == Virgl || script == Acceleration || script == NoVirgl || script == AmdDrm {
@@ -597,9 +460,6 @@ fn replay(ctx: *Context, devices: media.Devices, script: Script, serial: str, vi
     else if script == Editor { editor(ctx, &vm) }
     else if script == Korean { korean(ctx, &vm) }
     else if script == Files { files(ctx, &vm) }
-    else if script == Debug { debug_prompt(ctx, &vm) }
-    else if script == Checked { checked_prompt(ctx, &vm) }
-    else if script == FrameProof { frame_proof(ctx, &vm) }
     else if script == Project { project(ctx, &vm) }
     else if script == Jobs { jobs(ctx, &vm) } else { exercise(ctx, &vm, devices) }
     let start = vm.log.len
@@ -632,10 +492,6 @@ fn summary(ctx: *Context, vm: *Session) -> bool {
         !serial(ctx, vm, [[":fetch bad\r", "Use :fetch or :fetch plain.\njihoox> "],
             [":fe\t\r", "### ### ### ### ### ### ###\njihoox> "]]) { return false }
     if !contains(vm.log, "######") || !serial(ctx, vm, [
-            ["jihoox.info().online\r", "\n2\njihoox> "],
-            ["jihoox.fet\t", "fetch"],
-            ["\x03", "jihoox> "],
-            ["jihoox.fetch_plain()\r", "Storage   RAM only\njihoox> "],
             [":mv /boot/version -> /tmp/release\r", "Moved.\njihoox> "],
             [":mv /boot/mode -> /tmp/mode\r", "Moved.\njihoox> "]]) { return false }
     let first = vm.log.len
@@ -871,22 +727,6 @@ pub fn test_nvme(ctx: *Context) {
     nvme_unchanged(ctx, esp, disk, Offline, 2 * volume.BLOCK, "offline.log")
 }
 
-// Translate a fault address into an editor location in the running guest.
-pub fn test_debug(ctx: *Context) {
-    boot(ctx, media.Ps2, Debug)
-}
-
-// Prove and save a declaration in the guest, return to an intact
-// workspace, then test and build a checked JX64 project.
-pub fn test_checked(ctx: *Context) {
-    boot(ctx, media.Ps2, Checked)
-}
-
-// Run both parts of the frame proof using only the guest toolchain.
-pub fn test_frame_proof(ctx: *Context) {
-    boot(ctx, media.Ps2, FrameProof)
-}
-
 // Edit a running program and plain text with both framebuffer and COM1 active.
 pub fn test_editor(ctx: *Context) {
     boot(ctx, media.Ps2, Editor)
@@ -1026,12 +866,12 @@ fn shutdown(ctx: *Context, vm: *Session) -> bool {
         if !serial(ctx, vm, [["x", "x"], ["\x7f", "\x08 \x08"]]) { return false }
     }
     if !serial(ctx, vm, [
-            ["y\r", "Shutdown cancelled. Check /work again with jihoox.disk().\njihoox> "],
+            ["y\r", "Shutdown cancelled. Check /work again with :disk before powering off.\njihoox> "],
             [":wait \t\r", "exited with 0\njihoox> "],
             ["let saved = 42\r", "Defined.\njihoox> "],
             [":mkdir /tmp/held\r", "Directory created."],
             [":bg /examples/greet.jhp\r", "Started PID "],
-            [":wait \t\r", "Job needs input. Use jihoox.foreground("]]) { return false }
+            [":wait \t\r", "Job needs input. Use :fg PID."]]) { return false }
     let family = start_job(ctx, vm, "/bin/family")
     if family == "" || !serial(ctx, vm, [
             [":shutdown\r", "[y/N] "], ["n\r", "Shutdown cancelled.\njihoox> "],

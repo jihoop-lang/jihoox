@@ -1,12 +1,8 @@
 // The interactive shell runs in its own address space. Only init may
 // launch it with the private command channel. Evaluated programs execute
 // in fresh processes and never inherit this channel or the shell's memory.
-import libjihoop.platform { os_file_info, OS_REGULAR }
-import "../ui/invocation.jhp" as invocation
 import std.arena { Arena, alloc_one, alloc_slice, arena, reset_arena, release }
 import std.repl as repl
-import std.input { parse_int }
-import std.result { Ok, Err }
 import std.string { to_c }
 import std.terminal as terminal
 import "../api/shell.jhp" as api
@@ -14,8 +10,6 @@ import "../text.jhp" as cells
 import "../ui/session.jhp" as session
 import "../ui/line.jhp" as line
 import "commands.jhp" as commands
-import "debug.jhp" as debug
-import "../sdk/mod.jhp" as jihoox
 import "console.jhp" as console
 import "file.jhp" as file
 
@@ -32,7 +26,6 @@ fn note(text: str) { console.styled(text, console.MUTED) }
 fn problem(text: str) { console.styled(text, console.ERROR) }
 
 include "help.jhp"
-include "aliases.jhp"
 
 fn issue(w: *Workspace, op: i64, text: str) -> i64 {
     let data = to_c(w.temp, text)
@@ -68,10 +61,6 @@ fn evaluate(w: *Workspace, code: str, loaded: bool) {
     let source = submission.source
     if s.type_only {
         issue(w, api.TYPE, source);
-        return
-    }
-    if submission.expression {
-        issue(w, api.EVAL, source);
         return
     }
     let kind = issue(w, api.CHECK, source)
@@ -117,24 +106,17 @@ fn declarations(w: *Workspace, name: str, arg: str) {
     session.cancel(s)
 }
 
-fn command(w: *Workspace, cmd: commands.Command) {
+fn command(w: *Workspace, cmd: commands.Command, raw: str) {
     let s = &w.state
     let name = cmd.name
     if name == ":help" { help(cmd.arg); return }
-    if name == ":fetch" {
-        if cmd.arg == "" { jihoox.fetch() }
-        else if cmd.arg == "plain" { jihoox.fetch_plain() }
-        else { problem("Use :fetch or :fetch plain.\n") }
-        return
-    }
-    if name == ":where" { print(debug.inspect(w.temp, cmd.arg)); return }
     if name == ":save" || name == ":load" { declarations(w, name, cmd.arg); return }
     if name != ":begin" && name != ":undo" && name != ":reset" && name != ":show" && name != ":clear" {
-        alias(w, name, cmd.arg)
+        if issue(w, api.COMMAND, raw) != 0 { problem("Cannot submit command.\n") }
         return
     }
     if cmd.arg.len > 0 { problem("Unexpected argument. Try :help.\n"); return }
-    if name == ":clear" { jihoox.clear() }
+    if name == ":clear" { console.clear() }
     else if name == ":begin" { session.begin(s) }
     else if name == ":show" {
         let code = session.saved(s)
@@ -160,7 +142,7 @@ fn submit(w: *Workspace, raw: str) {
             return
         }
         if pending { note("Use :end to submit or Esc to cancel.\n"); return }
-        if cmd.name != ":type" { command(w, cmd); return }
+        if cmd.name != ":type" { command(w, cmd, start); return }
         if cmd.arg.len == 0 { note("Try :type 6 * 7\n"); return }
         s.type_only = true
         text = cmd.arg
@@ -235,12 +217,6 @@ pub fn run() -> i64 {
     w.temp = temp
     var mode = zeroed(terminal.RawMode)
     if terminal.raw(0, &mode) != 0 { return 1 }
-    if jihoox.has_desktop() {
-        console.styled("jihoox.gui()", console.RUN)
-        note("   JWC with Jem and System info     ")
-        console.styled("jihoox.gui_ko()", console.RUN)
-        note("  한글 데스크톱\n\n")
-    }
     while true {
         reset_arena(temp)
         let ch = read_input(w)

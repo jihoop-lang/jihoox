@@ -42,22 +42,7 @@ fn keyboard_signals(k: *Kernel, waiting: *user.Process) -> bool {
     true
 }
 
-fn wake_graphics(k: *Kernel) {
-    for i in sched.FIRST..COUNT {
-        let t = &k.queue.tasks[i]
-        if t.state == sched.Polling && t.key == gfx.NR { t.state = sched.Ready }
-    }
-}
-
 fn handle_keys(k: *Kernel) {
-    // Graphics applications receive Esc and control chords directly.
-    if screen.graphical(&k.screen) {
-        if keys.abort_requested(&k.input) {
-            let owner = find_pid(k, k.screen.owner)
-            if owner != null { stop_process(owner, 130, 2); collect(k) }
-        } else if screen.pending(&k.input) { wake_graphics(k) }
-        return
-    }
     if !keys.pending(&k.input) { return }
     let initial = &k.queue.tasks[sched.INIT]
     if initial.state == sched.Reading { initial.state = sched.Ready; return }
@@ -76,7 +61,6 @@ fn handle_keys(k: *Kernel) {
 fn poll_input(context: *u8) -> never {
     let k = context as *Kernel
     while true {
-        keyboard.poll(&k.input)
         xhci.poll(k.usb, &k.input)
         for i in 0..64 {
             let byte = serial.read()

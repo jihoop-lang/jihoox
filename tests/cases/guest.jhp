@@ -21,9 +21,9 @@ fn boot(ctx: *Context, memory: str, extra: []str, graphics: bool, cpus: i64) {
         "GDT, IDT and interrupt return", "Timer and input thread", "Mounted Jihoox RAM disk",
         format(ctx.mem, f"Online CPUs   {cpus}\n"),
         "jihoop --version\njihoop ", "Compiled inside Jihoox", "Hello from Jihoox\n6 * 6 + 6 = 42\n",
-        "Process exited with 42", "Identical checked greeting", "Jihoox read back 12 bytes", "All process pages reclaimed",
+        "Process exited with 42", "Jihoox read back 12 bytes", "All process pages reclaimed",
         "Three Jihoox arguments, including an empty one", "C realpath found /examples/paths.c",
-        "Checked child output, clock and service boundary", "Static ELF compatibility",
+        "Static ELF compatibility",
         "Console only", "Inspected JX64 and kept the same grant",
         "PASS  cleanup/tree", "Built out/bin/answer", "The answer is 42",
         "Fresh page cleared, neighbors preserved across a timer tick",
@@ -31,8 +31,6 @@ fn boot(ctx: *Context, memory: str, extra: []str, graphics: bool, cpus: i64) {
         "Shared pages remapped across 16 generations",
         "Guest target x86_64-jihoox", "Name> Welcome to Jihoox, Jihoop user",
         "Captured exit 42", "Child timeout recovered",
-        "Checked child grants, sibling isolation, full slots and replacement",
-        "Checked 132096 RGBA bytes in three packets",
         "Exception 6 RIP ", "\n83\n[ok] Recovered from user exception",
         format(ctx.mem, f"Identical kernel image   {size} bytes")] {
         if !contains(text, line) { fail(format(ctx.mem, f"Missing '{line}' in guest output\n{text}")) }

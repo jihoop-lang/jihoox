@@ -1,3 +1,0 @@
-import tui.examples.jihoox as app
-
-fn main(args: []str) -> i64 { app.run(args) }

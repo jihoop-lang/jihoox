@@ -8,42 +8,11 @@ fn spawn_process(k: *Kernel, parent: *user.Process, f: *trap.Frame) -> i64 {
     if slot < 0 || index < sched.FIRST || index >= COUNT || k.next_pid >= 0x7fffffff { return -11 }
     let p = process_at(k, slot)
     let top = k.frames[index] as i64 + size_of(trap.Frame)
-    if slot >= k.ports.len { return -11 }
-    let stream = if !parent.legacy && f.rax == sessions.NR_START { &k.ports[slot] } else { null }
-    let pid = user.spawn(p, parent, k.next_pid + 1, f, top, stream)
+    let pid = user.spawn(p, parent, k.next_pid + 1, f, top)
     if pid <= 0 { return pid }
     k.next_pid = pid
     sched.start(&k.queue.tasks[index], slot, pid)
     pid
-}
-
-// Only the original direct parent controls the port. Descendants share
-// stdin/out like ordinary children but cannot act as the terminal host.
-fn session_io(k: *Kernel, p: *user.Process, f: *trap.Frame) -> i64 {
-    let child = find_pid(k, f.rsi)
-    if child == null || child.parent != p.pid { return -10 }
-    let stream = child.session
-    if stream == null || stream.pid != child.pid { return -13 }
-    if f.rdi == sessions.WAITING {
-        if f.rdx != 0 || f.r10 != 0 { return -22 }
-        if child.exited { return -32 }
-        for i in sched.FIRST..COUNT {
-            let t = &k.queue.tasks[i]
-            if t.state == sched.SessionRead && process_at(k, t.process).session == stream { return 1 }
-        }
-        return 0
-    }
-    let result = port.call(stream, user.memory(p), child.exited, f.rdi, f.rdx, f.r10)
-    let input = (result > 0 && f.rdi == sessions.WRITE) || (result == 0 && f.rdi == sessions.FINISH)
-    if input || (result > 0 && f.rdi == sessions.READ) {
-        for i in sched.FIRST..COUNT {
-            let t = &k.queue.tasks[i]
-            let poll = t.state == sched.Polling && t.key == sessions.NR_IO
-            if (poll || (input && t.state == sched.SessionRead)) &&
-                process_at(k, t.process).session == stream { t.state = sched.Ready }
-        }
-    }
-    result
 }
 
 fn wait_child(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, retry: bool) -> i64 {
@@ -67,33 +36,8 @@ fn wait_child(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, retr
         let status = if child.signal != 0 { child.signal } else { child.status << 8 }
         *(f.rsi as *i32) = status as i32
     }
-    release_links(k, child, false)
     child.pid = 0
     if p.legacy { f.rdi } else { 1 }
-}
-
-// Resolve the relation under the same lock as spawn, replace and wait.
-// A non-child PID is indistinguishable from an absent child.
-fn link_call(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, retry: bool) -> i64 {
-    let target = f.rsi
-    if target < 0 || target > 0x7fffffff { return -22 }
-    let parent = target != link_api.PARENT
-    let peer = find_pid(k, if parent { target } else { p.parent })
-    if peer == null || (parent && peer.parent != p.pid) ||
-        (!parent && (peer.stopping || peer.exited)) { return link_api.GONE }
-    if peer.legacy || !services.includes(peer.services, jx.TASKS) { return link_api.DENIED }
-    let child = if parent { peer } else { p }
-    let stopped = child.stopping || child.exited
-    if f.rax == link_api.NR_READY {
-        let result = links.ready(&child.parent_link, parent, stopped, f.rdi)
-        if result != 0 { return result }
-        let until = if retry { t.deadline } else { time.after_ms(k.ticks, f.rdx) }
-        if f.rdx < 0 || until > k.ticks { sched.block(t, sched.Polling, -child.pid, until) }
-        return 0
-    }
-    let result = links.call(&k.pages, &child.parent_link, user.memory(p), parent, stopped, f.rdi, f.rdx)
-    if result > 0 && f.rdi != link_api.PENDING { wake_link(k, child.pid) }
-    result
 }
 
 fn signal_child(k: *Kernel, p: *user.Process, f: *trap.Frame) -> i64 {
@@ -196,17 +140,12 @@ fn poll(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, retry: boo
                 return -13
             }
         }
-        let writes = p.session == null || port.writable(p.session)
-        let result = fs.poll_streams(&p.files, entries, n, user.readable(p), writes)
+        let result = fs.poll(&p.files, entries, n, user.readable(p))
         if result.ready != 0 { return result.ready }
         state = if result.console { sched.PollingInput } else { sched.Polling }
     }
     let timed = if p.legacy { f.rdx != 0 } else { f.rdx >= 0 }
     if timed && until <= k.ticks { return 0 }
-    if state == sched.PollingInput && p.session != null {
-        sched.block(t, sched.Polling, sessions.NR_IO, until)
-        return 0
-    }
     sched.block(t, state, 0, until)
     if sched.waits_for_input(t) && k.waiting != 0 && k.foreground == 0 {
         k.queue.tasks[sched.INIT].state = sched.Ready
@@ -258,27 +197,7 @@ fn service(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, core: i
     if nr == jx.NR_EXIT_GROUP { stop_process(p, f.rdi & 255, 0); return 0 }
     if nr == jx.NR_EXIT { exit_thread(k, p, t, f.rdi); return 0 }
     if nr == jx.NR_GETTID { return t.tid }
-    if !p.legacy && nr == machine_api.NR { return machine_info(k, p, f) }
-    if !p.legacy && nr == ctrl.NR {
-        if !ctrl.valid(f.rdi) { return -22 }
-        if k.workspace != null && p.pid == k.workspace.owner { return shell_call(k, p, t, f, retry) }
-        if !services.includes(p.services, jx.SERVICES) { return -13 }
-        if p.pid == k.screen.owner || p.pid == k.prompt.owner { return -16 }
-        return workspace_call(k, p, t, f, retry)
-    }
     if !p.legacy && nr == shell.NR_SHELL { return shell_call(k, p, t, f, retry) }
-    if !p.legacy && nr == gfx.NR {
-        if p.pid != k.foreground || !user.attached(p) { return -13 }
-        if k.prompt.owner != 0 { return -16 }
-        let result = screen.graphics(&k.screen, display(k), p.pid, user.memory(p), f.rdi, f.rsi, f.rdx, &k.input)
-        if result != 0 { return result }
-        if f.rdi == gfx.CLOSE { wake_graphics(k) }
-        if f.rdi == gfx.NEXT && f.rdx != 0 {
-            let until = if retry { t.deadline } else { time.after_ms(k.ticks, f.rdx) }
-            if f.rdx < 0 || until > k.ticks { sched.block(t, sched.Polling, gfx.NR, until) }
-        }
-        return 0
-    }
     if !p.legacy && (nr == screen_api.NR_SCREEN || nr == NR_CONSOLE) {
         if p.pid != k.foreground || !user.attached(p) { return -13 }
         if nr == NR_CONSOLE {
@@ -301,10 +220,8 @@ fn service(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, core: i
         return 0
     }
     if nr == jx.NR_GETCPU || nr == jx.NR_CPU_COUNT { return processor_info(k, p, t, f, core, nr) }
-    if nr == jx.NR_SPAWN || (!p.legacy && nr == sessions.NR_START) { return spawn_process(k, p, f) }
-    if !p.legacy && nr == sessions.NR_IO { return session_io(k, p, f) }
+    if nr == jx.NR_SPAWN { return spawn_process(k, p, f) }
     if nr == jx.NR_WAIT { return wait_child(k, p, t, f, retry) }
-    if !p.legacy && (nr == link_api.NR_LINK || nr == link_api.NR_READY) { return link_call(k, p, t, f, retry) }
     if nr == jx.NR_CANCEL { return signal_child(k, p, f) }
     if nr == jx.NR_CLONE { return clone_thread(k, p, t, f) }
     if nr == jx.NR_PARK || nr == jx.NR_WAKE { return park(k, p, t, f, nr) }
@@ -313,14 +230,8 @@ fn service(k: *Kernel, p: *user.Process, t: *sched.Task, f: *trap.Frame, core: i
         quiesce(k, t.process, core)
     }
     let result = user.service(p, f, nr, k.ticks, k.unix_start)
-    if nr == jx.NR_REPLACE && result == 0 {
-        release_screen(k, p.pid)
-        release_links(k, p, false)
-    }
-    if p.session != null && result == sessions.AGAIN && (nr == jx.NR_READ || nr == jx.NR_WRITE) {
-        if nr == jx.NR_READ { sched.block(t, sched.SessionRead, 0, 0) }
-        else { sched.block(t, sched.Polling, sessions.NR_IO, 0) }
-    } else if nr == jx.NR_READ && result == -11 {
+    if nr == jx.NR_REPLACE && result == 0 { release_screen(k, p.pid) }
+    if nr == jx.NR_READ && result == -11 {
         sched.block(t, sched.Reading, 0, 0)
         if k.waiting != 0 && k.foreground == 0 { k.queue.tasks[sched.INIT].state = sched.Ready }
     }

@@ -5,7 +5,6 @@ import std.arena { Arena, alloc_one, alloc_slice }
 import std.directory { Dir, open_dir, next_file, close_dir }
 import std.file as file
 import std.repl as repl
-import "../ui/document.jhp" as document
 import std.slice { clone }
 import std.string { to_c, view }
 import libjihoop.platform { os_file_info, OS_REGULAR }
@@ -19,7 +18,6 @@ pub struct Lookup {
     private mem: *Arena
     private parent: str
     private library: str
-    private checked: bool
     // One full traversal can visit 16 modules, trying a target sibling first.
     private cache: [32]Module
     private count: i64
@@ -54,7 +52,7 @@ fn load(l: *Lookup, name: str) -> str {
     }
     if n == l.cache.len { l.truncated = true; return "" }
     let path = if name[0] == '@' { joined(l.mem, l.library, name[1..]) }
-    else { joined(l.mem, if name[0] == '/' { "" } else { l.parent }, name) }
+        else { joined(l.mem, if name[0] == '/' { "" } else { l.parent }, name) }
     if path == null { l.truncated = true; return "" }
     let source = read(l, path)
     // A path can borrow a scanner's local buffer or a reusable preview.
@@ -93,7 +91,6 @@ pub fn lookup(mem: *Arena, library: str, path: str) -> *Lookup {
     let l = alloc_one(Lookup, mem)
     l.mem = mem
     l.library = library
-    l.checked = document.checked(path)
     l.remaining = MAX_BYTES
     for i, ch in path { if ch == '/' { l.parent = path[..i + 1] } }
     l
@@ -115,9 +112,6 @@ fn complete(l: *Lookup, source: str, cursor: i64, interactive: bool) -> repl.Com
     let names = alloc_slice(str, mem, 128)
     var edit = if interactive {
         repl.complete_prompt(source, cursor, names, "jihoox",
-            fn name => load(l, name), fn(root, dst) => list(l, root, dst))
-    } else if l.checked {
-        repl.complete_checked(source, cursor, names, "jihoox",
             fn name => load(l, name), fn(root, dst) => list(l, root, dst))
     } else {
         repl.complete(source, cursor, names, "jihoox",

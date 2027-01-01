@@ -5,7 +5,6 @@ import std.bytes { copy_into }
 import "../arch/x86_64/cpu.jhp" { pause }
 import "../arch/x86_64/mmio.jhp" as mmio
 import "../arch/x86_64/pci.jhp" as pci
-import "../arch/x86_64/pci_config.jhp" { WORK_SLOT }
 import "../arch/x86_64/timer.jhp" as timer
 import "../memory/paging.jhp" as vm
 import "../memory/physical.jhp" as phys
@@ -34,7 +33,6 @@ type Phase = Inactive | Starting | Ready | Failed | Notified
 
 pub struct Controller {
     private regs: *u8
-    private pci_id: i64
     private admin: layout.Queue
     private io: layout.Queue
     private data: i64
@@ -145,9 +143,8 @@ pub fn init(c: *Controller, s: *vm.Space, tick: i64, serial: str, bytes: i64, de
     if bar == 0 { return false }
     let regs = vm.mmio(s, bar, layout.REGISTERS)
     if regs == null { return false }
-    c.pci_id = pci.read(WORK_SLOT, 0)
     let cap = mmio.read(regs)
-    let step = layout.stride(c.pci_id, cap, mmio.read(regs + 4), mmio.read(regs + 8))
+    let step = layout.stride(cap, mmio.read(regs + 4), mmio.read(regs + 8))
     if step == 0 { return false }
     c.regs = regs
     c.cycles = tick * timer.HZ * 2
@@ -235,7 +232,7 @@ pub fn resume(c: *Controller, serial: str, bytes: i64) -> bool {
     let regs = c.regs
     let config = mmio.read(regs + CC)
     let cap = mmio.read(regs)
-    let step = layout.stride(c.pci_id, cap, mmio.read(regs + 4), mmio.read(regs + 8))
+    let step = layout.stride(cap, mmio.read(regs + 4), mmio.read(regs + 8))
     if step == 0 || (config & (SHN | ENABLED)) != (NORMAL | ENABLED) ||
         (mmio.read(regs + CSTS) & (SUBSYSTEM | SHST | FATAL)) != COMPLETE { return false }
     let timeout = ((cap >> 24) + 1) * (c.cycles / 4)

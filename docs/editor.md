@@ -2,7 +2,7 @@
 
 [한국어](ko/editor.md) · [Workspace](workspace.md) · [Files](files.md)
 
-Open `jihoox.edit("/examples/greet.jhp")` at the `jihoox>` prompt. To try renaming
+Open `:edit /examples/greet.jhp` at the `jihoox>` prompt. To try renaming
 the local variable without changing the `Name>` prompt, follow these steps.
 
 1. Press **Ctrl+F** and type `name`. The editor highlights the first of
@@ -16,7 +16,7 @@ the local variable without changing the `Name>` prompt, follow these steps.
 
 ## Check a file and apply a fix
 
-Open `jihoox.edit("score.jhp")` and enter the following code, including the typo.
+Open `:edit score.jhp` and enter the following code, including the typo.
 
 ```jihoop
 fn main() {
@@ -36,32 +36,6 @@ Editing, undoing or redoing invalidates the suggestion. If the error is in
 another file, press **Esc** to read the compiler output. A suggested fix
 stays in the buffer until you save.
 
-## Edit checked Jihoop
-
-Open `jihoox.edit("delay.jihoop")` and type this program. After `sleepMill` press
-**Tab** to complete `sleepMillis`. Press **Tab** after the opening
-parenthesis to see the argument type, result and required effect.
-
-```jihoop
-def main() : Unit ! {IO, Clock} {
-    let ok = sleepMillis(2)
-    println(ok)
-}
-```
-
-**Ctrl+K** checks the program. **Ctrl+R** runs it and prints `true`.
-Try changing `! {IO, Clock}` to `! IO` and press **Ctrl+K**. Error
-`JH1047` points to `sleepMillis`. When the editor shows `Ctrl+T note`,
-press **Ctrl+T** to jump to the `!` in the definition and see the
-required effects. Press it again to return to the call. Navigation
-leaves the source unchanged. Add `Clock` only if you want to request
-the clock service. Edits invalidate the note until the next check.
-
-Open `jihoox.edit("/examples/jobs.jihoop")` to try [child jobs](jx.md).
-Completions include the checked prelude and public declarations from
-imported files. An import of `stats.jihoop` prefers `stats.jihoox.jihoop`
-if it exists.
-
 ## Type Hangul
 
 Press **Ctrl+O** to switch a US keyboard to two-set Korean. Type
@@ -70,7 +44,7 @@ syllable while you are composing it. Move the cursor or press **Ctrl+O**
 again to finish the syllable. The arrow keys, **Backspace** and **Delete**
 then work on whole characters. You can also send UTF-8 Hangul over COM1.
 
-Try `jihoox.edit("/examples/korean.jhp")`. Press **Ctrl+F** and enter `안녕하세요`.
+Try `:edit /examples/korean.jhp`. Press **Ctrl+F** and enter `안녕하세요`.
 Both greetings match. Press **Tab**, enter `반갑습니다`, then press
 **Ctrl+T** and **Y**. Run with **Ctrl+R** and enter `지후` at `이름>`
 to see `반갑습니다, 지후`.
@@ -99,7 +73,8 @@ to jump to the next or previous match. Each search stays with the open file.
 
 ## Open a location
 
-Pass a location from a compiler diagnostic to `jihoox.edit`. For example, `jihoox.edit("/examples/greet.jhp:7:11")` lands on
+For an existing file, copy a location from a compiler diagnostic into
+`:edit`. For example, `:edit /examples/greet.jhp:7:11` lands on
 `read_line_into`. Inside the editor press **Ctrl+G**, type `7:11` and
 press **Enter**. Entering only `7` goes to the first column. Look for
 `Ln 7:11` in the serial title or beside the hints on a wide framebuffer.
@@ -109,7 +84,7 @@ A tab takes one byte and advances to the next four-column stop. A position
 inside a character or outside the file leaves the cursor in place.
 
 Spaces in a path do not need quotes. If a filename ends in digits after
-a colon, the longest existing filename wins. For example, `jihoox.edit("part:3")`
+a colon, the longest existing filename wins. For example, `:edit part:3`
 opens a file named `part:3` if it exists. If only `part` exists, the editor
 opens it at line 3.
 
@@ -118,17 +93,16 @@ opens it at line 3.
 **Ctrl+S** saves to the [RAM filesystem](files.md). If a running program
 has changed the file, saving stops to avoid overwriting those changes.
 For a file under `/work` on [NVMe](nvme.md) or [studio](studio.md), press
-**Esc** after saving and enter `jihoox.sync()` at the prompt to keep it across boots.
+**Esc** after saving and enter `:sync` at the prompt to keep it across boots.
 
 The editor keeps up to 256 undo steps and 128 KiB of history, counting
 both versions of the edited range. Large replacements may evict older
 steps. Moving the cursor and saving preserve redo. A new edit clears redo.
 An oversized replacement leaves both the source and history intact.
 
-Use `jihoox.edit("notes.txt")` to create a plain text file. **Tab** inserts a literal
+Use `:edit notes.txt` to create a plain text file. **Tab** inserts a literal
 tab. **Enter** inserts a single line break. Completion, automatic indentation,
-syntax colors, **Ctrl+K** and **Ctrl+R** work in `.jhp` and `.jihoop` files.
-The parent
+syntax colors and **Ctrl+R** are available for `.jhp` files. The parent
 directory must exist. Both modes accept up to 64 KiB of printable ASCII,
 tabs, LF line breaks and UTF-8 Hangul. Supported Hangul includes modern
 syllables (`가`–`힣`) and compatibility jamo (`ㄱ`–`ㅣ`). Each takes three

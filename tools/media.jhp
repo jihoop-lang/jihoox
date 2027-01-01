@@ -1,19 +1,13 @@
 // The build and the emulator test use the same firmware layout. Only
 // the kernel and boot adapter target UEFI. Guest code targets Jihoox.
-import std.build { Context, arguments, getenv, mkdir, read, run, set_env, write }
-import libjihoop.jx as jx
-import libjihoop.jihoox as abi
+import std.build { Context, jihoop, arguments, executable, getenv, run, set_env }
 import std.io { fatal }
-import std.sha256
 import std.path as path
 import std.string { from_c, to_c }
 import std.text { replace }
 import std.testing { expect_image }
 pub import "pack.jhp" { Mode, Interactive, Verify, Hardware, Studio, Nvme }
 import "pack.jhp" as pack
-import "desktop.jhp" as desktop
-import "fat.jhp" as fat
-import "compiler.jhp" as compiler
 import "../project.jhp" as config
 import "../src/fs/snapshot.jhp" as snap
 import "../src/fs/disk.jhp" as diskfs
@@ -29,32 +23,16 @@ pub fn toolchain_lib(ctx: *Context) -> str {
     option(ctx, "JIHOOP_LIB", str(from_c(path.join(ctx.mem, base, "lib"))))
 }
 
-// A self-contained library root for JIHOOP_LIB on a development host.
-// Do not modify the installed compiler's library or require its sources.
-pub fn sdk(ctx: *Context, lib: str) {
-    pack.snapshot(ctx, option(ctx, "JIHOOX_LIB", toolchain_lib(ctx)), lib)
-    if !pack.install_sdk(ctx, "src", lib) { fatal("missing Jihoox SDK sources in src/sdk") }
-}
-
 // Keep the guest compiler next to the private staging directory so it
 // cannot accidentally become a third file on the boot volume. Installed
 // toolchains without source can supply a matching cross-build explicitly.
-fn compiler_image(ctx: *Context, esp: str, inputs: str) -> str {
+fn compiler_image(ctx: *Context, esp: str) -> str {
     let supplied = getenv(ctx, "JIHOOX_COMPILER")
     if supplied != "" { return supplied }
     let checkout = path.dir(ctx.mem, to_c(ctx.mem, toolchain_lib(ctx)))
-    let file = format(ctx.mem, f"{esp}.jx")
-    compiler.build(ctx, str(from_c(checkout)), inputs, file);
-    file
-}
-
-// An installed compiler can accompany an explicitly supplied checker.
-// Without a source snapshot or an override, omit the optional checker.
-fn checker_image(ctx: *Context, esp: str, inputs: str) -> str {
-    let supplied = getenv(ctx, "JIHOOX_JPROOF")
-    if supplied != "" || getenv(ctx, "JIHOOX_COMPILER") != "" { return supplied }
-    let file = format(ctx.mem, f"{esp}.jproof")
-    compiler.checker(ctx, inputs, file);
+    let entry = str(from_c(path.join(ctx.mem, checkout, "compiler/main.jhp")))
+    let file = format(ctx.mem, f"{esp}.jihoop")
+    run(ctx, [ctx.compiler, "build", "--offline", "-O3", "--target", "jihoox", entry, "-o", file])
     file
 }
 
@@ -62,61 +40,37 @@ pub fn prepare(ctx: *Context, esp: str, mode: Mode) {
     prepare_from(ctx, esp, mode, "")
 }
 
-// Build from the exact source bytes entering this archive. Creating a
-// fresh /hello never replaces a file supplied in root/ by the project.
-fn greeting(parent: *Context, inputs: str, root: str, lib: str) {
-    var ctx = *parent
-    set_env(&ctx, "JIHOOP_LIB", lib)
-    let source = format(ctx.mem, f"{root}/examples/welcome.jihoop")
-    let file = format(ctx.mem, f"{inputs}/hello")
-    run(&ctx, [ctx.compiler, "build", "--offline", "-O3", "--target", "jihoox",
-            "--services", "console,files", source, "-o", file])
-    let bytes = read(&ctx, file)
-    let info = jx.inspect(bytes)
-    if info.entry == 0 || info.kind != jx.ARGS || info.services != (abi.CONSOLE | abi.FILES) {
-        fatal("the greeting needs JX64 arguments and only console and files")
-    }
-    write(&ctx, format(ctx.mem, f"{root}/hello"), bytes)
-}
-
 pub fn prepare_from(ctx: *Context, esp: str, mode: Mode, inbox: str) {
-    prepare_volume(ctx, esp, mode, inbox, false)
-}
-
-pub fn prepare_volume(ctx: *Context, esp: str, mode: Mode, inbox: str, graphical: bool) {
+    let compiler = compiler_image(ctx, esp)
+    expect_image(compiler, "x86_64-jihoox")
     // Host edits during a build must not pair an EFI image with newer
     // source. Both the firmware compiler and the packer read these copies.
     let inputs = format(ctx.mem, f"{esp}.inputs")
     let source = format(ctx.mem, f"{inputs}/src")
     let lib = format(ctx.mem, f"{inputs}/lib")
-    let root = format(ctx.mem, f"{inputs}/root")
-    pack.snapshot(ctx, "root", root)
     pack.snapshot(ctx, "src", source)
     pack.snapshot(ctx, toolchain_lib(ctx), lib)
-    let override = getenv(ctx, "JIHOOX_LIB")
-    let guest_lib = if override == "" { lib } else { format(ctx.mem, f"{inputs}/guest-lib") }
-    if override != "" { pack.snapshot(ctx, override, guest_lib) }
-    greeting(ctx, inputs, root, guest_lib)
-    let guest = compiler_image(ctx, esp, inputs)
-    expect_image(guest, "x86_64-jihoox")
-    let checker = checker_image(ctx, esp, inputs)
-    // Neither the Jihoop compiler nor jproof imports the OS SDK. Install
-    // it after their cache lookups, using the same bytes as /src/sdk.
-    // Minimal kernel fixtures can omit the SDK directory.
-    pack.install_sdk(ctx, source, lib);
-    if guest_lib != lib { pack.install_sdk(ctx, source, guest_lib); }
     let dir = format(ctx.mem, f"{esp}/EFI/BOOT")
     let file = format(ctx.mem, f"{dir}/BOOTX64.EFI")
+    let entry = config.project().entry
+    var host = *ctx
+    host.target = "x86_64-uefi"
+    set_env(&host, "JIHOOP_LIB", lib)
+    executable(&host, format(ctx.mem, f"{inputs}/{entry}"), file)
+    // Build the user-mode editor and kernel from the same snapshot.
     let client = format(ctx.mem, f"{esp}.edit")
-    let shell = format(ctx.mem, f"{esp}.shell")
-    mkdir(ctx, dir)
-    compiler.system(ctx, inputs, config.project().entry, file, client, shell);
-    expect_image(file, "x86_64-uefi")
+    var guest = host
+    guest.target = "x86_64-jihoox"
+    executable(&guest, format(ctx.mem, f"{source}/client/edit.jhp"), client)
     expect_image(client, "x86_64-jihoox")
+    // The shell needs no task, thread or clock grant. Init keeps control
+    // of process lifetimes, privilege transitions and terminal ownership.
+    let shell = format(ctx.mem, f"{esp}.shell")
+    jihoop(&guest, ["build", "--offline", ctx.opt, "--target", guest.target, "--services", "console,files",
+            format(ctx.mem, f"{source}/client/shell.jhp"), "-o", shell])
     expect_image(shell, "x86_64-jihoox")
-    if graphical { desktop.install(ctx, inputs, guest_lib, root) }
     pack.image(ctx, format(ctx.mem, f"{dir}/JIHOOX.FS"), pack.Inputs {
-            compiler: guest, checker, client, shell, lib: guest_lib, root, source, efi: file, mode, inbox
+            compiler, client, shell, lib: option(ctx, "JIHOOX_LIB", lib), root: "root", source, efi: file, mode, inbox
         })
 }
 
@@ -125,16 +79,11 @@ fn drive(ctx: *Context, value: str) -> str { replace(ctx.mem, value, ",", ",,") 
 // Format a 32 MiB FAT volume. Its two files are the same ones exposed
 // by QEMU's directory-backed FAT device in the everyday boot target.
 pub fn disk(ctx: *Context, esp: str, dest: str) {
+    run(ctx, ["mformat", "-i", dest, "-C", "-T", "65536", "-h", "64", "-s", "32", "-v", "JIHOOX", "::"])
+    run(ctx, ["mmd", "-i", dest, "::/EFI", "::/EFI/BOOT"])
     let dir = format(ctx.mem, f"{esp}/EFI/BOOT")
-    let efi = read(ctx, format(ctx.mem, f"{dir}/BOOTX64.EFI"))
-    let fs = read(ctx, format(ctx.mem, f"{dir}/JIHOOX.FS"))
-    let data = fat.volume(ctx.mem, efi, fs)
-    var bytes = zeroed([65]u8)
-    if !sha256.hex(&bytes, data.data, data.len) { fatal("invalid image size") }
-    let hash = str(bytes[..64])
-    let name = str(from_c(path.base(to_c(ctx.mem, dest))))
-    write(ctx, dest, str(data))
-    write(ctx, format(ctx.mem, f"{dest}.sha256"), format(ctx.mem, f"{hash}  {name}\n"))
+    run(ctx, ["mcopy", "-i", dest, format(ctx.mem, f"{dir}/BOOTX64.EFI"),
+            format(ctx.mem, f"{dir}/JIHOOX.FS"), "::/EFI/BOOT/"])
 }
 
 pub type Devices = Ps2 | UsbKeyboard | UsbSerial

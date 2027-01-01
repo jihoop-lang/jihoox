@@ -86,19 +86,6 @@ pub fn test_link(ctx: *Context) {
     }
 }
 
-// The checked prompt accepts a language, never a filename.
-pub fn test_checked(ctx: *Context) {
-    var matches = zeroed(cmd.Matches)
-    var s = zeroed(session.Session)
-    for row in [[":pro", ":prove "], [":checke", ":checked "], [":checked k", ":checked ko"],
-        [":checked e", ":checked en"], [":checked x", ":checked x"]] {
-        var l = zeroed(line.Line)
-        expect(line.insert(&l, row[0]))
-        cmd.complete(ctx.mem, &s, &l, &matches)
-        expect_equal(line.text(&l), row[1])
-    }
-}
-
 // Complete the summary and its only option without opening a path.
 pub fn test_fetch(ctx: *Context) {
     var matches = zeroed(cmd.Matches)
@@ -356,32 +343,6 @@ fn submit(ctx: *Context, s: *session.Session, code: str, live: []str) -> cmd.Sub
     cmd.prepare(ctx.mem, s, session.draft(s), false, live)
 }
 
-// A single expression needs one ordinary eval and can never enter the
-// declaration log, even if the launched program exits successfully.
-pub fn test_expression(ctx: *Context) {
-    var s = zeroed(session.Session)
-    let live = ["demo"]
-    for code in ["6 * 7", "/* let */ demo.status()", "score", "println(42)", "42 / 0",
-            "let task = kernel.run(path)", "{ let x = 6; x * 7 }", "/* fn */ \"let\""] {
-        let request = submit(ctx, &s, code, live)
-        expect(request.expression)
-        expect(request.source != "" && !session.commit(&s))
-    }
-    for code in ["let answer = 42", "const x = 7", "/* block */ fn f() = 42", "pub fn f() = 42",
-            "pure fn f() = 42", "readonly fn f() = 42", "import std.time", "type T = Ready",
-            "def proof : Bool = true", "fn f() = 1; f()", "let demo = kernel.run(path)"] {
-        expect(!submit(ctx, &s, code, live).expression)
-    }
-    session.cancel(&s)
-    expect(!cmd.prepare(ctx.mem, &s, "println(42)", true, live).expression)
-    s.type_only = true
-    expect(!cmd.prepare(ctx.mem, &s, "6 * 7", false, live).expression)
-    session.cancel(&s)
-    session.begin(&s)
-    expect(!cmd.prepare(ctx.mem, &s, "score", false, live).expression)
-    expect_equal(session.saved(&s), "")
-}
-
 // The compiler sees an ordinary let and bind once. Later submissions look up the live job.
 pub fn test_job_source(ctx: *Context) {
     var s = zeroed(session.Session)
@@ -474,13 +435,9 @@ pub fn test_job_identifiers(ctx: *Context) {
     expect_equal(bindings.starter("let x = kernel.run(\n// comment\npath\n)"), "x")
     expect(bindings.mentions("f\"{build.status()}\"", "build"))
     expect(!bindings.mentions("other.build() // build", "build"))
-    expect_equal(bindings.argument("/* kernel.run(\"/e */", true, true).start, -1)
-    expect_equal(bindings.argument("other.kernel.inspect(\"/e", true, true).start, -1)
-    expect_equal(bindings.argument("kernel.run(\"/e\\n", true, true).start, -1)
-    for code in ["jihoox.grep(\"x\", \"/tw", "jihoox.locate(\"x\", \"/tw",
-        "object.jihoox.jem_ko(\"/한", "jihoox.launch(\"x\", [\"/tw", "jihoox.copy(\"s\", \"a\", \"/li"] {
-        expect_equal(bindings.argument(code, true, true).start, -1)
-    }
+    expect_equal(bindings.path_context("/* kernel.run(\"/e */").start, -1)
+    expect_equal(bindings.path_context("other.kernel.inspect(\"/e").start, -1)
+    expect_equal(bindings.path_context("kernel.run(\"/e\\n").start, -1)
     for text in ["// let x = kernel.rebuild()", "let x = kernel.jobs()", "let x = kernel.run(",
         "let x = kernel.run(p).status()", "let x = kernel.rebuild(); x.wait()",
         "{ let x = kernel.rebuild(); x.wait() }", "let s = \"kernel.run(path)\""] {
@@ -490,72 +447,6 @@ pub fn test_job_identifiers(ctx: *Context) {
     expect_equal(submit(ctx, &s, "let fn = kernel.rebuild()", [""]).source, "")
     let invalid = submit(ctx, &s, "p", ["x); bad()", "p\nq"])
     expect_equal(invalid.source, "import libjihoop.kernel\np")
-}
-
-// Complete numeric arguments from the same job snapshot as the shortcuts.
-pub fn test_sdk_pids(ctx: *Context) {
-    var m = zeroed(cmd.Matches)
-    var s = zeroed(session.Session)
-    m.jobs[0] = 132
-    m.jobs[cmd.JOB_SLOTS - 1] = 137
-    var l = zeroed(line.Line)
-    expect(line.insert(&l, "jihoox.wait("))
-    cmd.complete(ctx.mem, &s, &l, &m)
-    expect_equal(line.text(&l), "jihoox.wait(13")
-    cmd.complete(ctx.mem, &s, &l, &m)
-    expect_equal(m.count, 2)
-    expect_equal(m.items[0].name, "132")
-    expect_equal(m.items[1].name, "137")
-    m.jobs[0] = 0
-    cmd.complete(ctx.mem, &s, &l, &m)
-    expect_equal(line.text(&l), "jihoox.wait(137")
-    for example in [["jihoox.output( ", "jihoox.output( 137"], ["jihoox.cancel(1", "jihoox.cancel(137"],
-        ["jihoox.foreground(13", "jihoox.foreground(137"], [":type kernel.job(", ":type kernel.job(137"],
-        ["{ jihoox /* pid */ . wait (1", "{ jihoox /* pid */ . wait (137"]] {
-        l = zeroed(line.Line)
-        expect(line.insert(&l, example[0]))
-        cmd.complete(ctx.mem, &s, &l, &m)
-        expect_equal(line.text(&l), example[1])
-    }
-    l = zeroed(line.Line)
-    expect(line.insert(&l, "jihoox.wait(1)"))
-    line.edit(&l, keys.LEFT)
-    cmd.complete(ctx.mem, &s, &l, &m)
-    expect_equal(line.text(&l), "jihoox.wait(137)")
-    for code in ["object.jihoox.wait(", "// jihoox.wait(1", "kernel.cancel(1", "jihoox.wait(1 + 1",
-        "jihoox.wait(1 // x", "jihoox.cancel(13_", "jihoox.wait(1, 2", "jihoox.open_result(",
-        "jihoox.wait(\"13", "jihoox.wait(1 /* note */", "jihoox.output(-1"] {
-        expect_equal(bindings.argument(code, true, true).start, -1)
-    }
-    l = zeroed(line.Line)
-    expect(line.insert(&l, "jihoox.wait(9"))
-    cmd.complete(ctx.mem, &s, &l, &m)
-    expect_equal(line.text(&l), "jihoox.wait(9")
-    expect_equal(m.hint, "No matching job.")
-    let empty = zeroed([]str)
-    expect(submit(ctx, &s, "let jihoox = 8", empty).source != "" && session.commit(&s))
-    l = zeroed(line.Line)
-    expect(line.insert(&l, "jihoox.wait(1"))
-    cmd.complete(ctx.mem, &s, &l, &m)
-    expect_equal(cmd.trim(line.text(&l)), "jihoox.wait(1")
-    session.reset(&s)
-    m.live[0] = "jihoox"
-    l = zeroed(line.Line)
-    expect(line.insert(&l, "jihoox.wait(1"))
-    cmd.complete(ctx.mem, &s, &l, &m)
-    expect_equal(cmd.trim(line.text(&l)), "jihoox.wait(1")
-    m.live[0] = ""
-    l = zeroed(line.Line)
-    expect(line.insert(&l, "jihoox.wait(1"))
-    expect(submit(ctx, &s, "import jihoox", empty).source != "" && session.commit(&s))
-    cmd.complete(ctx.mem, &s, &l, &m)
-    expect_equal(line.text(&l), "jihoox.wait(137")
-    m.jobs[cmd.JOB_SLOTS - 1] = 0
-    l = zeroed(line.Line)
-    expect(line.insert(&l, "jihoox.wait(1"))
-    cmd.complete(ctx.mem, &s, &l, &m)
-    expect_equal(line.text(&l), "jihoox.wait(1")
-    expect(!session.commit(&s))
 }
 
 // Check the generated submissions with the same public module as a compiled program.
@@ -594,22 +485,11 @@ pub fn test_job_completion(ctx: *Context) {
     expect(fs.save(disk, "/lib/libjihoop/kernel.jihoox.jhp", module_text, false))
     expect(fs.save(disk, "/two words.jhp", "", false))
     expect(fs.save(disk, "/library.jhp", "", false))
-    expect(fs.save(disk, "/한 글.jhp", "", false))
     expect(fs.save(disk, "/two\"bad.jhp", "", false))
     var s = zeroed(session.Session)
     var m = zeroed(cmd.Matches)
     m.live[0] = "build"
-    for example in [["jihoox.jem(\"/tw", "jihoox.jem(\"/two words.jhp"],
-        ["jihoox.jem_ko(\"/한", "jihoox.jem_ko(\"/한 글.jhp"],
-        ["jihoox.locate(\"/tw", "jihoox.locate(\"/two words.jhp"],
-        ["jihoox.mkdir(\"/li", "jihoox.mkdir(\"/lib/"],
-        ["jihoox.copy(\"x, y\", \"/li", "jihoox.copy(\"x, y\", \"/lib/"],
-        ["jihoox.move(\"한 글\", \"/li", "jihoox.move(\"한 글\", \"/lib/"],
-        ["jihoox.debug(\"a\", \"/li", "jihoox.debug(\"a\", \"/lib/"],
-        ["jihoox.prove(\"a\", \"/li", "jihoox.prove(\"a\", \"/lib/"],
-        ["jihoox.edit(\"/li", "jihoox.edit(\"/lib"],
-        ["jihoox.grep(\"/li", "jihoox.grep(\"/lib/"],
-        ["ker", "kernel"], ["kernel.ins", "kernel.inspect"], ["bui", "build"],
+    for example in [["ker", "kernel"], ["kernel.ins", "kernel.inspect"], ["bui", "build"],
         ["kernel.bu", "kernel.build"], ["kernel.te", "kernel.test"], ["kernel.la", "kernel.launch"],
         ["let app = kernel.build(\"/tw", "let app = kernel.build(\"/tw"],
         ["let app = kernel.build(\"/li", "let app = kernel.build(\"/lib/"],
@@ -844,29 +724,4 @@ pub fn test_job_imports(ctx: *Context) {
     cmd.complete(ctx.mem, &s, &l, &m)
     expect_equal(m.hint, "build()")
     expect_equal(session.saved(&s), "import \"내 프로젝트/도구.jhp\" *\n")
-}
-
-// The implicit SDK is scoped to evaluations that need it. Explicit
-// imports, saved functions and user bindings must keep their own meanings.
-pub fn test_sdk(ctx: *Context) {
-    var s = zeroed(session.Session)
-    let empty = zeroed([]str)
-    let plain = "import libjihoop.kernel\n"
-    let implicit = "import libjihoop.kernel\nimport jihoox\n"
-    let read = submit(ctx, &s, "jihoox.info().online", empty)
-    expect(read.expression && !session.commit(&s))
-    expect_equal(read.source, format(ctx.mem, f"{implicit}jihoox.info().online"))
-    expect_equal(submit(ctx, &s, "6 * 7", empty).source, format(ctx.mem, f"{plain}6 * 7"))
-    expect_equal(submit(ctx, &s, "let jihoox = 6", empty).source, format(ctx.mem, f"{plain}const jihoox = 6"))
-    expect(session.commit(&s))
-    expect_equal(submit(ctx, &s, "jihoox * 7", empty).source, format(ctx.mem, f"{plain}const jihoox = 6\n;\njihoox * 7"))
-    session.reset(&s)
-    let definition = "fn cpus() = jihoox.info().online"
-    expect_equal(submit(ctx, &s, definition, empty).source, format(ctx.mem, f"{implicit}{definition}"))
-    expect(session.commit(&s))
-    expect_equal(submit(ctx, &s, "cpus()", empty).source, format(ctx.mem, f"{implicit}{definition}\n;\ncpus()"))
-    session.reset(&s)
-    expect_equal(submit(ctx, &s, "import jihoox", empty).source, format(ctx.mem, f"{plain}import jihoox"))
-    expect(session.commit(&s))
-    expect_equal(submit(ctx, &s, "jihoox.fetch()", empty).source, format(ctx.mem, f"{implicit};\njihoox.fetch()"))
 }

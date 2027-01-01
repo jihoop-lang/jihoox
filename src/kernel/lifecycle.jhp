@@ -70,30 +70,6 @@ fn release_screen(k: *Kernel, pid: i64) {
     if k.prompt.owner == pid { console.release(&k.prompt, terminal.output(&k.log), pid) }
 }
 
-// A negative polling key names a link by its unique child PID, in either
-// direction. A wake only schedules a fresh lookup, never grants access.
-fn wake_link(k: *Kernel, child: i64) {
-    for i in sched.FIRST..COUNT {
-        let t = &k.queue.tasks[i]
-        if t.state == sched.Polling && t.key == -child { t.state = sched.Ready }
-    }
-}
-
-// Each child owns its link to its parent. A successful replacement at
-// either endpoint must revoke the old invitation even if the PID survives.
-fn release_links(k: *Kernel, p: *user.Process, drain: bool) {
-    wake_link(k, p.pid)
-    if !links.close(&k.pages, &p.parent_link, drain) { panic(&k.log, "Invalid parent link pages") }
-    for i in 0..k.processes.len {
-        let child = &k.processes[i]
-        if child.pid == 0 || child.parent != p.pid { continue }
-        wake_link(k, child.pid)
-        if !links.close(&k.pages, &child.parent_link, false) {
-            panic(&k.log, "Invalid child link pages")
-        }
-    }
-}
-
 // Descendants cannot outlive the job that owns their console. Stop any
 // left behind by an exiting parent, then reclaim from the leaves upward.
 // An active thread is only retired by its own CPU, after leaving its CR3.
@@ -104,7 +80,6 @@ fn collect(k: *Kernel) {
             let p = &k.processes[slot]
             if p.pid == 0 || !p.stopping || p.exited { continue }
             release_screen(k, p.pid)
-            release_links(k, p, true)
             var busy = false
             for i in sched.FIRST..COUNT {
                 let t = &k.queue.tasks[i]

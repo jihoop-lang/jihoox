@@ -19,20 +19,20 @@ Each boot starts a new session with the last saved version of `/work`.
 At the prompt, copy a program, save a declaration and commit both.
 
 ```text
-jihoox.mkdir("/work/demo")
-jihoox.copy("/examples/hello.jhp", "/work/demo/main.jhp")
+:mkdir /work/demo
+:cp /examples/hello.jhp -> /work/demo/main.jhp
 let scale = 7
 :save /work/demo/vars.jhp
-jihoox.disk()
-jihoox.sync()
-jihoox.shutdown()
+:disk
+:sync
+:shutdown
 ```
 
 Confirm with `y` and Enter. Run the same build command again, then try
 
 ```text
-jihoox.list("/work/demo")
-jihoox.run("/work/demo/main.jhp")
+:ls /work/demo
+:run /work/demo/main.jhp
 :load /work/demo/vars.jhp
 6 * scale
 ```
@@ -52,17 +52,17 @@ jihoop build studio --offline -O3 -- --inbox root/examples/project -display none
 The files arrive in `/inbox` on the boot volume. Copy them to an unused
 name in `/work` and run the complete project in the guest.
 
-```jihoop
-jihoox.copy("/inbox", "/work/answer")
-jihoox.check("/work/answer")
-jihoox.test("/work/answer")
-jihoox.build("/work/answer")
-jihoox.run("/work/answer/out/bin/answer")
-jihoox.sync()
+```text
+:cp /inbox -> /work/answer
+:check /work/answer
+:test /work/answer
+:build /work/answer
+:run /work/answer/out/bin/answer
+:sync
 ```
 
 The program prints `The answer is 42`. Run `resume` after shutting down
-and try the same `jihoox.run` call. [Extract the result](#export-to-the-host)
+and try the same `:run` line. [Extract the result](#export-to-the-host)
 to get the source files and build output back.
 
 Only regular files are packed. Names beginning with a dot, directories
@@ -76,11 +76,11 @@ so guest changes cannot modify the host project.
 ## What gets saved
 
 - **Ctrl+S** in the editor writes to RAM. Return to the prompt with Esc
-  and enter **`jihoox.sync()`** to save the entire `/work` directory to disk.
+  and enter **`:sync`** to save the entire `/work` directory to disk.
   Wait for the saved generation number before powering off. Closing QEMU
-  or confirming `jihoox.shutdown()` does not run `jihoox.sync()`.
-- **`jihoox.disk()`** compares each path, permission and file byte against the
-  saved copy in memory. Repeating **`jihoox.sync()`** without changes keeps both
+  or confirming `:shutdown` does not run `:sync`.
+- **`:disk`** compares each path, permission and file byte against the
+  saved copy in memory. Repeating **`:sync`** without changes keeps both
   generations. After recovery, an explicit sync writes a fresh second copy.
 - The usage report includes record headers and paths, even when the
   tree is too large. One snapshot holds 4,096 entries and 4,190,208 bytes.

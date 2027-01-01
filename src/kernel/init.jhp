@@ -33,20 +33,12 @@ fn version(k: *Kernel) -> bool {
 
 fn compile(k: *Kernel) -> bool {
     let log = &k.log
-    // The greeting needs console output and file-backed redirection for capture.
-    write(log, "[run] jihoop build --services console,files /examples/welcome.jihoop -o /hello\n")
-    let result = run(k, ["/bin/jihoop", "build", "--offline", "-O3", "--services", "console,files",
-            "/examples/welcome.jihoop", "-o", "/hello"])
+    write(log, "[run] jihoop build /examples/hello.jhp -o /hello\n")
+    let result = run(k, ["/bin/jihoop", "build", "--offline", "-O3", "/examples/hello.jhp", "-o", "/hello"])
     if result != 0 { return false }
-    write(log, "[ok] Compiled inside Jihoox\n")
-    true
-}
-
-fn greeting(k: *Kernel) -> bool {
-    let log = &k.log
     let hello = describe(fs.file(k.disk, "/hello"))
-    if hello.version != image.VERSION || hello.kind != image.ARGS ||
-        hello.services != (jx.CONSOLE | jx.FILES) { return false }
+    if hello.version != image.VERSION || hello.kind != image.ARGS { return false }
+    write(log, "[ok] Compiled inside Jihoox\n")
     write(log, "[run] /hello Jihoox\n")
     if run(k, ["/hello", "Jihoox"]) != 42 { return false }
     write(log, "[ok] Process exited with 42\n")
@@ -67,7 +59,6 @@ fn check_programs(k: *Kernel) -> bool {
     if run(k, [compiler, "run", "--offline", "/examples/arguments.jhp", "--", "two words", "", "42"]) != 0 {
         return false
     }
-    if run(k, [compiler, "run", "--offline", "/examples/jobs.jihoop"]) != 0 { return false }
     if run(k, [compiler, "run", "--offline", "/examples/paths.c"]) != 0 { return false }
     if run(k, [compiler, "build", "--offline", "--target", "x86_64", "-e",
             "fn main() -> i64 { println(\"Static ELF compatibility\"); 42 }", "-o", "/legacy"]) != 0 ||
@@ -156,24 +147,10 @@ fn identical_report(log: *Log, bytes: i64) {
     write(log, " bytes\n")
 }
 
-// On a normal boot the staged greeting is ready to run. Verification
-// and hardware boots reproduce it in the guest before checking file I/O.
-fn startup(k: *Kernel, verify: bool) -> bool {
-    if !version(k) { return false }
-    if !verify { return greeting(k) }
-    let original = fs.archived(k.disk, "/hello")
-    if original.len == 0 || !compile(k) { return false }
-    // A successful no-op must not compare the original file with itself.
-    if fs.archived(k.disk, "/hello").len != 0 || str(original) != str(fs.file(k.disk, "/hello")) { return false }
-    write(&k.log, "[ok] Identical checked greeting\n")
-    greeting(k) && files(k)
-}
-
 fn init(k: *Kernel, ps2: bool) -> never {
     let log = &k.log
     k.next_pid = 1
-    let hardware = str(fs.file(k.disk, "/boot/mode")) == "hardware"
-    let ready = startup(k, log.testing || hardware)
+    let ready = version(k) && compile(k) && files(k)
     if ready {
         write(log, "[ok] All process pages reclaimed\n")
     } else if log.testing { panic(log, "Guest program failed") }
@@ -196,9 +173,6 @@ fn init(k: *Kernel, ps2: bool) -> never {
         if run(k, program_args("/examples/processes.jhp")) != 0 {
             panic(log, "Guest child process check failed")
         }
-        if run(k, ["/bin/jihoop", "run", "--offline", "/examples/link.jhp", "--", "verify"]) != 0 {
-            panic(log, "Guest child link check failed")
-        }
         if run(k, ["/bin/jihoop", "run", "--offline", "-e", "fn main() -> i64 { asm { ud2 } }"]) != 134 {
             panic(log, "Expected a user invalid opcode exception")
         }
@@ -211,7 +185,7 @@ fn init(k: *Kernel, ps2: bool) -> never {
         cpu.stop()
     }
     var checked = ready
-    if hardware {
+    if str(fs.file(k.disk, "/boot/mode")) == "hardware" {
         checked = ready && rebuild(k)
         if checked { write(log, "[ok] Hardware boot complete\n") }
         else { write(log, "[fail] Hardware boot check failed\n") }

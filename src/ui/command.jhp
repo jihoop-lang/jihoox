@@ -30,7 +30,7 @@ pub fn confirm(text: str) -> bool {
 }
 
 pub fn file_arg(name: str) -> bool {
-    name == ":prove" || name == ":debug" || name == ":where" || name == ":edit" || name == ":jem" || name == ":run" || name == ":load" || name == ":save" ||
+    name == ":edit" || name == ":run" || name == ":load" || name == ":save" ||
         name == ":ls" || name == ":cat" || name == ":inspect" || name == ":stat" ||
         name == ":mkdir" || name == ":rm" || name == ":cp" || name == ":mv" ||
         name == ":grep" || name == ":find" || name == ":open" ||

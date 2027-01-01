@@ -4,8 +4,8 @@ import std.repl as repl
 import "../api/styles.jhp" as fb
 import "document.jhp" { advance }
 
-fn word(token: str, checked: bool) -> u8 {
-    let style = if checked { repl.checked_word_style(token) } else { repl.word_style(token) }
+fn word(token: str) -> u8 {
+    let style = repl.word_style(token)
     if style == repl.Keyword || style == repl.Builtin { return fb.RUN }
     if style == repl.Value { return fb.VALUE }
     fb.PLAIN
@@ -15,10 +15,6 @@ fn word(token: str, checked: bool) -> u8 {
 // true lexical context. Color positions follow expanded tabs and both
 // display columns charged to the first byte of each Hangul character.
 pub fn styles(state: *repl.Lines, text: str, left: i64, dst: [var]u8) {
-    styles_for(state, text, left, dst, false)
-}
-
-pub fn styles_for(state: *repl.Lines, text: str, left: i64, dst: [var]u8, checked: bool) {
     var i = 0
     var col = 0
     while i >= 0 && i < text.len {
@@ -28,7 +24,7 @@ pub fn styles_for(state: *repl.Lines, text: str, left: i64, dst: [var]u8, checke
         var color = fb.PLAIN
         if span.kind == repl.Comment { color = fb.MUTED }
         else if span.kind == repl.Literal { color = fb.OKAY }
-        else if span.kind == repl.Word { color = word(text[i..end], checked) }
+        else if span.kind == repl.Word { color = word(text[i..end]) }
         for j in i..end {
             let next = advance(col, text[j])
             while col < next {

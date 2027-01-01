@@ -11,10 +11,6 @@ pub struct Report {
     length: i64
     first: i64
     remove: i64
-    related: i64
-    related_length: i64
-    private note_size: i64
-    private note: [128]u8
     private inserted: i64
     private brief: i64
     private message: [128]u8
@@ -31,12 +27,6 @@ pub fn suggestion(r: *Report) -> str {
     let n = r.inserted
     if n <= 0 || n > r.replacement.len { return "" }
     str(r.replacement[..n])
-}
-
-pub fn note(r: *Report) -> str {
-    let n = r.note_size
-    if n <= 0 || n > r.note.len { return "" }
-    str(r.note[..n])
 }
 
 fn span(source: str, start: i64, size: i64) -> bool {
@@ -97,20 +87,6 @@ pub fn read(mem: *Arena, r: *Report, data: str, path: str, source: str) -> bool 
         r.remove = number(fix, "length")
         if span(source, r.first, r.remove) && (r.remove == 0 || mark(source, r.first, r.remove) > 0) &&
             preview(add) != "" && copy_into(r.replacement[..], add) { r.inserted = add.len }
-    }
-    // A related location is for navigation only. Never treat its text as
-    // a replacement or use an offset from another file. Fixes take precedence.
-    let related = json.at(json.field(error, "notes"), 0)
-    if r.inserted == 0 && related != null && text(related, "path") == path {
-        let at = number(related, "offset")
-        let length = number(related, "length")
-        let detail = cells.prefix(text(related, "message"), 62)
-        if at != r.offset && mark(source, at, length) > 0 && detail != "" &&
-            cells.printable(detail) && copy_into(r.note[..], detail) {
-            r.related = at
-            r.related_length = length
-            r.note_size = detail.len
-        }
     }
     true
 }

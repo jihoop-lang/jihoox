@@ -1,8 +1,8 @@
 # Framebuffer console
 
-[한국어](ko/framebuffer.md) · [Workspace](workspace.md) · [Boot](boot.md) · [Graphics API](graphics.md)
+[한국어](ko/framebuffer.md) · [Workspace](workspace.md) · [Boot](boot.md)
 
-At the prompt, enter `jihoox.cat("/src/kernel/workspace.jhp")`, then press **Page Up**.
+At the prompt, enter `:cat /src/kernel/workspace.jhp`, then press **Page Up**.
 On a display with a title strip, the bottom margin shows the distance from
 the live screen and the number of older rows available. For example,
 `Scrollback  29 / 256` means the view has moved back 29 rows. **Page Down**
@@ -12,7 +12,7 @@ caret below it.
 
 ## Korean text
 
-Try `jihoox.run("/examples/korean.jhp")`. At the name prompt, press **Ctrl+O**,
+Try `:run /examples/korean.jhp`. At the name prompt, press **Ctrl+O**,
 type `gksrmf`, press **Ctrl+O** again and press **Enter**. The greeting
 reads `안녕하세요, 한글`.
 See the [editor guide](editor.md) for composing and replacing text.
@@ -33,9 +33,9 @@ No external font file is needed. The console accepts UTF-8 split across
 
 ## Full-screen JX64 programs
 
-Run `jihoox.run("/src/examples/panel.jhp")` and press **q** to return. The
+Run `:run /src/examples/panel.jhp` and press **q** to return. The
 [palette example](../src/examples/panel.jhp) uses the same
-[screen client](../src/sdk/screen.jhp) as other foreground programs.
+[screen client](../src/client/screen.jhp) as other foreground programs.
 The process needs the `CONSOLE` service. A background job or a child
 sharing the terminal cannot take over its parent's screen.
 
@@ -55,7 +55,7 @@ combine short writes before waiting for a key. The kernel enters the
 alternate terminal screen on the first nonempty transmission and leaves it
 on release. Applications choose their own input mode.
 
-The [protocol](../src/sdk/screen_abi.jhp) uses native call `0x4a580050`.
+The [protocol](../src/api/screen.jhp) uses native call `0x4a580050`.
 `TITLE` and `FIELD` take a header and up to 4,096 bytes in one request.
 The header gives the byte length of the name or text. The rest holds
 the status or one style byte per colored column. Use printable ASCII
@@ -90,7 +90,7 @@ A scroll advances the top row in this ring and clears only the newly
 exposed row. A single `write` can scroll many
 times before the driver paints the final view. Separate calls normally
 publish immediately. Kernel directory listings, search results and
-`jihoox.system()` use `begin_batch` and `end_batch` to present a page together.
+`:system` use `begin_batch` and `end_batch` to present a page together.
 
 The [CPU painter](../src/drivers/display.jhp) compares cells in RAM and
 writes to video memory. It decodes the 95 ASCII glyphs once into

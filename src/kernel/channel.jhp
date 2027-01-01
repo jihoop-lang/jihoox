@@ -2,8 +2,6 @@
 // each submission under the kernel lock. The caller can then sleep while
 // init runs a compiler or waits for a job, without retaining a user address.
 import "../api/shell.jhp" as api
-import "../sdk/control_abi.jhp" as ctrl
-import "../process/request.jhp" { Words, arguments }
 import "../ui/line.jhp" { WIDTH }
 import "../text.jhp" as cells
 import "../process/request.jhp" { Memory, mapped, snapshot as copy_request }
@@ -13,7 +11,6 @@ pub struct Request {
     operation: i64
     complete: bool
     status: i64
-    words: Words
     private data: [api.JOINED]u8
     private size: i64
 }
@@ -28,46 +25,12 @@ pub fn text(q: *Request) -> str {
     str(q.data[..n])
 }
 
-// Both entry points validate the same wire format. Copy names, the
-// argument vector and its bytes before the calling address space sleeps.
-pub fn control(m: Memory, op: i64, address: i64, reserved: i64, words: *Words) -> i64 {
-    if !ctrl.valid(op) || reserved != 0 { return -22 }
-    if op <= ctrl.REBUILD {
-        if address != 0 { return -22 }
-        words.argv = zeroed([]str)
-        return 0
-    }
-    let status = arguments(m, address, words)
-    if status != 0 { return status }
-    let argv = words.argv
-    if words.env.len != 0 || argv.len == 0 { return -22 }
-    if op < ctrl.COPY && argv.len != 1 { return -22 }
-    if op >= ctrl.COPY && op < ctrl.RUN && argv.len != 2 { return -22 }
-    // Only the program name is a path in a launch request. Arguments
-    // may include any non-NUL byte and empty words.
-    for i, text in argv {
-        if op >= ctrl.RUN && i > 0 { break }
-        if text.len > WIDTH || !cells.printable(text) { return -22 }
-    }
-    0
-}
-
-pub fn post_control(q: *Request, m: Memory, slot: i64, op: i64, address: i64, reserved: i64) -> i64 {
-    if q.operation != 0 { return -16 }
-    let status = control(m, op, address, reserved, &q.words)
-    if status != 0 { return status }
-    q.size = 0
-    q.slot = slot
-    q.operation = op
-    q.complete = false
-    0
-}
-
 pub fn post(q: *Request, m: Memory, slot: i64, op: i64, address: i64, size: i64) -> i64 {
     if q.operation != 0 { return -16 }
-    if op != api.EVAL && op != api.CHECK && op != api.TYPE { return -22 }
-    if size <= 0 || size > q.data.len { return -22 }
+    if op != api.COMMAND && op != api.EVAL && op != api.CHECK && op != api.TYPE { return -22 }
+    if size <= 0 || size > q.data.len || (op == api.COMMAND && size > WIDTH) { return -22 }
     if !copy_request(m, address, size, 1, q.data[..]) { return -14 }
+    if op == api.COMMAND && (q.data[0] != ':' || !cells.printable(str(q.data[..size]))) { return -22 }
     q.size = size
     q.slot = slot
     q.operation = op

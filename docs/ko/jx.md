@@ -66,69 +66,6 @@ JX64는 x86-64 Jihoox의 기본 실행 파일 형식입니다. 첫 40바이트�
 3바이트는 `0x00403000`에 배치합니다. 진입점 오프셋이 2이므로
 `0x00403002`에서 실행을 시작합니다. 마지막 2바이트는 디버그 데이터입니다.
 
-## 소스 위치 찾기
-
-게스트에서 `.jhp`나 `.jihoop` 프로그램을 `-O0 -g`로 빌드해 함수 위치를 찾고
-편집기로 이동합니다. `jihoox.debug`에는 새 출력 경로를 지정하세요.
-양쪽 경로에 공백이 있어도 됩니다.
-
-```jihoop
-jihoox.debug("/examples/arguments.jhp", "/test app")
-jihoox.locate("/test app", "main").line
-jihoox.edit("/examples/arguments.jhp:3:4")
-jihoox.debug("/examples/welcome.jihoop", "/welcome")
-jihoox.locate("/welcome", "main").line
-jihoox.edit("/examples/welcome.jihoop:5:5")
-```
-
-`.jihoop` 프로그램에서도 작성한 원본 소스의 위치가 표시됩니다.
-`welcome.jihoop`의 출력문 두 개는 서로 다른 주소에 대응합니다.
-증명은 실행 명령을 만들지 않습니다.
-
-앱 코드에서는 `jihoox.locate("/welcome", "main")`으로 같은 위치를 읽을 수
-있습니다. 함수 이름 대신 `RIP`의 16진수 문자열도 받습니다.
-[SDK](sdk.md)의 반환값은 디버그 정보가 들어 있던 파일을 닫은 뒤에도
-유효합니다. 다음 예제처럼 짧은 별칭도 쓸 수 있습니다.
-
-`:where test app`은 기본으로 `main`을 찾습니다. 예외가 발생하면
-`RIP` 뒤의 16진수 주소를 복사해 같은 프로그램을 조회하세요.
-예를 들어 주소가 `0x000000000040000d`라면
-`:where test app -- 0x000000000040000d`를 입력합니다. 함수 이름과
-시작점에서의 바이트 거리, 소스 위치가 있으면 `:edit` 명령이 나옵니다.
-행과 UTF-8 바이트 열은 1부터 셉니다. 함수 이름이 중복되거나 인라인된
-경우에도 명령 주소로 해당 소스 위치를 찾을 수 있습니다.
-
-[셸](../../src/client/debug.jhp)은 일반 사용자 프로세스에서 최대 16 MiB의
-JX64 파일을 읽습니다. 조회할 프로그램을 실행하지 않으며 커널은 디버그
-정보를 매핑하지 않습니다. 출력된 경로는 빌드할 때의 경로이므로 호스트에서
-빌드했다면 경로를 바꿔야 할 수 있습니다. 소스나 실행 파일을 바꾸기 전에
-조회하세요. `jihoop test --offline -O3 interactive/debug`는 QEMU에서
-테스트용 예외를 일으킨 뒤 실제 RIP로 해당 줄과 열을 편집기에서 엽니다.
-
-## 실행 전에 자식 프로그램 검사하기
-
-미디어 빌더는 [welcome.jihoop](../../root/examples/welcome.jihoop)을
-`/hello`로 컴파일합니다. 산술 결과는 증명으로 확인합니다. `IO` 효과가
-기본으로 요청하는 콘솔 권한에 파일 권한을 더해 출력을 돌릴 수 있게 합니다.
-
-```jihoop
-jihoox.inspect("/hello")
-jihoox.launch("/hello", ["Ada Lovelace"])
-jihoox.run("/examples/jobs.jihoop")
-```
-
-[jobs.jihoop](../../root/examples/jobs.jihoop)은 `std.checked.jihoox`에서
-`current()`로 실제 권한을, `requested(name)`으로 이미지가 요청한 서비스를
-읽습니다. 두 함수 모두 `Option(Services)`를 반환합니다. `canLaunch`로
-자식의 실행 조건을 확인한 뒤 `captureTask`로 두 출력과 종료 코드를 검사합니다.
-`IO`, `Files`, `Clock`, `Tasks` 효과를 선언했으므로 마스크는 23입니다.
-`/hello`(3)는 실행할 수 있습니다. `/bin/jihoop`(31)을 시작하려고 하면
-부모에게 스레드 권한이 없어 `taskError(-13)`을 돌려받습니다. Jihoox는
-실행할 때 실제 이미지를 다시 검사합니다.
-
-호스트에서 `jihoop test --offline jx/checked`로 이 마스크를 확인하세요.
-`jihoop test --offline -O3 guest/compiler`는 QEMU에서 작업도 실행합니다.
-
 ## 서비스 요청하기
 
 각 비트는 프로그램이 사용할 수 있는 커널 기능을 정합니다. 필요한 서비스의
@@ -138,11 +75,11 @@ jihoox.run("/examples/jobs.jihoop")
 
 | 비트 값 | 이름 | 기능 |
 | --- | --- | --- |
-| `0x01` | `console` | 콘솔 입출력, 시스템 정보와 전경 [그래픽](graphics.md) |
+| `0x01` | `console` | 콘솔 입출력 |
 | `0x02` | `files` | 파일과 디렉터리 접근 |
 | `0x04` | `clock` | 시각 조회와 시간 제한이 있는 대기 |
 | `0x08` | `threads` | 작업 스레드와 동기화 |
-| `0x10` | `tasks` | 자식 프로세스 시작, 대기, 중지, [부모와 자식 사이의 메시지](link.md) |
+| `0x10` | `tasks` | 자식 프로세스 시작, 대기, 중지 |
 
 커널은 입출력 대상에 따라 [필요한 서비스](../../src/process/services.jhp)를
 확인합니다. 표준 출력이 터미널에 연결되어 있으면 `console`이 필요하고,
@@ -161,11 +98,6 @@ jihoox.run("/examples/jobs.jihoop")
 모두 가진 포그라운드 평가 프로세스가 스레드 하나로 실행될 때만 쓸 수
 있습니다. 일반 프로그램은 `std.process`로 자기 자식 프로세스를 관리할 수
 있습니다. 프롬프트의 작업은 넘겨받을 수 없습니다.
-
-[링크](link.md)는 부모와 자식 모두 `tasks`가 필요합니다. [전용 콘솔](session.md)을
-시작하려면 `console,files,tasks`와 자식이 요청하는 권한이 필요합니다.
-[데스크톱](desktop.md)은 JWC와 컴파일러를 실행하는 앱에 다섯 권한을
-모두 부여합니다. 그래도 프롬프트에만 허용된 작업은 거부됩니다.
 
 ## 시작 레코드 읽기
 

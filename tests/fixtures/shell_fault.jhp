@@ -1,19 +1,23 @@
 // interactive/shell installs this entry in its private source snapshot.
 // Change the shell pathname, start a real job and die during a raw draft.
 // The second process must start from the pinned image, then run the shell.
+import std.bytes { copy_into }
 import std.terminal as terminal
-import "../../src/sdk/mod.jhp" as jihoox
+import "../../src/api/shell.jhp" as api
 import "../../src/api/console.jhp" as console
 import "../../src/client/file.jhp" as file
 import "../../src/client/prompt.jhp" as prompt
 
+fn issue(text: str) -> bool {
+    var buf = zeroed([512]u8)
+    copy_into(buf[..], text) && syscall(api.NR_SHELL, api.COMMAND, &buf[0], text.len) == 0
+}
+
 fn main() -> i64 {
     let first = file.save("/tmp/booted", false, "", "first")
     if first == -11 { return prompt.run() }
-    if first != 0 { return 1 }
-    jihoox.move("/bin/shell", "/tmp/original")
-    jihoox.copy("/hello", "/bin/shell")
-    if jihoox.background("/examples/counter.jhp", zeroed([]str)) <= 0 { return 1 }
+    if first != 0 || !issue(":mv /bin/shell -> /tmp/original") ||
+        !issue(":cp /hello -> /bin/shell") || !issue(":bg /examples/counter.jhp") { return 1 }
     var mode = zeroed(terminal.RawMode)
     var draft = zeroed(console.Packet)
     draft.header.previous = -1
