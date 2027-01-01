@@ -1,7 +1,9 @@
 name: Recovery Jihoox
 on:
   push:
-    branches: [dot/recovery-0.29]
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,13 +22,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: jihoop-lang/jihoop
-          ref: 72ecd0a617558ba74e8d7d291b5eb10e836d8f8f
+          ref: 424a1076b67b9bbe137094417dfabcf2addb1dfa # v0.33.0
           path: jihoop
           persist-credentials: false
       - name: Bootstrap matching compiler and proof checker
         working-directory: jihoop
         run: |
           ./bootstrap/stage1
+          test "$(out/jihoop --version)" = "jihoop 0.33.0"
           out/jihoop build jproof --offline
           echo "$PWD/out" >> "$GITHUB_PATH"
           echo "JIHOOP_LIB=$PWD/lib" >> "$GITHUB_ENV"
