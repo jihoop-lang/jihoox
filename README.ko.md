@@ -1,6 +1,6 @@
 # Jihoox
 
-> **Jihoop 0.33.0과 호환되는 복구된 main입니다.** [정확한 컴파일러 버전과 QEMU 재현 방법](RECOVERY.ko.md)을 참고하세요. 이전 main 이력은 보존됩니다.
+> **Jihoox는 Jihoop main을 사용합니다.** [컴파일러 빌드와 QEMU 재현 방법](RECOVERY.ko.md)을 참고하세요. 이전 main 이력은 보존됩니다.
 
 [English](README.md) · [웹사이트](https://jihoop-lang.github.io/jihoox/ko/) · [작업 공간](docs/ko/workspace.md) · [멀티코어](docs/ko/smp.md) · [부팅](docs/ko/boot.md) · [USB](docs/ko/usb.md) · [커널](docs/ko/kernel.md) · [메모리](docs/ko/memory.md) · [파일](docs/ko/files.md)
 
@@ -22,7 +22,7 @@ x86-64 인라인 어셈블리를 포함한 전체 시스템을 Jihoop으로 빌�
 ## 워크스페이스에서 부팅하기
 
 x86-64 Linux 호스트에서 `jihoop`과 `jihoox` 저장소를 같은 디렉터리에
-둡니다. [Jihoop v0.33.0](https://github.com/jihoop-lang/jihoop/tree/v0.33.0)에서
+둡니다. [Jihoop main](https://github.com/jihoop-lang/jihoop/tree/main)에서
 빌드한 컴파일러와 라이브러리를 함께 쓰세요.
 커널은 JX64와 [v0.29.0](https://github.com/jihoop-lang/jihoop/tree/v0.29.0)
 이후에 추가한 x86-64 인라인 어셈블리 명령 `movzx eax, word [rcx]`와

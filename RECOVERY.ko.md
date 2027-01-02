@@ -1,4 +1,4 @@
-# Jihoox 복구와 Jihoop 0.33.0
+# Jihoox 복구와 Jihoop main
 
 현재 main은 기존 아카이브의 [51ae20d](https://github.com/jihoop-lang/jihoox/tree/51ae20d9313c5349352f3994cf9a9107111fbd5e)에서
 시작한 복구 트리를 통합한 것입니다. 전원 차단 절차 개선과 `.jhp` 기반
@@ -8,14 +8,14 @@
 
 ## 사용하기
 
-같은 디렉터리에 정식 [Jihoop v0.33.0](https://github.com/jihoop-lang/jihoop/tree/v0.33.0)과
-Jihoox의 main 체크아웃을 둡니다. 이 릴리스의 소스 커밋은
-`424a1076b67b9bbe137094417dfabcf2addb1dfa`이며, 일반 v0.29.0 이후 추가된
-Jihoox에 필요한 좁은 x86-64 인라인 어셈블리 명령을 포함합니다.
+같은 디렉터리에 [Jihoop main](https://github.com/jihoop-lang/jihoop/tree/main)과
+Jihoox의 `main` 체크아웃을 둡니다. 컴파일러와 표준 라이브러리는 같은
+체크아웃을 사용하세요. Jihoox에는 v0.29.0 이후 추가된 좁은 x86-64 인라인
+어셈블리 명령이 필요합니다.
 Lambda `.jhl` 소스 또는 호환되지 않는 라이브러리와 혼용하지 마세요.
 
 ```sh
-git clone --branch v0.33.0 --single-branch https://github.com/jihoop-lang/jihoop.git
+git clone --branch main --single-branch https://github.com/jihoop-lang/jihoop.git
 git clone https://github.com/jihoop-lang/jihoox.git
 ./jihoop/bootstrap/stage1
 export PATH="$PWD/jihoop/out:$PATH"

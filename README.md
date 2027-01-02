@@ -1,6 +1,6 @@
 # Jihoox
 
-> **Recovered main, compatible with Jihoop 0.33.0.** See [the pinned compiler and QEMU reproduction guide](RECOVERY.ko.md). Earlier main history remains reachable.
+> **Jihoox tracks Jihoop main.** See [the compiler and QEMU guide](RECOVERY.ko.md). Earlier main history remains reachable.
 
 [한국어](README.ko.md) · [Website](https://jihoop-lang.github.io/jihoox/) · [Workspace](docs/workspace.md) · [Multicore](docs/smp.md) · [Boot](docs/boot.md) · [USB](docs/usb.md) · [Kernel](docs/kernel.md) · [Memory](docs/memory.md) · [Files](docs/files.md)
 
@@ -22,7 +22,7 @@ inline x86-64 assembly.
 ## Boot from the workspace
 
 Use an x86-64 Linux host with adjacent `jihoop` and `jihoox` checkouts.
-Build the compiler and library from the matching [Jihoop v0.33.0](https://github.com/jihoop-lang/jihoop/tree/v0.33.0) checkout. The
+Build the compiler and library from the same [Jihoop main](https://github.com/jihoop-lang/jihoop/tree/main) checkout. The
 kernel uses JX64 and narrow x86-64 memory operations such as
 `movzx eax, word [rcx]` and `mov [rcx], al`, added after
 [v0.29.0](https://github.com/jihoop-lang/jihoop/tree/v0.29.0).
